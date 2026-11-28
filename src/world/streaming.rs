@@ -276,8 +276,7 @@ pub(super) fn update_chunk_streaming(
                 .get(&chunk_id)
                 .is_some_and(|source| source.generated && source.coordinate[1] == 0)
             {
-                state.platform_loaded_revision =
-                    state.platform_loaded_revision.wrapping_add(1);
+                state.platform_loaded_revision = state.platform_loaded_revision.wrapping_add(1);
             }
         }
         if state
