@@ -48,6 +48,22 @@ impl ChunkStreamingState {
     pub(super) fn pending_count(&self) -> usize {
         self.pending.len()
     }
+
+    /// Returns the grid cells whose generated platform chunks are fully resident.
+    /// Pending reads and queued spawns are deliberately excluded so far LOD keeps
+    /// covering those cells until the full-detail chunk is actually inserted.
+    pub(super) fn loaded_platform_chunk_coordinates(&self) -> Vec<[i32; 2]> {
+        let mut coordinates = self
+            .loaded
+            .iter()
+            .filter_map(|id| self.known_sources.get(id))
+            .filter(|source| source.generated && source.coordinate[1] == 0)
+            .map(|source| [source.coordinate[0], source.coordinate[2]])
+            .collect::<Vec<_>>();
+        coordinates.sort_unstable();
+        coordinates.dedup();
+        coordinates
+    }
 }
 
 // Separate ECS queries/resources keep read/write access tracking precise for the scheduler.
