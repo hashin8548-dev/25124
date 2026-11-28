@@ -561,9 +561,9 @@ fn lod_level_is_visible(
 #[cfg(test)]
 mod tests {
     use super::{
-        ChunkLodVisual, body_lod_visibility, distance_to_aabb, far_platform_anchor_moved,
-        far_platform_local_translation, flat_platform_lod_ring, lod_level_is_visible,
-        lod_quality_matches, lod_visual_is_visible,
+        ChunkLodVisual, body_lod_visibility, distance_to_aabb, far_platform_camera_cell,
+        far_platform_local_translation, flat_platform_lod_frontier, flat_platform_lod_rectangles,
+        lod_level_is_visible, lod_quality_matches, lod_visual_is_visible,
     };
     use bevy::prelude::Vec3;
     use bevy::{
