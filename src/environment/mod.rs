@@ -8,7 +8,7 @@ mod wind;
 use bevy::{prelude::*, transform::TransformSystems};
 
 pub(crate) use clock::EnvironmentClock;
-pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings};
+pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings, sample_cloud_density};
 pub(crate) use weather::WeatherState;
 pub(crate) use wind::{WindField, aerodynamic_drag_force};
 

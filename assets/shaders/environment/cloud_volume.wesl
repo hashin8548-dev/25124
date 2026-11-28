@@ -1,4 +1,4 @@
-//! Depth-aware cloud volume compositor. Runs after the scene main pass and before TAA.
+//! Depth-aware cloud volume compositor. Runs after TAA and before final post-processing.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 @group(0) @binding(0) var scene_color: texture_2d<f32>;

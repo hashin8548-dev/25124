@@ -2,10 +2,24 @@ use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
 use bevy::prelude::*;
 
 use crate::config::{AerodynamicsDefinition, ColliderShape};
-use crate::environment::{EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force};
+use crate::environment::{
+    EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force, sample_cloud_density,
+};
 use crate::world::WorldOrigin;
 
 const DEFAULT_MAX_AERODYNAMIC_FORCE_N: f32 = 50_000.0;
+const MAX_CLOUD_UPDRAFT_M_S: f32 = 20.0;
+
+fn cloud_convective_updraft_m_s(cloud_density: f32, storm_activity: f32) -> Vec3 {
+    if !cloud_density.is_finite() || !storm_activity.is_finite() {
+        return Vec3::ZERO;
+    }
+
+    let density = cloud_density.clamp(0.0, 1.0);
+    let storm = storm_activity.clamp(0.0, 1.0);
+    let speed = density * (1.5 + 18.5 * storm);
+    Vec3::Y * speed.min(MAX_CLOUD_UPDRAFT_M_S)
+}
 
 #[derive(Clone, Copy, Debug)]
 enum ProjectedShape {
@@ -137,9 +151,11 @@ pub(super) fn apply_wind_drag(
 
     for (mut forces, aerodynamics) in &mut bodies {
         let absolute_position = origin.0 + forces.position().as_dvec3();
-        let wind_velocity = wind
-            .sample(absolute_position, simulation_seconds)
-            .velocity_m_s;
+        let cloud_density = sample_cloud_density(absolute_position, &weather);
+        let convective_updraft =
+            cloud_convective_updraft_m_s(cloud_density, weather.storm_activity);
+        let wind_velocity =
+            wind.sample(absolute_position, simulation_seconds).velocity_m_s + convective_updraft;
         let relative_air_velocity = wind_velocity - forces.linear_velocity();
         if relative_air_velocity.length_squared() <= f32::EPSILON {
             continue;
@@ -179,6 +195,28 @@ mod tests {
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - 24.0).abs() < 1.0e-5);
         assert!((aero.projected_area_m2(Vec3::Y, Quat::IDENTITY) - 12.0).abs() < 1.0e-5);
         assert!((aero.projected_area_m2(Vec3::Z, Quat::IDENTITY) - 8.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn cloud_density_generates_bounded_convective_updrafts() {
+        let clear_air = cloud_convective_updraft_m_s(0.0, 1.0);
+        assert_eq!(clear_air, Vec3::ZERO);
+
+        let fair_weather = cloud_convective_updraft_m_s(0.5, 0.0);
+        let storm = cloud_convective_updraft_m_s(1.0, 1.0);
+        assert!((fair_weather.y - 0.75).abs() < 1.0e-6);
+        assert!((storm.y - MAX_CLOUD_UPDRAFT_M_S).abs() < 1.0e-6);
+        assert!(storm.y > fair_weather.y);
+        assert!(storm.y <= MAX_CLOUD_UPDRAFT_M_S);
+
+        assert_eq!(
+            cloud_convective_updraft_m_s(f32::NAN, 1.0),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            cloud_convective_updraft_m_s(1.0, f32::INFINITY),
+            Vec3::ZERO
+        );
     }
 
     #[test]
