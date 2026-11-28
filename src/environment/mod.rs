@@ -5,7 +5,7 @@ mod clouds;
 mod weather;
 mod wind;
 
-use bevy::prelude::*;
+use bevy::{prelude::*, transform::TransformSystems};
 
 pub(crate) use clock::EnvironmentClock;
 pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings};
@@ -38,7 +38,13 @@ impl Plugin for EnvironmentPlugin {
                 )
                     .chain(),
             )
-            .add_systems(PostUpdate, clouds::update_cloud_render_settings);
+            .add_systems(
+                PostUpdate,
+                (
+                    atmosphere::follow_camera.before(TransformSystems::Propagate),
+                    clouds::update_cloud_render_settings,
+                ),
+            );
     }
 }
 
