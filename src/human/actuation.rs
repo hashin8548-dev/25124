@@ -215,10 +215,12 @@ mod tests {
 
     #[test]
     fn selecting_a_new_action_restarts_only_its_pose_timeline() {
-        let mut state = HumanActionState::default();
-        state.action_name = "run".to_owned();
-        state.elapsed_seconds = 0.8;
-        state.heading_yaw_radians = 1.2;
+        let mut state = HumanActionState {
+            action_name: "run".to_owned(),
+            elapsed_seconds: 0.8,
+            heading_yaw_radians: 1.2,
+            ..Default::default()
+        };
         state.select("jump", false);
 
         assert_eq!(state.action_name, "jump");

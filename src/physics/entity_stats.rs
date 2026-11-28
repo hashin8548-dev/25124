@@ -108,14 +108,6 @@ impl PhysicalEntityPart {
         }
     }
 
-    pub fn owner(&self) -> Entity {
-        self.owner
-    }
-
-    pub fn base_mass_kg(&self) -> f32 {
-        self.base_mass_kg
-    }
-
     pub fn mass_kg(&self, frame: f32) -> f32 {
         self.base_mass_kg * frame.powi(3)
     }

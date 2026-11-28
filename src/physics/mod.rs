@@ -11,9 +11,7 @@ mod structural;
 pub use bonds::{VoxelBond, VoxelBondSpec, spawn_voxel_bond};
 pub use contacts::ContactLedger;
 pub use destructibility::{DestructibleBody, DestructibleBodySpec, DestructionJournal};
-pub use entity_stats::{
-    PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats, update_physical_entity_posture,
-};
+pub use entity_stats::{PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats};
 pub use rolling::RollingResistance;
 
 use avian3d::{

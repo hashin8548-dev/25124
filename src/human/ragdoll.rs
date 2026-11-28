@@ -1054,7 +1054,6 @@ pub fn spawn_human_player(
                 translation: visual_local_translation,
                 rotation: root_rotation_inverse,
                 scale: Vec3::splat(settings.stats.frame),
-                ..default()
             },
         ));
     });
