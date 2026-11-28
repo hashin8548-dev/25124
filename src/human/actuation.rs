@@ -1,4 +1,4 @@
-use avian3d::prelude::{Forces, WriteRigidBodyForces};
+use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
 use bevy::{math::DVec3, prelude::*};
 
 use crate::world::WorldOrigin;
