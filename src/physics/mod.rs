@@ -4,18 +4,24 @@ mod collision_validation;
 mod contacts;
 mod coupled_restitution;
 mod destructibility;
+mod entity_stats;
 mod rolling;
 mod structural;
 
 pub use bonds::{VoxelBond, VoxelBondSpec, spawn_voxel_bond};
 pub use contacts::ContactLedger;
 pub use destructibility::{DestructibleBody, DestructibleBodySpec, DestructionJournal};
+pub use entity_stats::{
+    PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats,
+    update_physical_entity_posture,
+};
 pub use rolling::RollingResistance;
 
 use avian3d::{
     dynamics::solver::schedule::SolverSystems,
     prelude::{PhysicsSchedule, PhysicsStepSystems},
 };
+use avian3d::schedule::PhysicsSystems;
 use bevy::prelude::*;
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +33,10 @@ impl Plugin for ContactPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ContactLedger>()
             .init_resource::<DestructionJournal>()
+            .add_systems(
+                FixedPostUpdate,
+                entity_stats::update_physical_entity_posture.in_set(PhysicsSystems::Last),
+            )
             .add_systems(Startup, destructibility::restore_destruction_journal)
             // Contacts are refreshed in NarrowPhase. Apply the custom angular impulse after
             // that refresh, but before Solver consumes the manifolds for this physics step.
