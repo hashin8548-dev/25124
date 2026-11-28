@@ -414,7 +414,7 @@ mod tests {
                 rotation: child,
                 angular_velocity: Vec3::ZERO,
             },
-            Quat::IDENTITY,
+            Quat::from_rotation_x(0.25),
             JointMotorTuning {
                 stiffness: 500.0,
                 damping: 80.0,
