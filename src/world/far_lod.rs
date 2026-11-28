@@ -37,7 +37,6 @@ struct PendingFarChunk {
 
 #[derive(Clone, Copy, PartialEq)]
 struct FarChunkLodSettings {
-    unload_radius_chunks: u32,
     visibility_distance_chunks: u32,
     max_far_lod_chunks: u32,
     lod_quality: u8,
@@ -48,7 +47,6 @@ impl From<&RuntimeConfig> for FarChunkLodSettings {
     fn from(config: &RuntimeConfig) -> Self {
         let streaming = &config.engine.streaming;
         Self {
-            unload_radius_chunks: streaming.unload_radius_chunks,
             visibility_distance_chunks: streaming.lod_visibility_distance_chunks,
             max_far_lod_chunks: streaming.max_far_lod_chunks,
             lod_quality: streaming.lod_quality,
@@ -165,14 +163,11 @@ pub(super) fn update_far_chunk_lod(
             .filter_map(|source| {
                 let distance =
                     distance_to_chunk_aabb(camera_position, source, context.world_origin.0);
-                let full_detail_limit = chunk_radius_m(source, settings.unload_radius_chunks);
                 let far_visibility_limit =
                     chunk_radius_m(source, settings.visibility_distance_chunks);
-                if distance > full_detail_limit && distance <= far_visibility_limit {
-                    Some((distance, source.clone()))
-                } else {
-                    None
-                }
+                // Every missing source chunk inside the square LOD window gets a proxy.
+                // The resident full-detail chunk itself suppresses that proxy at handoff.
+                (distance <= far_visibility_limit).then(|| (distance, source.clone()))
             })
             .collect::<Vec<_>>();
         candidates.sort_by(|left, right| left.0.total_cmp(&right.0));
@@ -335,16 +330,8 @@ pub(super) fn update_far_chunk_lod(
         let damaged = damaged_chunks.contains(far.chunk_id.as_str());
         let outer_radius =
             far.half_extents.max_element() * 2.0 * settings.visibility_distance_chunks as f32;
-        let inner_radius =
-            far.half_extents.max_element() * 2.0 * settings.unload_radius_chunks as f32;
         visibility.set_if_neq(
-            if far_chunk_lod_is_visible(
-                distance,
-                inner_radius,
-                outer_radius,
-                chunk_is_loaded,
-                damaged,
-            ) {
+            if far_chunk_lod_is_visible(distance, outer_radius, chunk_is_loaded, damaged) {
                 Visibility::Visible
             } else {
                 Visibility::Hidden
@@ -440,40 +427,45 @@ fn distance_to_chunk_aabb(
     distance_to_aabb(point, min, min + extent.as_vec3())
 }
 
+/// Axis-aligned distance keeps the far field square and chunk-grid compatible.
+/// It deliberately avoids a Euclidean radius that would produce a circular boundary.
 fn distance_to_aabb(point: Vec3, min: Vec3, max: Vec3) -> f32 {
-    point.distance(point.clamp(min, max))
+    (point.clamp(min, max) - point).abs().max_element()
 }
 
 fn far_chunk_lod_is_visible(
     distance_m: f32,
-    inner_radius_m: f32,
     outer_radius_m: f32,
     chunk_is_loaded: bool,
     chunk_is_damaged: bool,
 ) -> bool {
-    !chunk_is_loaded
-        && !chunk_is_damaged
-        && distance_m > inner_radius_m
-        && distance_m <= outer_radius_m
+    !chunk_is_loaded && !chunk_is_damaged && distance_m <= outer_radius_m
 }
 
 #[cfg(test)]
 mod tests {
-    use super::far_chunk_lod_is_visible;
+    use super::{distance_to_aabb, far_chunk_lod_is_visible};
+    use bevy::prelude::Vec3;
 
     #[test]
-    fn far_chunk_proxy_only_fills_the_gap_between_resident_and_outer_radii() {
-        assert!(!far_chunk_lod_is_visible(30.0, 30.0, 5120.0, false, false));
-        assert!(far_chunk_lod_is_visible(30.1, 30.0, 5120.0, false, false));
-        assert!(far_chunk_lod_is_visible(5120.0, 30.0, 5120.0, false, false));
-        assert!(!far_chunk_lod_is_visible(
-            5120.1, 30.0, 5120.0, false, false
-        ));
+    fn far_chunk_proxy_covers_any_nonresident_chunk_inside_the_outer_window() {
+        assert!(far_chunk_lod_is_visible(0.0, 5120.0, false, false));
+        assert!(far_chunk_lod_is_visible(30.0, 5120.0, false, false));
+        assert!(far_chunk_lod_is_visible(5120.0, 5120.0, false, false));
+        assert!(!far_chunk_lod_is_visible(5120.1, 5120.0, false, false));
     }
 
     #[test]
     fn resident_or_damaged_chunks_never_show_the_far_snapshot() {
-        assert!(!far_chunk_lod_is_visible(500.0, 30.0, 5120.0, true, false));
-        assert!(!far_chunk_lod_is_visible(500.0, 30.0, 5120.0, false, true));
+        assert!(!far_chunk_lod_is_visible(500.0, 5120.0, true, false));
+        assert!(!far_chunk_lod_is_visible(500.0, 5120.0, false, true));
+    }
+
+    #[test]
+    fn far_chunk_window_uses_axis_aligned_chunk_distance_not_a_circle() {
+        let min = Vec3::ZERO;
+        let max = Vec3::splat(32.0);
+        assert_eq!(distance_to_aabb(Vec3::new(80.0, 16.0, 80.0), min, max), 48.0);
+        assert!(far_chunk_lod_is_visible(48.0, 48.0, false, false));
     }
 }
