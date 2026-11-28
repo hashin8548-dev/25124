@@ -114,12 +114,7 @@ pub(super) fn apply_wind_drag(
     weather: Res<WeatherState>,
     wind: Res<WindField>,
     origin: Res<WorldOrigin>,
-    mut bodies: Query<(
-        Forces,
-        &Transform,
-        &LinearVelocity,
-        &AerodynamicProperties,
-    )>,
+    mut bodies: Query<(Forces, &Transform, &LinearVelocity, &AerodynamicProperties)>,
 ) {
     let simulation_seconds = clock.elapsed_seconds();
     let temperature_kelvin = (weather.temperature_c + 273.15).clamp(150.0, 350.0);
@@ -177,8 +172,7 @@ mod tests {
         let expected = std::f32::consts::PI * 0.25;
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - expected).abs() < 1.0e-6);
         assert!(
-            (aero.projected_area_m2(Vec3::X, Quat::from_rotation_y(1.2)) - expected).abs()
-                < 1.0e-6
+            (aero.projected_area_m2(Vec3::X, Quat::from_rotation_y(1.2)) - expected).abs() < 1.0e-6
         );
     }
 }
