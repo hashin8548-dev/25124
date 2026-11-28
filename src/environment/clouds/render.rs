@@ -68,7 +68,8 @@ pub(super) fn update_cloud_render_settings(
         settings.camera_right_aspect = right.extend(perspective.aspect_ratio);
         settings.camera_up_coverage = up.extend(weather.cloud_coverage.clamp(0.0, 1.0));
         settings.camera_forward_near = forward.extend(perspective.near);
-        settings.sun_direction = sun_direction.extend(0.0);
+        let absolute_camera_altitude = origin.0.y + f64::from(transform.translation.y);
+        settings.sun_direction = sun_direction.extend(absolute_camera_altitude as f32);
         settings.cloud_world_offset_max_distance = stable_offset.extend(100_000.0);
     }
 }

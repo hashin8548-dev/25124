@@ -22,7 +22,7 @@ fn smooth01(value: f32) -> f32 {
 
 // Integer spatial frequencies share a 2π period, allowing precise phase wrapping
 // when the engine rebases its double-precision world origin.
-fn cloud_density(world_position: vec3<f32>, coverage: f32) -> f32 {
+fn cloud_density(world_position: vec3<f32>, absolute_altitude: f32, coverage: f32) -> f32 {
     if coverage <= 0.001 {
         return 0.0;
     }
@@ -35,7 +35,7 @@ fn cloud_density(world_position: vec3<f32>, coverage: f32) -> f32 {
     let threshold = mix(0.76, 0.31, clamp(coverage, 0.0, 1.0));
     let coverage_density = smoothstep(threshold, min(threshold + 0.24, 1.0), shape);
 
-    let normalized_height = (world_position.y - 900.0) / 4_300.0;
+    let normalized_height = (absolute_altitude - 900.0) / 4_300.0;
     let vertical_profile = smoothstep(normalized_height / 0.16)
         * (1.0 - smoothstep((normalized_height - 0.68) / 0.32));
     return clamp(coverage_density * vertical_profile, 0.0, 1.0);
@@ -94,7 +94,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         );
     }
 
-    let interval = cloud_layer_interval(camera_position, ray_direction, scene_distance);
+    let absolute_camera_altitude = settings.sun_direction.w;
+    let altitude_origin = vec3<f32>(camera_position.x, absolute_camera_altitude, camera_position.z);
+    let interval = cloud_layer_interval(altitude_origin, ray_direction, scene_distance);
     if interval.y <= interval.x || coverage <= 0.001 {
         return scene;
     }
@@ -114,14 +116,17 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
 
         let sample_position = camera_position + ray_direction * distance + cloud_world_offset;
-        let density = cloud_density(sample_position, coverage);
+        let sample_altitude = absolute_camera_altitude + ray_direction.y * distance;
+        let density = cloud_density(sample_position, sample_altitude, coverage);
         if density > 0.002 {
             // Three short sun-ray samples approximate cloud self-shadowing without a second
             // full-volume march for each camera step.
             var shadow_depth = 0.0;
             for (var shadow_index = 0u; shadow_index < 3u; shadow_index += 1u) {
                 let shadow_position = sample_position + sun_direction * (160.0 * (f32(shadow_index) + 1.0));
-                shadow_depth += cloud_density(shadow_position, coverage);
+                let shadow_altitude = sample_altitude
+                    + sun_direction.y * (160.0 * (f32(shadow_index) + 1.0));
+                shadow_depth += cloud_density(shadow_position, shadow_altitude, coverage);
             }
 
             let direct_light = exp(-shadow_depth * 0.82);
