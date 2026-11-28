@@ -36,8 +36,44 @@ pub struct ChunkStreamingState {
     loaded_object_chunks: HashSet<String>,
     failed: HashSet<String>,
     known_sources: HashMap<String, ChunkSource>,
+    loaded_revision: u64,
+    platform_loaded_revision: u64,
     pub(crate) voxel_bodies: HashMap<[i32; 3], SpawnedVoxelBody>,
     active_bond_ids: HashSet<String>,
+}
+
+impl ChunkStreamingState {
+    pub(super) fn is_loaded(&self, chunk_id: &str) -> bool {
+        self.loaded.contains(chunk_id)
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(super) fn loaded_revision(&self) -> u64 {
+        self.loaded_revision
+    }
+
+    pub(super) fn platform_loaded_revision(&self) -> u64 {
+        self.platform_loaded_revision
+    }
+
+    /// Returns the grid cells whose generated platform chunks are fully resident.
+    /// Pending reads and queued spawns are deliberately excluded so far LOD keeps
+    /// covering those cells until the full-detail chunk is actually inserted.
+    pub(super) fn loaded_platform_chunk_coordinates(&self) -> Vec<[i32; 2]> {
+        let mut coordinates = self
+            .loaded
+            .iter()
+            .filter_map(|id| self.known_sources.get(id))
+            .filter(|source| source.generated && source.coordinate[1] == 0)
+            .map(|source| [source.coordinate[0], source.coordinate[2]])
+            .collect::<Vec<_>>();
+        coordinates.sort_unstable();
+        coordinates.dedup();
+        coordinates
+    }
 }
 
 // Separate ECS queries/resources keep read/write access tracking precise for the scheduler.
@@ -233,7 +269,16 @@ pub(super) fn update_chunk_streaming(
         state
             .voxel_bodies
             .retain(|_, body| body.chunk_id != chunk_id);
-        state.loaded.remove(&chunk_id);
+        if state.loaded.remove(&chunk_id) {
+            state.loaded_revision = state.loaded_revision.wrapping_add(1);
+            if state
+                .known_sources
+                .get(&chunk_id)
+                .is_some_and(|source| source.generated && source.coordinate[1] == 0)
+            {
+                state.platform_loaded_revision = state.platform_loaded_revision.wrapping_add(1);
+            }
+        }
         if state
             .known_sources
             .get(&chunk_id)
@@ -425,7 +470,13 @@ pub(super) fn update_chunk_streaming(
         };
         match spawn_result {
             Ok(body_count) => {
-                state.loaded.insert(source.id.clone());
+                if state.loaded.insert(source.id.clone()) {
+                    state.loaded_revision = state.loaded_revision.wrapping_add(1);
+                    if source.generated && source.coordinate[1] == 0 {
+                        state.platform_loaded_revision =
+                            state.platform_loaded_revision.wrapping_add(1);
+                    }
+                }
                 if source.generated {
                     state
                         .known_sources
