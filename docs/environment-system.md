@@ -16,7 +16,7 @@
 - `celestial`: analytic sun/moon directions and one shadow-casting key light. The visible moon is currently a camera-relative sphere placeholder.
 - `weather`: low-frequency evolving humidity, cloud coverage, temperature, precipitation, storm activity and integrated cloud advection.
 - `wind`: deterministic absolute-world sampling with prevailing flow, gusts, turbulence and vertical drafts.
-- `clouds/density`: CPU-side procedural density reference used by deterministic tests and future renderer parity checks; it is not yet rendered as a volume.
+- `clouds`: depth-aware fullscreen volume compositor, using a bounded procedural cloud field, integrated weather advection and a short sun-facing self-shadow march. The CPU density reference remains the deterministic simulation counterpart.
 
 ## Rendering profile
 
@@ -24,9 +24,9 @@ The camera uses Bevy's raymarched Earth atmosphere, a 64-sample sky integration 
 
 ## Cloud rendering target
 
-The production cloud renderer remains a custom depth-aware Bevy render-graph/shader path, not a mesh made from solid cloud colliders and not Bevy volumetric fog repurposed as clouds.
+The cloud renderer is a custom depth-aware Bevy Core3D compositor, not a mesh made from solid cloud colliders and not Bevy volumetric fog repurposed as clouds.
 
-1. Generate a camera-centered, world-coordinate cloud volume using weather coverage and multi-scale 3D noise.
+1. Generate a camera-centered world-space density field using weather coverage, integrated advection and multi-scale procedural noise.
 2. Ray-march the density field with Beer-Lambert extinction, phase-function scattering, sun-facing lighting and cloud self-shadowing.
 3. Use temporal reprojection/history accumulation, blue-noise jitter, adaptive step lengths and distance-dependent quality.
 4. Keep weather simulation coarse and bounded; advect fields at simulation resolution rather than simulating a full atmospheric fluid at pixel resolution.
@@ -42,9 +42,9 @@ The current implementation derives projected area from collider shape and curren
 
 ## Implementation status
 
-Implemented: the two-hour unscaled clock; analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; evolving weather state; deterministic world-space wind; integrated cloud advection; CPU cloud-density reference; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere and TAA camera profile.
+Implemented: the two-hour unscaled clock; analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; evolving weather state; deterministic world-space wind; integrated cloud advection; depth-aware 64-step GPU cloud compositor with sun-facing self-shadow samples; CPU cloud-density reference; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere and TAA camera profile.
 
-Not yet implemented: GPU cloud ray marching, cloud self-shadowing, temporal cloud history, distance LOD, physically phase-lit moon, precipitation particles and lightning. These require render-graph integration, GPU validation and target-hardware profiling before the environment system can be considered complete.
+Not yet implemented: cloud temporal-history reprojection dedicated to the volume, blue-noise sequence/denoising, distance LOD, physically phase-lit moon, precipitation particles and lightning. These require render-graph integration, GPU validation and target-hardware profiling before the environment system can be considered complete.
 
 ## Validation gates
 

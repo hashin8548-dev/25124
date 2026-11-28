@@ -8,6 +8,7 @@ mod wind;
 use bevy::prelude::*;
 
 pub(crate) use clock::EnvironmentClock;
+pub(crate) use clouds::CloudRenderSettings;
 pub(crate) use weather::WeatherState;
 pub(crate) use wind::{WindField, aerodynamic_drag_force};
 
@@ -16,7 +17,8 @@ pub struct EnvironmentPlugin;
 
 impl Plugin for EnvironmentPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<EnvironmentClock>()
+        app.add_plugins(CloudRenderPlugin)
+            .init_resource::<EnvironmentClock>()
             .init_resource::<WeatherState>()
             .init_resource::<WindField>()
             .add_systems(
@@ -32,6 +34,7 @@ impl Plugin for EnvironmentPlugin {
                 (
                     clock::advance_clock,
                     weather::evolve_weather,
+                    clouds::update_cloud_render_settings,
                     celestial::update_celestial_light,
                 )
                     .chain(),

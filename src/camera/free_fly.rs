@@ -11,7 +11,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
-use crate::{config::RuntimeConfig, world::WorldOrigin};
+use crate::{config::RuntimeConfig, environment::CloudRenderSettings, world::WorldOrigin};
 
 #[derive(Component, Debug)]
 pub struct FreeFlyCamera {
@@ -36,6 +36,7 @@ pub(super) fn spawn_camera(
 
     commands.spawn((
         Camera3d::default(),
+        CloudRenderSettings::default(),
         atmosphere_settings,
         Msaa::Off,
         TemporalAntiAliasing::default(),
