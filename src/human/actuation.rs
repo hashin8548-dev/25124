@@ -76,8 +76,8 @@ fn grounded_locomotion_force(
         locomotion.max_braking_acceleration_m_s2
     };
     let acceleration_limit = base_acceleration_limit * strength_scale;
-    let acceleration = (target_velocity - current_velocity.with_y(0.0))
-        * locomotion.velocity_response_s_inv;
+    let acceleration =
+        (target_velocity - current_velocity.with_y(0.0)) * locomotion.velocity_response_s_inv;
     acceleration.clamp_length_max(acceleration_limit) * total_mass_kg.max(0.0)
 }
 

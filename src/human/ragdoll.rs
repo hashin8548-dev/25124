@@ -1061,14 +1061,14 @@ pub fn spawn_human_player(
                     .with_swing_limits(-swing, swing)
                     .with_twist_limits(-twist, twist)
                     .with_point_compliance(
-                    settings.joint_point_compliance / settings.stats.mass_multiplier(),
-                )
-                .with_swing_compliance(
-                    settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
-                )
-                .with_twist_compliance(
-                    settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
-                ),
+                        settings.joint_point_compliance / settings.stats.mass_multiplier(),
+                    )
+                    .with_swing_compliance(
+                        settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                    )
+                    .with_twist_compliance(
+                        settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                    ),
                 damping,
                 JointCollisionDisabled,
                 HumanJointConstraint,
