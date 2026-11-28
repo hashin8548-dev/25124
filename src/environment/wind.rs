@@ -54,11 +54,9 @@ impl WindField {
         let turbulence_z = temporal_cosine(time, 1.07, p.x * 4.1);
         let vertical = temporal_sine(time, 0.31, p.x * 0.9 - p.z * 0.6);
 
-        let horizontal_speed =
-            (self.mean_speed_m_s + gust * self.gust_amplitude_m_s).max(0.0);
+        let horizontal_speed = (self.mean_speed_m_s + gust * self.gust_amplitude_m_s).max(0.0);
         let horizontal = self.prevailing_direction * horizontal_speed;
-        let turbulence =
-            Vec3::new(turbulence_x, 0.0, turbulence_z) * self.turbulence_amplitude_m_s;
+        let turbulence = Vec3::new(turbulence_x, 0.0, turbulence_z) * self.turbulence_amplitude_m_s;
         let draft = Vec3::Y * vertical * self.vertical_draft_amplitude_m_s;
         let velocity_m_s = horizontal + turbulence + draft;
 
@@ -143,9 +141,7 @@ mod tests {
     fn invalid_wind_inputs_return_a_finite_zero_sample() {
         let field = WindField::default();
         assert_eq!(
-            field
-                .sample(Vec3::splat(f32::NAN), 0.0)
-                .velocity_m_s,
+            field.sample(Vec3::splat(f32::NAN), 0.0).velocity_m_s,
             Vec3::ZERO
         );
         assert_eq!(

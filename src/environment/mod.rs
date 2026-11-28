@@ -5,9 +5,10 @@ mod clouds;
 mod weather;
 mod wind;
 
+use bevy::prelude::*;
+
 pub use clock::{DAY_CYCLE_SECONDS, EnvironmentClock};
 pub use clouds::sample_cloud_density;
-use bevy::prelude::*;
 
 pub use weather::WeatherState;
 pub use wind::{WindField, WindSample, aerodynamic_drag_force};
