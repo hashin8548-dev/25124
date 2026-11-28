@@ -268,8 +268,8 @@ fn checkpoint_is_stable(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn monitor_human_action(
     time: Res<Time<Fixed>>,
-    mut action_state: Option<ResMut<HumanActionState>>,
-    mut runtime: Option<ResMut<HumanControlRuntime>>,
+    action_state: Option<Res<HumanActionState>>,
+    runtime: Option<ResMut<HumanControlRuntime>>,
     motions: Option<Res<HumanMotionLibrary>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
@@ -277,7 +277,7 @@ pub(super) fn monitor_human_action(
     bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
     let (
-        Some(mut action_state),
+        Some(action_state),
         Some(mut runtime),
         Some(motions),
         Some(rig),
@@ -308,9 +308,6 @@ pub(super) fn monitor_human_action(
         action_state.reverse,
         settings.stats.frame,
     ) else {
-        return;
-    };
-    let Some(root_target) = sampled.get("Root") else {
         return;
     };
     let body_states = measured_bodies(&bodies);
@@ -366,15 +363,15 @@ pub(super) fn monitor_human_action(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_human_recovery(
     time: Res<Time<Fixed>>,
-    mut runtime: Option<ResMut<HumanControlRuntime>>,
-    mut action_state: Option<ResMut<HumanActionState>>,
+    runtime: Option<ResMut<HumanControlRuntime>>,
+    action_state: Option<Res<HumanActionState>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
     root_stats: Query<&PhysicalEntityStats>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut runtime), Some(mut action_state), Some(rig), Some(settings), Some(player)) =
+    let (Some(mut runtime), Some(action_state), Some(rig), Some(settings), Some(player)) =
         (runtime, action_state, rig, settings, player)
     else {
         return;
@@ -543,7 +540,10 @@ pub(super) fn apply_human_recovery(
 
 #[cfg(test)]
 mod tests {
-    use super::{HumanInterruptionReason, PoseDeviation, quaternion_angle, update_deviation_timer};
+    use super::{
+        HumanInterruptionReason, JointMotorTuning, PoseDeviation, quaternion_angle,
+        root_rotation_pd_torque, update_deviation_timer,
+    };
     use crate::human::HumanActionSafetySettings;
     use bevy::prelude::{Quat, Vec3};
 

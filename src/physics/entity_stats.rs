@@ -68,18 +68,12 @@ impl PhysicalEntityStats {
 /// Runtime balance/load state owned by an articulated entity's root body.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct PhysicalEntityPosture {
-    /// Remaining time during which pose and locomotion assistance are suspended.
+    /// Estimated remaining overload-recovery interval, retained as load telemetry.
     pub recovery_seconds_remaining: f32,
     /// Current mass-weighted load estimate, in newtons.
     pub measured_load_newtons: f32,
     /// Load capacity derived from the entity's posture attribute, in newtons.
     pub capacity_newtons: f32,
-}
-
-impl PhysicalEntityPosture {
-    pub fn assistance_suspended(self) -> bool {
-        self.recovery_seconds_remaining > 0.0
-    }
 }
 
 /// Associates one dynamic rigid-body segment with its articulated entity root.
@@ -119,7 +113,7 @@ impl PhysicalEntityPart {
 
 /// Measures mass-weighted inertial, rotational, speed and gravity loading after each
 /// completed physics step. Exceeding posture capacity starts a load-dependent recovery
-/// interval; the physics solver remains active while controller assistance is suspended.
+/// interval as telemetry; joint actuators remain independently bounded.
 pub fn update_physical_entity_posture(
     time: Res<Time<Fixed>>,
     gravity: Res<Gravity>,
