@@ -147,15 +147,15 @@ pub fn update_human_controls(
         was_climbing,
     ) {
         (Some((settings.controls.fall.as_str(), false)), false)
-    } else if jump_pressed && grounded {
-        (Some((settings.controls.jump.as_str(), false)), false)
-    } else if should_continue_jump_action(
-        &action_state.action_name,
-        &settings.controls.jump,
-        grounded,
-        action_state.elapsed_seconds,
-        jump_duration_seconds,
-    ) {
+    } else if (jump_pressed && grounded)
+        || should_continue_jump_action(
+            &action_state.action_name,
+            &settings.controls.jump,
+            grounded,
+            action_state.elapsed_seconds,
+            jump_duration_seconds,
+        )
+    {
         (Some((settings.controls.jump.as_str(), false)), false)
     } else if shift && run_input && !key_s {
         (Some((settings.controls.run.as_str(), false)), false)

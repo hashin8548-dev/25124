@@ -99,7 +99,7 @@ pub(super) fn probe_foot_support(
 pub(super) fn apply_human_balance(
     spatial_query: SpatialQuery,
     gravity: Res<Gravity>,
-    mut action_state: Option<ResMut<HumanActionState>>,
+    action_state: Option<ResMut<HumanActionState>>,
     motions: Option<Res<HumanMotionLibrary>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
