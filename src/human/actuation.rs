@@ -205,6 +205,12 @@ pub fn drive_human_action_pose(
             forces.apply_force(force);
         }
 
+        // The action-aware balance controller owns root orientation. This avoids a second
+        // independent upright torque from the action pose tracker.
+        if part.bone_name == "Root" {
+            continue;
+        }
+
         let Some(target) = sampled.get(&part.bone_name) else {
             continue;
         };

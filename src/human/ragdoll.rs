@@ -44,6 +44,7 @@ pub struct HumanPhysicsSettings {
     pub max_pose_force_n: f32,
     pub climb_contact_push_force_n: f32,
     pub locomotion: HumanLocomotionSettings,
+    pub balance: HumanBalanceSettings,
     pub self_collision_enabled: bool,
     pub self_collision_overlap_margin_m: f32,
     pub temporary_assists: HumanTemporaryAssists,
@@ -151,6 +152,25 @@ pub struct HumanLocomotionSettings {
     pub velocity_response_s_inv: f32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanBalanceSettings {
+    pub enabled: bool,
+    pub foot_forward_offset_m: f32,
+    pub foot_backward_offset_m: f32,
+    pub foot_half_width_m: f32,
+    pub probe_origin_height_m: f32,
+    pub probe_distance_m: f32,
+    pub contact_slop_m: f32,
+    pub minimum_ground_normal_y: f32,
+    pub com_stiffness_n_per_m: f32,
+    pub com_damping_n_s_per_m: f32,
+    pub max_balance_force_n: f32,
+    pub upright_stiffness_nm_per_rad: f32,
+    pub upright_damping_nm_s_per_rad: f32,
+    pub max_upright_torque_nm: f32,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HumanPhysicsSettingsFile {
@@ -172,6 +192,7 @@ struct HumanPhysicsSettingsFile {
     max_pose_force_n: f32,
     climb_contact_push_force_n: f32,
     locomotion: HumanLocomotionSettings,
+    balance: HumanBalanceSettings,
     self_collision_enabled: bool,
     self_collision_overlap_margin_m: f32,
     limits: HumanJointLimits,
@@ -384,6 +405,35 @@ impl HumanPhysicsSettings {
                 && source.locomotion.velocity_response_s_inv.is_finite()
                 && source.locomotion.velocity_response_s_inv > 0.0,
             "human locomotion settings are invalid"
+        );
+        ensure!(
+            source.balance.foot_forward_offset_m.is_finite()
+                && source.balance.foot_forward_offset_m > 0.0
+                && source.balance.foot_backward_offset_m.is_finite()
+                && source.balance.foot_backward_offset_m >= 0.0
+                && source.balance.foot_half_width_m.is_finite()
+                && source.balance.foot_half_width_m > 0.0
+                && source.balance.probe_origin_height_m.is_finite()
+                && source.balance.probe_origin_height_m > 0.0
+                && source.balance.probe_distance_m.is_finite()
+                && source.balance.probe_distance_m > source.balance.probe_origin_height_m
+                && source.balance.contact_slop_m.is_finite()
+                && (0.0..=0.25).contains(&source.balance.contact_slop_m)
+                && source.balance.minimum_ground_normal_y.is_finite()
+                && (0.0..=1.0).contains(&source.balance.minimum_ground_normal_y)
+                && source.balance.com_stiffness_n_per_m.is_finite()
+                && source.balance.com_stiffness_n_per_m > 0.0
+                && source.balance.com_damping_n_s_per_m.is_finite()
+                && source.balance.com_damping_n_s_per_m >= 0.0
+                && source.balance.max_balance_force_n.is_finite()
+                && source.balance.max_balance_force_n > 0.0
+                && source.balance.upright_stiffness_nm_per_rad.is_finite()
+                && source.balance.upright_stiffness_nm_per_rad > 0.0
+                && source.balance.upright_damping_nm_s_per_rad.is_finite()
+                && source.balance.upright_damping_nm_s_per_rad >= 0.0
+                && source.balance.max_upright_torque_nm.is_finite()
+                && source.balance.max_upright_torque_nm > 0.0,
+            "human balance-controller settings are invalid"
         );
         ensure!(
             source.joint_damping_linear.is_finite()
@@ -631,6 +681,7 @@ impl HumanPhysicsSettings {
             max_pose_force_n: source.max_pose_force_n,
             climb_contact_push_force_n: source.climb_contact_push_force_n,
             locomotion: source.locomotion,
+            balance: source.balance,
             self_collision_enabled: source.self_collision_enabled,
             self_collision_overlap_margin_m: source.self_collision_overlap_margin_m,
             temporary_assists: manifest.temporary_assists,

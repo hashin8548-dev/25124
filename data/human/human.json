@@ -17,7 +17,7 @@
   "stats": {
     "strength": 10,
     "posture": 10,
-    "frame": 1.0
+    "frame": 1
   },
   "rig": {
     "deformation_skeleton": "human/Character_Rig.glb",
@@ -69,35 +69,43 @@
     "looping": true,
     "idle": {
       "file": "actions/idle.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "grounded"
     },
     "walk": {
       "file": "actions/walk.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "grounded"
     },
     "run": {
       "file": "actions/run.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "grounded"
     },
     "crouch": {
       "file": "actions/sneak.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "grounded"
     },
     "crouched_idle": {
       "file": "actions/kneel.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "grounded"
     },
     "jump": {
       "file": "actions/jump.json",
-      "loop": false
+      "loop": false,
+      "balance_mode": "airborne"
     },
     "climb": {
       "file": "actions/climb.json",
-      "loop": true
+      "loop": true,
+      "balance_mode": "climbing"
     },
     "fall": {
       "file": "actions/fall.json",
-      "loop": false
+      "loop": false,
+      "balance_mode": "airborne"
     }
   },
   "controls": {
@@ -178,12 +186,12 @@
     "jump_launch": {
       "enabled": true,
       "kind": "pose_driven_leg_extension",
-      "strength": 2.0
+      "strength": 2
     },
     "rotational_assistance": {
       "enabled": true,
       "kind": "bounded_torque_pd",
-      "strength": 3.0,
+      "strength": 3,
       "max_torque_nm": 1800
     }
   },
@@ -232,9 +240,9 @@
     "locomotion": {
       "walk_speed_m_s": 2.2,
       "run_speed_m_s": 4.8,
-      "max_acceleration_m_s2": 7.0,
-      "max_braking_acceleration_m_s2": 10.0,
-      "velocity_response_s_inv": 4.0
+      "max_acceleration_m_s2": 7,
+      "max_braking_acceleration_m_s2": 10,
+      "velocity_response_s_inv": 4
     },
     "joint_damping_linear": 1.2,
     "joint_damping_angular": 0.85,
@@ -262,6 +270,22 @@
     "self_collision_overlap_margin_m": 0.005,
     "pose_position_stiffness_n_per_m": 1200,
     "pose_position_damping_n_s_per_m": 100,
-    "max_pose_force_n": 3500
+    "max_pose_force_n": 3500,
+    "balance": {
+      "enabled": true,
+      "foot_forward_offset_m": 0.18,
+      "foot_backward_offset_m": 0.07,
+      "foot_half_width_m": 0.055,
+      "probe_origin_height_m": 0.22,
+      "probe_distance_m": 0.58,
+      "contact_slop_m": 0.16,
+      "minimum_ground_normal_y": 0.55,
+      "com_stiffness_n_per_m": 220,
+      "com_damping_n_s_per_m": 70,
+      "max_balance_force_n": 900,
+      "upright_stiffness_nm_per_rad": 520,
+      "upright_damping_nm_s_per_rad": 95,
+      "max_upright_torque_nm": 700
+    }
   }
 }

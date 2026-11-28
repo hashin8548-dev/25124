@@ -2,15 +2,16 @@ use avian3d::prelude::{LinearVelocity, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use super::{
-    HumanActionState, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer, HumanPlayerRoot,
+    HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
+    HumanPlayerRoot, HumanRig,
 };
+use super::balance::probe_foot_support;
 
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
-const GROUND_PROBE_DISTANCE_M: f32 = 1.4;
-const GROUND_CONTACT_MAX_DISTANCE_M: f32 = 1.25;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
 
 /// Selects source pose targets from player input and physical environment probes.
+#[allow(clippy::too_many_arguments)]
 pub fn update_human_controls(
     keys: Res<ButtonInput<KeyCode>>,
     spatial_query: SpatialQuery,
@@ -18,10 +19,12 @@ pub fn update_human_controls(
     motions: Option<Res<HumanMotionLibrary>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
+    rig: Option<Res<HumanRig>>,
     root: Query<(&Transform, &LinearVelocity), With<HumanPlayerRoot>>,
+    body_transforms: Query<(&HumanBodyPart, &Transform), Without<HumanPlayerRoot>>,
 ) {
-    let (Some(mut action_state), Some(motions), Some(settings), Some(player)) =
-        (action_state, motions, settings, player)
+    let (Some(mut action_state), Some(motions), Some(settings), Some(player), Some(rig)) =
+        (action_state, motions, settings, player, rig)
     else {
         return;
     };
@@ -29,14 +32,25 @@ pub fn update_human_controls(
         return;
     };
 
-    let forward = (root_transform.rotation * Vec3::NEG_Z)
+    // Derive a yaw-only movement basis so pitch/roll during a stumble cannot collapse
+    // the direction vectors or leave the previous frame's input state stale.
+    let projected_forward = (root_transform.rotation * Vec3::NEG_Z)
         .with_y(0.0)
         .normalize_or_zero();
-    if forward.length_squared() < 0.9 {
-        return;
-    }
+    let heading_yaw = if projected_forward.length_squared() > 0.25 {
+        (-projected_forward.x).atan2(-projected_forward.z)
+    } else if action_state.heading_yaw_radians.is_finite() {
+        action_state.heading_yaw_radians
+    } else {
+        0.0
+    };
+    action_state.heading_yaw_radians = heading_yaw;
+    let heading = Quat::from_rotation_y(heading_yaw);
+    let forward = heading * Vec3::NEG_Z;
+    let right = heading * Vec3::X;
 
-    // Ignore all ragdoll bodies so probes only report the environment.
+    // The rig has no foot bones yet. Probe a configurable footprint at each lower-leg
+    // bone tail instead of treating a pelvis ray hit as a valid standing support base.
     let filter = SpatialQueryFilter::from_excluded_entities(player.bodies.values().copied());
     let frame = settings.stats.frame;
     let chest_origin = root_transform.translation + Vec3::Y * (0.75 * frame);
@@ -49,15 +63,22 @@ pub fn update_human_controls(
             &filter,
         )
     });
-    let ground_hit = spatial_query.cast_ray(
-        root_transform.translation + Vec3::Y * (0.25 * frame),
-        Dir3::NEG_Y,
-        GROUND_PROBE_DISTANCE_M * frame,
-        true,
-        &filter,
-    );
-    let grounded = ground_hit.is_some_and(|hit| {
-        hit.normal.dot(Vec3::Y) > 0.55 && hit.distance <= GROUND_CONTACT_MAX_DISTANCE_M * frame
+    let grounded = ["Leg_L", "Leg_R"].into_iter().any(|leg_name| {
+        let Some(bone) = rig.bone(leg_name) else {
+            return false;
+        };
+        body_transforms.iter().any(|(part, transform)| {
+            part.bone_name == leg_name
+                && probe_foot_support(
+                    &spatial_query,
+                    &filter,
+                    transform,
+                    bone,
+                    &settings.balance,
+                    frame,
+                )
+                .is_some()
+        })
     });
     let descending = root_velocity.0.y < -DESCENDING_THRESHOLD_M_S;
 
@@ -125,9 +146,6 @@ pub fn update_human_controls(
     }
     action_state.wall_grip_active = apply_wall_grip && wall_ahead;
     action_state.wall_grip_normal = wall_hit.map_or(Vec3::ZERO, |hit| hit.normal);
-    let right = (root_transform.rotation * Vec3::X)
-        .with_y(0.0)
-        .normalize_or_zero();
     let forward_axis = (if key_w { 1.0 } else { 0.0 }) - (if key_s { 1.0 } else { 0.0 });
     let side_axis = (if key_d { 1.0 } else { 0.0 }) - (if key_a { 1.0 } else { 0.0 });
     action_state.movement_direction =

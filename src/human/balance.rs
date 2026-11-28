@@ -1,0 +1,268 @@
+use avian3d::prelude::{Forces, Gravity, SpatialQuery, SpatialQueryFilter};
+use bevy::prelude::*;
+
+use super::motion::HumanBalanceMode;
+use super::rig::RigBone;
+use super::{
+    HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
+    HumanPhysicsSettings, HumanPlayer, HumanRig,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FootSupport {
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+pub(super) fn lower_leg_ankle_position(
+    leg_transform: &Transform,
+    bone: &RigBone,
+    frame: f32,
+) -> Option<Vec3> {
+    let geometry = bone.collision_geometry.as_ref()?;
+    let center_offset = Vec3::from_array(geometry.center_offset_bone_m) * frame;
+    let bone_head = leg_transform.translation - leg_transform.rotation * center_offset;
+    Some(bone_head + leg_transform.rotation * Vec3::Y * (bone.length_m * frame))
+}
+
+/// Probes a four-point foot patch derived from the lower-leg bone tail.
+/// The current rig has no foot bones, so this is a virtual support patch, not a collider.
+pub(super) fn probe_foot_support(
+    spatial_query: &SpatialQuery,
+    filter: &SpatialQueryFilter,
+    leg_transform: &Transform,
+    bone: &RigBone,
+    settings: &HumanBalanceSettings,
+    frame: f32,
+) -> Option<FootSupport> {
+    let ankle = lower_leg_ankle_position(leg_transform, bone, frame)?;
+    let forward = (leg_transform.rotation * Vec3::NEG_Z)
+        .with_y(0.0)
+        .normalize_or_zero();
+    let lateral = (leg_transform.rotation * Vec3::X)
+        .with_y(0.0)
+        .normalize_or_zero();
+    if forward.length_squared() < 0.5 || lateral.length_squared() < 0.5 {
+        return None;
+    }
+
+    let forward_offset = settings.foot_forward_offset_m * frame;
+    let backward_offset = settings.foot_backward_offset_m * frame;
+    let half_width = settings.foot_half_width_m * frame;
+    let origin_height = settings.probe_origin_height_m * frame;
+    let probe_distance = settings.probe_distance_m * frame;
+    let contact_slop = settings.contact_slop_m * frame;
+    let offsets = [
+        forward * forward_offset + lateral * half_width,
+        forward * forward_offset - lateral * half_width,
+        -forward * backward_offset + lateral * half_width,
+        -forward * backward_offset - lateral * half_width,
+    ];
+
+    let mut point_sum = Vec3::ZERO;
+    let mut normal_sum = Vec3::ZERO;
+    let mut hit_count = 0_u32;
+    for offset in offsets {
+        let origin = ankle + offset + Vec3::Y * origin_height;
+        let Some(hit) = spatial_query.cast_ray(
+            origin,
+            Dir3::NEG_Y,
+            probe_distance,
+            true,
+            filter,
+        ) else {
+            continue;
+        };
+        if hit.normal.dot(Vec3::Y) < settings.minimum_ground_normal_y {
+            continue;
+        }
+        if (hit.distance - origin_height).abs() > contact_slop {
+            continue;
+        }
+        point_sum += origin - Vec3::Y * hit.distance;
+        normal_sum += hit.normal.normalize_or_zero();
+        hit_count += 1;
+    }
+
+    if hit_count == 0 {
+        return None;
+    }
+    let normal = normal_sum.normalize_or_zero();
+    if normal.length_squared() < 0.5 {
+        return None;
+    }
+    Some(FootSupport {
+        point: point_sum / hit_count as f32,
+        normal,
+    })
+}
+
+/// Applies action-aware virtual foot reactions, center-of-mass correction and root orientation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_human_balance(
+    spatial_query: SpatialQuery,
+    gravity: Res<Gravity>,
+    mut action_state: Option<ResMut<HumanActionState>>,
+    motions: Option<Res<HumanMotionLibrary>>,
+    rig: Option<Res<HumanRig>>,
+    settings: Option<Res<HumanPhysicsSettings>>,
+    player: Option<Res<HumanPlayer>>,
+    mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
+) {
+    let (
+        Some(mut action_state),
+        Some(motions),
+        Some(rig),
+        Some(settings),
+        Some(player),
+    ) = (action_state, motions, rig, settings, player)
+    else {
+        return;
+    };
+    if !settings.balance.enabled {
+        return;
+    }
+    let Some(action) = motions.action(&action_state.action_name) else {
+        action_state.grounded = false;
+        return;
+    };
+
+    let frame = settings.stats.frame;
+    let filter = SpatialQueryFilter::from_excluded_entities(player.bodies.values().copied());
+    let mut weighted_com = Vec3::ZERO;
+    let mut weighted_velocity = Vec3::ZERO;
+    let mut total_mass = 0.0_f32;
+    let mut supports = Vec::<(Entity, Vec3, Vec3, Vec3)>::with_capacity(2);
+    let mut root_rotation = None;
+    let mut root_angular_velocity = Vec3::ZERO;
+
+    for (entity, part, transform, mut forces) in &mut bodies {
+        let Some(mass) = settings.body_mass_kg_for_frame(&part.bone_name, frame) else {
+            continue;
+        };
+        weighted_com += transform.translation * mass;
+        weighted_velocity += forces.linear_velocity() * mass;
+        total_mass += mass;
+
+        if entity == player.root {
+            root_rotation = Some(transform.rotation);
+            root_angular_velocity = forces.angular_velocity();
+        }
+        if (part.bone_name == "Leg_L" || part.bone_name == "Leg_R")
+            && let Some(bone) = rig.bone(&part.bone_name)
+            && let Some(support) = probe_foot_support(
+                &spatial_query,
+                &filter,
+                transform,
+                bone,
+                &settings.balance,
+                frame,
+            )
+        {
+            supports.push((entity, transform.translation, support.point, support.normal));
+        }
+    }
+
+    action_state.grounded = !supports.is_empty();
+    if action.balance_mode != HumanBalanceMode::Grounded || total_mass <= 0.0 {
+        return;
+    }
+
+    let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
+    if !supports.is_empty() {
+        let center_of_mass = weighted_com / total_mass;
+        let center_of_mass_velocity = weighted_velocity / total_mass;
+        let support_count = supports.len() as f32;
+        let support_center = supports
+            .iter()
+            .map(|(_, _, point, _)| *point)
+            .sum::<Vec3>()
+            / support_count;
+        let horizontal_correction = (((support_center - center_of_mass).with_y(0.0)
+            * settings.balance.com_stiffness_n_per_m)
+            - center_of_mass_velocity.with_y(0.0) * settings.balance.com_damping_n_s_per_m)
+            .clamp_length_max(settings.balance.max_balance_force_n * strength);
+
+        // Apply virtual reactions at the foot contact points. The moment arm approximates
+        // the ankle link that cannot yet be represented by this rig's missing foot bodies.
+        for (entity, body_center, contact_point, normal) in supports {
+            let normal_load = (-gravity.0).dot(normal).max(0.0) * total_mass / support_count;
+            let mut tangential_force = horizontal_correction / support_count;
+            tangential_force -= normal * tangential_force.dot(normal);
+            tangential_force =
+                tangential_force.clamp_length_max(normal_load * settings.static_friction);
+            let force = normal * normal_load + tangential_force;
+            if let Ok((_, _, _, mut body_forces)) = bodies.get_mut(entity) {
+                body_forces.apply_force(force);
+                body_forces.apply_torque((contact_point - body_center).cross(force));
+            }
+        }
+    }
+
+    // Grounded actions retain upright control through brief support loss. Airborne and
+    // climbing actions are deliberately excluded so the balance layer does not fight them.
+    if let Some(root_rotation) = root_rotation {
+        let yaw = if action_state.heading_yaw_radians.is_finite() {
+            action_state.heading_yaw_radians
+        } else {
+            0.0
+        };
+        let target_rotation = Quat::from_rotation_y(yaw);
+        let mut error = (target_rotation * root_rotation.inverse()).normalize();
+        if error.w < 0.0 {
+            error = -error;
+        }
+        let (axis, angle) = error.to_axis_angle();
+        if angle.is_finite() && axis.is_finite() {
+            let torque = (axis
+                * settings.balance.upright_stiffness_nm_per_rad
+                * strength
+                * angle
+                - root_angular_velocity
+                    * settings.balance.upright_damping_nm_s_per_rad
+                    * strength)
+                .clamp_length_max(settings.balance.max_upright_torque_nm * strength);
+            if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
+                root_forces.apply_torque(torque);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::human::{HumanBalanceSettings, HumanPhysicsSettings, HumanRig};
+    use bevy::prelude::{Quat, Transform, Vec3};
+    use std::path::Path;
+
+    #[test]
+    fn configured_foot_patch_offsets_are_validated() {
+        let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
+        assert!(settings.balance.foot_forward_offset_m > settings.balance.foot_backward_offset_m);
+        assert!(settings.balance.foot_half_width_m > 0.0);
+        assert!(settings.balance.probe_distance_m > settings.balance.probe_origin_height_m);
+    }
+
+    #[test]
+    fn ankle_position_uses_rig_center_offset_and_bone_length() {
+        let rig = HumanRig::load(Path::new("data")).unwrap();
+        let bone = rig.bone("Leg_L").unwrap();
+        let geometry = bone.collision_geometry.as_ref().unwrap();
+        let transform = Transform {
+            translation: Vec3::new(1.0, 2.0, 3.0),
+            rotation: Quat::IDENTITY,
+            ..Default::default()
+        };
+        let center_offset = Vec3::from_array(geometry.center_offset_bone_m);
+        let expected = transform.translation - center_offset + Vec3::Y * bone.length_m;
+        let actual = super::lower_leg_ankle_position(&transform, bone, 1.0).unwrap();
+        assert!((actual - expected).length() < 1.0e-6);
+    }
+
+    #[test]
+    fn balance_settings_are_loaded_into_the_runtime_profile() {
+        let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
+        let _: HumanBalanceSettings = settings.balance;
+        assert!(settings.balance.enabled);
+    }
+}

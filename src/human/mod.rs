@@ -1,4 +1,5 @@
 mod actuation;
+mod balance;
 mod input;
 mod motion;
 mod ragdoll;
@@ -6,9 +7,10 @@ mod rig;
 mod skinning;
 
 pub use actuation::HumanActionState;
-pub use motion::{HumanAction, HumanMotionLibrary};
+pub use motion::{HumanAction, HumanBalanceMode, HumanMotionLibrary};
 pub use ragdoll::{
-    HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings, HumanPlayer, HumanPlayerRoot,
+    HumanBalanceSettings, HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings,
+    HumanPlayer, HumanPlayerRoot,
     HumanSkinnedSceneRoot,
 };
 pub use rig::HumanRig;
@@ -27,7 +29,11 @@ impl Plugin for HumanPlugin {
             .add_systems(OnExit(AppMode::Simulation), ragdoll::despawn_human_player)
             .add_systems(
                 FixedPostUpdate,
-                actuation::drive_human_action_pose
+                (
+                    actuation::drive_human_action_pose,
+                    balance::apply_human_balance,
+                )
+                    .chain()
                     .in_set(avian3d::schedule::PhysicsSystems::First)
                     .run_if(in_state(AppMode::Simulation)),
             )
