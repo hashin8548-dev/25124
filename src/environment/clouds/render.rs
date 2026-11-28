@@ -29,6 +29,7 @@ const CLOUD_WORLD_PERIOD_M: f64 = std::f64::consts::TAU / 0.000_1;
 /// Camera data extracted once per frame and uploaded as a dynamic uniform.
 /// World-space noise uses a periodic phase offset so floating-origin rebases do not shift clouds.
 #[derive(Component, Default, Clone, Copy, ExtractComponent, ShaderType)]
+#[extract_app(RenderApp)]
 pub(crate) struct CloudRenderSettings {
     pub camera_position_tan_half_fov: Vec4,
     pub camera_right_aspect: Vec4,
