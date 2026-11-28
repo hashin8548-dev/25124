@@ -386,7 +386,11 @@ impl HumanPhysicsSettings {
                 .launch_speed_m_s
                 .is_finite()
                 && manifest.temporary_assists.jump_launch.launch_speed_m_s >= 0.0
-                && manifest.temporary_assists.jump_launch.duration_seconds.is_finite()
+                && manifest
+                    .temporary_assists
+                    .jump_launch
+                    .duration_seconds
+                    .is_finite()
                 && manifest.temporary_assists.jump_launch.duration_seconds > 0.0
                 && manifest.temporary_assists.jump_launch.duration_seconds <= 1.0
                 && manifest

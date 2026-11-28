@@ -240,7 +240,10 @@ pub fn drive_human_action_pose(
         // Other segments still receive their ordinary authored-pose tracking torque,
         // but the torso and root are not used as the primary balance actuator.
         let leg_assist = rotational_assist.enabled
-            && matches!(part.bone_name.as_str(), "Thigh_L" | "Thigh_R" | "Leg_L" | "Leg_R");
+            && matches!(
+                part.bone_name.as_str(),
+                "Thigh_L" | "Thigh_R" | "Leg_L" | "Leg_R"
+            );
         let assist_scale = if leg_assist {
             rotational_assist.strength
         } else {
@@ -313,8 +316,7 @@ fn root_vertical_pose_force(
 #[cfg(test)]
 mod tests {
     use super::{
-        HumanActionState, launch_force_for_mass, root_motion_target_local,
-        root_vertical_pose_force,
+        HumanActionState, launch_force_for_mass, root_motion_target_local, root_vertical_pose_force,
     };
     use bevy::{
         math::DVec3,
