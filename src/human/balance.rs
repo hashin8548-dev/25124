@@ -126,7 +126,7 @@ pub(super) fn apply_human_balance(
     let mut root_rotation = None;
     let mut root_angular_velocity = Vec3::ZERO;
 
-    for (entity, part, transform, mut forces) in &mut bodies {
+    for (entity, part, transform, forces) in &mut bodies {
         let Some(mass) = settings.body_mass_kg_for_frame(&part.bone_name, frame) else {
             continue;
         };
