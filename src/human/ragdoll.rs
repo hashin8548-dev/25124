@@ -445,13 +445,17 @@ impl HumanPhysicsSettings {
                 && action_safety.recovery_stagnation_seconds <= action_safety.max_recovery_seconds
                 && action_safety.recovery_progress_epsilon_rad.is_finite()
                 && action_safety.recovery_progress_epsilon_rad > 0.0
-                && action_safety.recovery_position_progress_epsilon_m.is_finite()
+                && action_safety
+                    .recovery_position_progress_epsilon_m
+                    .is_finite()
                 && action_safety.recovery_position_progress_epsilon_m > 0.0
                 && action_safety.root_position_stiffness_s2.is_finite()
                 && action_safety.root_position_stiffness_s2 > 0.0
                 && action_safety.root_position_damping_s_inv.is_finite()
                 && action_safety.root_position_damping_s_inv >= 0.0
-                && action_safety.max_root_recovery_acceleration_m_s2.is_finite()
+                && action_safety
+                    .max_root_recovery_acceleration_m_s2
+                    .is_finite()
                 && action_safety.max_root_recovery_acceleration_m_s2 > 0.0
                 && action_safety.max_root_recovery_acceleration_m_s2 <= 20.0,
             "human action-safety settings are invalid"

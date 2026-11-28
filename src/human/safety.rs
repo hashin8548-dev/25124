@@ -550,8 +550,9 @@ pub(super) fn apply_human_recovery(
         > settings.action_safety.recovery_position_progress_epsilon_m;
     if angular_progress || positional_progress {
         runtime.best_recovery_error_rad = runtime.best_recovery_error_rad.min(recovery_error);
-        runtime.best_recovery_position_error_m =
-            runtime.best_recovery_position_error_m.min(root_position_error);
+        runtime.best_recovery_position_error_m = runtime
+            .best_recovery_position_error_m
+            .min(root_position_error);
         runtime.recovery_stagnant_seconds = 0.0;
     } else {
         runtime.recovery_stagnant_seconds += delta_seconds;
@@ -564,9 +565,13 @@ pub(super) fn apply_human_recovery(
     if root_error <= 0.18
         && max_joint_error <= 0.2
         && root_position_error
-            <= settings.action_safety.checkpoint_max_relative_position_error_m * frame
+            <= settings
+                .action_safety
+                .checkpoint_max_relative_position_error_m
+                * frame
         && action_state.grounded
-        && velocities_settled {
+        && velocities_settled
+    {
         // Keep the interrupted action latched until input selects a different action.
         runtime.mode = HumanControlMode::AwaitingNewAction;
         runtime.deviation_seconds = 0.0;
@@ -695,8 +700,7 @@ mod tests {
             max_joint_angle_rad: 0.0,
             max_relative_position_m: 0.5,
         };
-        let (baseline_reason, _) =
-            update_deviation_timer(deviation, 0.0, 0.01, 1.0, &settings);
+        let (baseline_reason, _) = update_deviation_timer(deviation, 0.0, 0.01, 1.0, &settings);
         let (large_frame_reason, timer) =
             update_deviation_timer(deviation, 0.0, 0.01, 2.0, &settings);
         assert_eq!(
@@ -720,8 +724,9 @@ mod tests {
         assert!(force.x > 0.0);
         assert_eq!(force.y, 0.0);
         assert_eq!(force.z, 0.0);
-        assert!((force.length() - 20.0 * settings.max_root_recovery_acceleration_m_s2).abs()
-            < 1.0e-4);
+        assert!(
+            (force.length() - 20.0 * settings.max_root_recovery_acceleration_m_s2).abs() < 1.0e-4
+        );
 
         let mass_scaled = root_translation_pd_force(
             Vec3::ZERO,
