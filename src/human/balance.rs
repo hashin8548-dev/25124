@@ -5,11 +5,11 @@ use bevy::prelude::*;
 
 use super::motion::HumanBalanceMode;
 use super::rig::RigBone;
+use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::{
     HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
     HumanPhysicsSettings, HumanPlayer, HumanRig,
 };
-use super::safety::{HumanControlMode, HumanControlRuntime};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FootSupport {
@@ -108,8 +108,14 @@ pub(super) fn apply_human_balance(
     player: Option<Res<HumanPlayer>>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut action_state), Some(runtime), Some(motions), Some(rig), Some(settings), Some(player)) =
-        (action_state, runtime, motions, rig, settings, player)
+    let (
+        Some(mut action_state),
+        Some(runtime),
+        Some(motions),
+        Some(rig),
+        Some(settings),
+        Some(player),
+    ) = (action_state, runtime, motions, rig, settings, player)
     else {
         return;
     };

@@ -5,14 +5,14 @@ use bevy::prelude::*;
 
 use crate::physics::PhysicalEntityStats;
 
-use super::{
-    HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
-    HumanRig,
-};
 use super::actuation::{
     BodyAngularState, JointMotorTuning, joint_relative_pd_torque, project_joint_motor_torque,
 };
 use super::motion::HumanBalanceMode;
+use super::{
+    HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
+    HumanRig,
+};
 
 /// Control authority for the articulated body. Physics remains active in every mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,7 +101,10 @@ fn update_deviation_timer(
     settings: &super::HumanActionSafetySettings,
 ) -> (Option<HumanInterruptionReason>, f32) {
     if deviation.max_joint_angle_rad >= settings.hard_joint_deviation_rad {
-        return (Some(HumanInterruptionReason::HardJointDeviation), current_seconds);
+        return (
+            Some(HumanInterruptionReason::HardJointDeviation),
+            current_seconds,
+        );
     }
     if deviation.max_relative_position_m >= settings.hard_relative_position_deviation_m {
         return (
@@ -167,9 +170,8 @@ fn measure_action_deviation(
 
         // Compare the segment-center relationship in the parent frame. Absolute world
         // displacement is intentionally excluded so a valid root translation is harmless.
-        let expected_local =
-            parent_target.rotation_engine.inverse()
-                * (child_target.center_engine - parent_target.center_engine);
+        let expected_local = parent_target.rotation_engine.inverse()
+            * (child_target.center_engine - parent_target.center_engine);
         let actual_local = parent.transform.rotation.inverse()
             * (child.transform.translation - parent.transform.translation);
         result.max_relative_position_m = result
@@ -256,8 +258,14 @@ pub(super) fn monitor_human_action(
     player: Option<Res<HumanPlayer>>,
     bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut action_state), Some(mut runtime), Some(motions), Some(rig), Some(settings), Some(player)) =
-        (action_state, runtime, motions, rig, settings, player)
+    let (
+        Some(mut action_state),
+        Some(mut runtime),
+        Some(motions),
+        Some(rig),
+        Some(settings),
+        Some(player),
+    ) = (action_state, runtime, motions, rig, settings, player)
     else {
         return;
     };
@@ -373,7 +381,12 @@ pub(super) fn apply_human_recovery(
     for (entity, part, transform, forces) in &mut bodies {
         body_states.insert(
             part.bone_name.clone(),
-            (entity, *transform, forces.linear_velocity(), forces.angular_velocity()),
+            (
+                entity,
+                *transform,
+                forces.linear_velocity(),
+                forces.angular_velocity(),
+            ),
         );
     }
     let Some((root_entity, root_transform, root_linear_velocity, root_angular_velocity)) =
@@ -383,7 +396,9 @@ pub(super) fn apply_human_recovery(
         runtime.interruption_reason = Some(HumanInterruptionReason::NoStableCheckpoint);
         return;
     };
-    if root_transform.translation.distance(checkpoint.root_translation)
+    if root_transform
+        .translation
+        .distance(checkpoint.root_translation)
         > settings.action_safety.max_recovery_displacement_m
     {
         runtime.mode = HumanControlMode::Ragdoll;
@@ -408,8 +423,7 @@ pub(super) fn apply_human_recovery(
     let root_delta = (checkpoint.root_rotation * root_transform.rotation.inverse()).normalize();
     let (root_axis, root_angle) = root_delta.to_axis_angle();
     if root_angle.is_finite() && root_axis.is_finite() {
-        let root_torque = (root_axis * tuning.stiffness
-            - root_angular_velocity * tuning.damping)
+        let root_torque = (root_axis * tuning.stiffness - root_angular_velocity * tuning.damping)
             .clamp_length_max(tuning.max_torque.max(0.0));
         if let Ok((_, _, _, mut forces)) = bodies.get_mut(root_entity) {
             forces.apply_torque(root_torque);
@@ -423,13 +437,15 @@ pub(super) fn apply_human_recovery(
         let Some(parent_name) = rig.nearest_body_parent_name(child_name) else {
             continue;
         };
-        let (Some((parent_entity, parent_transform, _, parent_angular_velocity)),
+        let (
+            Some((parent_entity, parent_transform, _, parent_angular_velocity)),
             Some((child_entity, child_transform, _, child_angular_velocity)),
-            Some(target_relative)) = (
-                body_states.get(parent_name),
-                body_states.get(child_name),
-                checkpoint.joint_relative_rotations.get(child_name),
-            )
+            Some(target_relative),
+        ) = (
+            body_states.get(parent_name),
+            body_states.get(child_name),
+            checkpoint.joint_relative_rotations.get(child_name),
+        )
         else {
             continue;
         };
@@ -482,10 +498,7 @@ pub(super) fn apply_human_recovery(
         linear.length() <= settings.action_safety.checkpoint_max_linear_speed_m_s
             && angular.length() <= settings.action_safety.checkpoint_max_angular_speed_rad_s
     });
-    if root_error <= 0.18
-        && max_joint_error <= 0.2
-        && action_state.grounded
-        && velocities_settled
+    if root_error <= 0.18 && max_joint_error <= 0.2 && action_state.grounded && velocities_settled
     {
         // Keep the interrupted action latched until input selects a different action.
         runtime.mode = HumanControlMode::AwaitingNewAction;
@@ -509,9 +522,7 @@ pub(super) fn apply_human_recovery(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HumanInterruptionReason, PoseDeviation, quaternion_angle, update_deviation_timer,
-    };
+    use super::{HumanInterruptionReason, PoseDeviation, quaternion_angle, update_deviation_timer};
     use crate::human::HumanActionSafetySettings;
     use bevy::prelude::{Quat, Vec3};
 
@@ -580,7 +591,9 @@ mod tests {
         let a = Quat::from_rotation_y(0.4);
         let b = -a;
         assert!(quaternion_angle(a, b) < 1.0e-5);
-        assert!((quaternion_angle(Quat::IDENTITY, Quat::from_rotation_x(0.5)) - 0.5).abs() < 1.0e-5);
+        assert!(
+            (quaternion_angle(Quat::IDENTITY, Quat::from_rotation_x(0.5)) - 0.5).abs() < 1.0e-5
+        );
     }
 
     #[test]

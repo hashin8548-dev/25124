@@ -2,11 +2,11 @@ use avian3d::prelude::{LinearVelocity, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use super::balance::probe_foot_support;
+use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::{
     HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
     HumanPlayerRoot, HumanRig,
 };
-use super::safety::{HumanControlMode, HumanControlRuntime};
 
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
@@ -45,12 +45,21 @@ pub fn update_human_controls(
     root: Query<(&Transform, &LinearVelocity), With<HumanPlayerRoot>>,
     body_transforms: Query<(&HumanBodyPart, &Transform), Without<HumanPlayerRoot>>,
 ) {
-    let (Some(mut action_state), Some(mut runtime), Some(motions), Some(settings), Some(player), Some(rig)) =
-        (action_state, runtime, motions, settings, player, rig)
+    let (
+        Some(mut action_state),
+        Some(mut runtime),
+        Some(motions),
+        Some(settings),
+        Some(player),
+        Some(rig),
+    ) = (action_state, runtime, motions, settings, player, rig)
     else {
         return;
     };
-    if matches!(runtime.mode, HumanControlMode::Recovering | HumanControlMode::Ragdoll) {
+    if matches!(
+        runtime.mode,
+        HumanControlMode::Recovering | HumanControlMode::Ragdoll
+    ) {
         return;
     }
     let Ok((root_transform, root_velocity)) = root.single() else {

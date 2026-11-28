@@ -403,8 +403,7 @@ impl HumanPhysicsSettings {
             action_safety.hard_joint_deviation_rad.is_finite()
                 && action_safety.soft_joint_deviation_rad.is_finite()
                 && action_safety.soft_joint_deviation_rad > 0.0
-                && action_safety.hard_joint_deviation_rad
-                    > action_safety.soft_joint_deviation_rad
+                && action_safety.hard_joint_deviation_rad > action_safety.soft_joint_deviation_rad
                 && action_safety.hard_joint_deviation_rad <= std::f32::consts::PI
                 && action_safety.soft_deviation_seconds.is_finite()
                 && action_safety.soft_deviation_seconds > 0.0
@@ -419,7 +418,9 @@ impl HumanPhysicsSettings {
                 && action_safety.checkpoint_stability_seconds <= 10.0
                 && action_safety.checkpoint_max_joint_error_rad.is_finite()
                 && action_safety.checkpoint_max_joint_error_rad > 0.0
-                && action_safety.checkpoint_max_relative_position_error_m.is_finite()
+                && action_safety
+                    .checkpoint_max_relative_position_error_m
+                    .is_finite()
                 && action_safety.checkpoint_max_relative_position_error_m > 0.0
                 && action_safety.checkpoint_max_linear_speed_m_s.is_finite()
                 && action_safety.checkpoint_max_linear_speed_m_s > 0.0

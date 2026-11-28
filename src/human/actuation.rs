@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
 use bevy::prelude::*;
 
-use crate::physics::PhysicalEntityStats;
 use super::safety::{HumanControlMode, HumanControlRuntime};
+use crate::physics::PhysicalEntityStats;
 
 use super::{
     HumanBodyPart, HumanLocomotionSettings, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
@@ -126,7 +126,11 @@ pub(super) fn joint_relative_pd_torque(
 
 /// A revolute actuator is allowed to drive only its hinge degree of freedom.
 /// Spherical-joint actuators retain their full three-axis torque.
-pub(super) fn project_joint_motor_torque(child_name: &str, parent_rotation: Quat, torque: Vec3) -> Vec3 {
+pub(super) fn project_joint_motor_torque(
+    child_name: &str,
+    parent_rotation: Quat,
+    torque: Vec3,
+) -> Vec3 {
     if child_name.starts_with("Leg_") || child_name.starts_with("Hand_") {
         let hinge_axis = (parent_rotation * Vec3::X).normalize_or_zero();
         hinge_axis * torque.dot(hinge_axis)
@@ -153,8 +157,14 @@ pub fn drive_human_action_pose(
     root_transforms: Query<(&Transform, &PhysicalEntityStats)>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut action_state), Some(runtime), Some(motions), Some(rig), Some(settings), Some(player)) =
-        (action_state, runtime, motions, rig, settings, player)
+    let (
+        Some(mut action_state),
+        Some(runtime),
+        Some(motions),
+        Some(rig),
+        Some(settings),
+        Some(player),
+    ) = (action_state, runtime, motions, rig, settings, player)
     else {
         return;
     };
