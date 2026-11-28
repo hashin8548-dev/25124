@@ -57,11 +57,7 @@ impl PhysicalEntityStats {
     }
 
     /// Capacity is absolute, so a larger/heavier frame consumes more posture.
-    pub fn posture_capacity_newtons(
-        self,
-        reference_mass_kg: f32,
-        gravity_m_s2: f32,
-    ) -> f32 {
+    pub fn posture_capacity_newtons(self, reference_mass_kg: f32, gravity_m_s2: f32) -> f32 {
         reference_mass_kg.max(0.0)
             * gravity_m_s2.max(1.0)
             * BASE_POSTURE_LOAD_MULTIPLIER
