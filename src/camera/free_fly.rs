@@ -1,10 +1,11 @@
 use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
     camera::Exposure,
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
     light::AtmosphereEnvironmentMapLight,
     math::DVec3,
-    pbr::AtmosphereSettings,
+    pbr::{AtmosphereMode, AtmosphereSettings},
     post_process::bloom::Bloom,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
@@ -27,9 +28,17 @@ pub(super) fn spawn_camera(
     let yaw = camera.yaw_degrees.to_radians();
     let pitch = camera.pitch_degrees.to_radians();
 
+    let atmosphere_settings = AtmosphereSettings {
+        rendering_method: AtmosphereMode::Raymarched,
+        sky_max_samples: 64,
+        ..default()
+    };
+
     commands.spawn((
         Camera3d::default(),
-        AtmosphereSettings::default(),
+        atmosphere_settings,
+        Msaa::Off,
+        TemporalAntiAliasing::default(),
         AtmosphereEnvironmentMapLight::default(),
         Exposure { ev100: 13.0 },
         Tonemapping::AcesFitted,

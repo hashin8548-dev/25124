@@ -2,25 +2,16 @@
 
 use bevy::math::DVec3;
 
-use crate::environment::{WeatherState, WindField};
+use crate::environment::WeatherState;
 
 /// Evaluate bounded procedural cloud density at an absolute world position.
-/// Wind advection uses monotonic time without arbitrary-hour wrapping, preserving continuity.
-pub fn sample_cloud_density(
-    world_position_m: DVec3,
-    simulation_seconds: f64,
-    weather: &WeatherState,
-    wind: &WindField,
-) -> f32 {
-    if !world_position_m.is_finite() || !simulation_seconds.is_finite() {
+/// The density reference consumes the integrated cloud offset produced by the weather system.
+pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> f32 {
+    if !world_position_m.is_finite() || !weather.cloud_advection_offset_m.is_finite() {
         return 0.0;
     }
 
-    // Cloud translation uses the integrated mean flow; gust/turbulence are local motion
-    // and are deliberately not multiplied by total elapsed time.
-    let mean_wind = wind.prevailing_direction.normalize_or_zero().as_dvec3()
-        * f64::from(wind.mean_speed_m_s.max(0.0));
-    let advected = world_position_m - mean_wind * simulation_seconds.max(0.0) * 0.08;
+    let advected = world_position_m - weather.cloud_advection_offset_m;
     let altitude_profile =
         smoothstep(650.0, 1_200.0, advected.y) * (1.0 - smoothstep(3_800.0, 5_200.0, advected.y));
     if altitude_profile <= 0.0 {
@@ -46,27 +37,26 @@ fn smoothstep(edge0: f64, edge1: f64, value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::sample_cloud_density;
-    use crate::environment::{WeatherState, WindField};
+    use crate::environment::WeatherState;
     use bevy::math::DVec3;
 
     #[test]
     fn cloud_density_is_finite_and_bounded() {
         let weather = WeatherState::default();
-        let wind = WindField::default();
         for y in [0.0, 700.0, 1_500.0, 3_000.0, 5_500.0] {
-            let density = sample_cloud_density(DVec3::new(120.0, y, -80.0), 42.0, &weather, &wind);
+            let density = sample_cloud_density(DVec3::new(120.0, y, -80.0), &weather);
             assert!(density.is_finite());
             assert!((0.0..=1.0).contains(&density));
         }
     }
 
     #[test]
-    fn cloud_advection_is_continuous_across_the_previous_hour_boundary() {
-        let weather = WeatherState::default();
-        let wind = WindField::default();
+    fn cloud_density_changes_continuously_with_small_advection_steps() {
+        let mut weather = WeatherState::default();
         let position = DVec3::new(120.0, 1_500.0, -80.0);
-        let before = sample_cloud_density(position, 3_599.999, &weather, &wind);
-        let after = sample_cloud_density(position, 3_600.001, &weather, &wind);
+        let before = sample_cloud_density(position, &weather);
+        weather.cloud_advection_offset_m.x += 0.001;
+        let after = sample_cloud_density(position, &weather);
         assert!((before - after).abs() < 0.01);
     }
 }

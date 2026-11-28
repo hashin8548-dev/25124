@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 
 use super::{EnvironmentClock, WindField};
 
@@ -11,6 +11,8 @@ pub struct WeatherState {
     pub precipitation: f32,
     pub temperature_c: f32,
     pub storm_activity: f32,
+    /// Integrated absolute cloud translation, accumulated with the time-varying mean wind.
+    pub cloud_advection_offset_m: DVec3,
 }
 
 impl Default for WeatherState {
@@ -21,11 +23,33 @@ impl Default for WeatherState {
             precipitation: 0.0,
             temperature_c: 18.0,
             storm_activity: 0.0,
+            cloud_advection_offset_m: DVec3::ZERO,
+        }
+    }
+}
+
+impl WeatherState {
+    /// Integrate large-scale cloud translation from the current mean wind.
+    /// Gusts and turbulence are local deformation and are not part of global advection.
+    fn advance_cloud_advection(&mut self, wind: &WindField, real_delta_seconds: f64) {
+        if !real_delta_seconds.is_finite() || real_delta_seconds <= 0.0 {
+            return;
+        }
+
+        // Limit a single update's integration interval to prevent suspended frames
+        // from teleporting the weather field across the world.
+        let delta_seconds = real_delta_seconds.min(5.0);
+        let direction = wind.prevailing_direction.normalize_or_zero().as_dvec3();
+        let speed = f64::from(wind.mean_speed_m_s.max(0.0));
+        let displacement = direction * speed * delta_seconds * 0.08;
+        if displacement.is_finite() {
+            self.cloud_advection_offset_m += displacement;
         }
     }
 }
 
 pub(super) fn evolve_weather(
+    time: Res<Time<Real>>,
     clock: Res<EnvironmentClock>,
     mut weather: ResMut<WeatherState>,
     mut wind: ResMut<WindField>,
@@ -50,4 +74,39 @@ pub(super) fn evolve_weather(
     wind.mean_speed_m_s = 3.0 + weather.storm_activity * 12.0;
     wind.gust_amplitude_m_s = 1.5 + weather.storm_activity * 8.0;
     wind.vertical_draft_amplitude_m_s = 0.5 + weather.storm_activity * 3.0;
+
+    weather.advance_cloud_advection(&wind, time.delta_secs_f64());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WeatherState;
+    use crate::environment::WindField;
+    use bevy::prelude::Vec3;
+
+    #[test]
+    fn cloud_advection_integrates_each_wind_interval() {
+        let mut weather = WeatherState::default();
+        let mut wind = WindField::default();
+        wind.prevailing_direction = Vec3::X;
+        wind.mean_speed_m_s = 10.0;
+        weather.advance_cloud_advection(&wind, 2.0);
+
+        wind.mean_speed_m_s = 20.0;
+        weather.advance_cloud_advection(&wind, 2.0);
+
+        // 0.08 advection scale * (10 m/s * 2 s + 20 m/s * 2 s).
+        assert!((weather.cloud_advection_offset_m.x - 4.8).abs() < 1.0e-9);
+        assert_eq!(weather.cloud_advection_offset_m.y, 0.0);
+        assert_eq!(weather.cloud_advection_offset_m.z, 0.0);
+    }
+
+    #[test]
+    fn cloud_advection_ignores_invalid_or_negative_deltas() {
+        let mut weather = WeatherState::default();
+        let wind = WindField::default();
+        weather.advance_cloud_advection(&wind, -1.0);
+        weather.advance_cloud_advection(&wind, f64::NAN);
+        assert_eq!(weather.cloud_advection_offset_m, bevy::math::DVec3::ZERO);
+    }
 }
