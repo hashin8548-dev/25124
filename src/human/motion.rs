@@ -15,7 +15,7 @@ pub struct HumanMotionLibrary {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum HumanBalanceMode {
+pub(super) enum HumanBalanceMode {
     #[default]
     Grounded,
     Airborne,
@@ -25,7 +25,7 @@ pub enum HumanBalanceMode {
 #[derive(Clone, Debug)]
 pub struct HumanAction {
     pub looping: bool,
-    pub balance_mode: HumanBalanceMode,
+    pub(super) balance_mode: HumanBalanceMode,
     tracks: BTreeMap<String, MotionTrack>,
     pub duration_seconds: f32,
 }

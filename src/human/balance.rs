@@ -1,4 +1,6 @@
-use avian3d::prelude::{Forces, Gravity, SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{
+    Forces, Gravity, ReadRigidBodyForces, SpatialQuery, SpatialQueryFilter, WriteRigidBodyForces,
+};
 use bevy::prelude::*;
 
 use super::motion::HumanBalanceMode;
@@ -165,26 +167,32 @@ pub(super) fn apply_human_balance(
         let support_count = supports.len() as f32;
         let support_center =
             supports.iter().map(|(_, _, point, _)| *point).sum::<Vec3>() / support_count;
-        let horizontal_correction = (((support_center - center_of_mass).with_y(0.0)
-            * settings.balance.com_stiffness_n_per_m)
-            - center_of_mass_velocity.with_y(0.0) * settings.balance.com_damping_n_s_per_m)
+        let support_normal = supports
+            .iter()
+            .map(|(_, _, _, normal)| *normal)
+            .sum::<Vec3>()
+            .normalize_or_zero();
+        let com_to_support = support_center - center_of_mass;
+        let tangent_error = com_to_support - support_normal * com_to_support.dot(support_normal);
+        let tangent_velocity = center_of_mass_velocity
+            - support_normal * center_of_mass_velocity.dot(support_normal);
+        let balance_force = (tangent_error * settings.balance.com_stiffness_n_per_m
+            - tangent_velocity * settings.balance.com_damping_n_s_per_m)
             .clamp_length_max(settings.balance.max_balance_force_n * strength);
 
-        // Apply virtual reactions at the foot contact points. The moment arm approximates
-        // the ankle link that cannot yet be represented by this rig's missing foot bodies.
+        // The physics solver already supplies normal ground reaction through collider
+        // contacts. Add only the friction-limited tangential correction here; adding a
+        // second body-weight normal force would double-count support and can launch the rig.
+        // The moment arm approximates the ankle link missing from the current rig.
         for (entity, body_center, contact_point, normal) in supports {
-            let normal_y = normal
-                .dot(Vec3::Y)
-                .max(settings.balance.minimum_ground_normal_y);
-            let normal_load = (-gravity.0).length() * total_mass / (support_count * normal_y);
-            let mut tangential_force = horizontal_correction / support_count;
+            let normal_load = (-gravity.0).dot(normal).max(0.0) * total_mass / support_count;
+            let mut tangential_force = balance_force / support_count;
             tangential_force -= normal * tangential_force.dot(normal);
             tangential_force =
                 tangential_force.clamp_length_max(normal_load * settings.static_friction);
-            let force = normal * normal_load + tangential_force;
             if let Ok((_, _, _, mut body_forces)) = bodies.get_mut(entity) {
-                body_forces.apply_force(force);
-                body_forces.apply_torque((contact_point - body_center).cross(force));
+                body_forces.apply_force(tangential_force);
+                body_forces.apply_torque((contact_point - body_center).cross(tangential_force));
             }
         }
     }

@@ -7,7 +7,7 @@ mod rig;
 mod skinning;
 
 pub use actuation::HumanActionState;
-pub use motion::{HumanAction, HumanBalanceMode, HumanMotionLibrary};
+pub use motion::{HumanAction, HumanMotionLibrary};
 pub use ragdoll::{
     HumanBalanceSettings, HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings,
     HumanPlayer, HumanPlayerRoot, HumanSkinnedSceneRoot,
