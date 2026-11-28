@@ -170,7 +170,13 @@ pub(super) fn update_far_chunk_lod(
                 (distance <= far_visibility_limit).then(|| (distance, source.clone()))
             })
             .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| left.0.total_cmp(&right.0));
+        candidates.sort_by(|left, right| {
+            let left_is_loaded = context.streaming.is_loaded(&left.1.id);
+            let right_is_loaded = context.streaming.is_loaded(&right.1.id);
+            left_is_loaded
+                .cmp(&right_is_loaded)
+                .then_with(|| left.0.total_cmp(&right.0))
+        });
         state.desired_sources = candidates
             .into_iter()
             .take(settings.max_far_lod_chunks as usize)
