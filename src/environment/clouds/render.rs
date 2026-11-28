@@ -1,7 +1,10 @@
 use bevy::{
-    core_pipeline::{schedule::Core3d, Core3dSystems, FullscreenShader, prepass::ViewPrepassTextures},
+    core_pipeline::{
+        Core3dSystems, FullscreenShader, prepass::ViewPrepassTextures, schedule::Core3d,
+    },
     prelude::*,
     render::{
+        Render, RenderApp, RenderStartup, RenderSystems,
         extract_component::{
             ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
             UniformComponentPlugin,
@@ -12,7 +15,6 @@ use bevy::{
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
         view::ViewTarget,
-        Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
 
@@ -43,8 +45,7 @@ pub(super) fn update_cloud_render_settings(
     mut cameras: Query<(&Transform, &Projection, &mut CloudRenderSettings), With<Camera3d>>,
 ) {
     let phase = clock.phase() * std::f64::consts::TAU;
-    let sun_direction = Vec3::new(phase.cos() as f32, phase.sin() as f32, 0.0)
-        .normalize_or_zero();
+    let sun_direction = Vec3::new(phase.cos() as f32, phase.sin() as f32, 0.0).normalize_or_zero();
 
     let stable_offset = origin.0 - weather.cloud_advection_offset_m;
     let stable_offset = DVec3::new(
@@ -254,19 +255,21 @@ fn composite_cloud_volume(
         &bind_groups.b
     };
 
-    let mut pass = context.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("cloud_volume_composite"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post_process.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut pass = context
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("cloud_volume_composite"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: post_process.destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[settings_index.index()]);
     pass.draw(0..3, 0..1);

@@ -31,7 +31,11 @@ impl Plugin for EnvironmentPlugin {
             )
             .add_systems(
                 Update,
-                (clock::advance_clock, weather::evolve_weather, celestial::update_celestial_light)
+                (
+                    clock::advance_clock,
+                    weather::evolve_weather,
+                    celestial::update_celestial_light,
+                )
                     .chain(),
             )
             .add_systems(PostUpdate, clouds::update_cloud_render_settings);
