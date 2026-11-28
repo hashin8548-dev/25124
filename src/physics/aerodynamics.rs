@@ -149,8 +149,7 @@ pub(super) fn apply_wind_drag(
         let altitude_m = absolute_position.y.max(0.0);
         let air_density =
             (f64::from(sea_level_density) * (-altitude_m / 8_500.0).exp()).clamp(0.0, 1.5) as f32;
-        let exposed_area =
-            aerodynamics.projected_area_m2(relative_air_velocity, forces.rotation());
+        let exposed_area = aerodynamics.projected_area_m2(relative_air_velocity, forces.rotation());
         let drag = aerodynamic_drag_force(
             relative_air_velocity,
             air_density,

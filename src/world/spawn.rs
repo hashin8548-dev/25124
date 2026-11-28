@@ -1059,7 +1059,9 @@ fn spawn_saved_fragment(
     ) {
         entity.insert(rolling);
     }
-    if let Some(aerodynamics) = AerodynamicProperties::from_collider(&definition.collider, definition.aerodynamics.as_ref()) {
+    if let Some(aerodynamics) =
+        AerodynamicProperties::from_collider(&definition.collider, definition.aerodynamics.as_ref())
+    {
         entity.insert(aerodynamics);
     }
     let entity_id = entity.id();
