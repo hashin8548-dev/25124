@@ -498,8 +498,7 @@ pub(super) fn apply_human_recovery(
         linear.length() <= settings.action_safety.checkpoint_max_linear_speed_m_s
             && angular.length() <= settings.action_safety.checkpoint_max_angular_speed_rad_s
     });
-    if root_error <= 0.18 && max_joint_error <= 0.2 && action_state.grounded && velocities_settled
-    {
+    if root_error <= 0.18 && max_joint_error <= 0.2 && action_state.grounded && velocities_settled {
         // Keep the interrupted action latched until input selects a different action.
         runtime.mode = HumanControlMode::AwaitingNewAction;
         runtime.deviation_seconds = 0.0;
