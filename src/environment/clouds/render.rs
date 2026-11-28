@@ -242,9 +242,7 @@ fn composite_cloud_volume(
     let Some(cloud_pipeline) = cloud_pipeline else {
         return;
     };
-    let Ok((view_target, settings_index, bind_groups)) = view.get() else {
-        return;
-    };
+    let (view_target, settings_index, bind_groups) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(cloud_pipeline.pipeline_id) else {
         return;
     };
