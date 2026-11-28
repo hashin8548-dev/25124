@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -15,6 +15,8 @@ use crate::{
     physics::DestructionJournal,
     world::{WorldOrigin, generation::PLATFORM_COMPONENT, parse_voxel_instance_id},
 };
+
+use super::streaming::ChunkStreamingState;
 
 /// Visual-only level-of-detail membership for every static voxel in a resident chunk.
 /// Physics colliders are never replaced by these render proxies.
@@ -192,9 +194,10 @@ pub(super) fn update_physics_body_lod(
 #[derive(Component)]
 pub(super) struct FarPlatformLod {
     world_size_units: u64,
-    render_distance_chunks: u32,
     lod_distance_chunks: u32,
-    anchor_absolute: DVec3,
+    anchor_cell: [i64; 2],
+    loaded_chunk_coordinates: Vec<[i32; 2]>,
+    has_geometry: bool,
 }
 
 type FarPlatformLodQuery<'w, 's> = Query<
@@ -217,10 +220,12 @@ pub(super) struct FarPlatformLodSystem<'w, 's> {
     config: Res<'w, RuntimeConfig>,
     world_origin: Res<'w, WorldOrigin>,
     camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
+    streaming: Res<'w, ChunkStreamingState>,
 }
 
-/// Keeps the far procedural platform visible as one camera-relative surface mesh. It is
-/// independent of chunk residency and contains no physics components or per-chunk entities.
+/// Builds a chunk-grid-aligned far surface. The far mesh covers every platform cell in
+/// the square LOD window except cells whose full-detail chunks are already resident.
+/// Pending and queued chunks remain covered, so streaming cannot expose black gaps.
 pub(super) fn update_far_platform_lod(
     context: FarPlatformLodSystem,
     mut commands: Commands,
@@ -244,12 +249,9 @@ pub(super) fn update_far_platform_lod(
     };
 
     let camera_absolute = context.world_origin.0 + camera_transform.translation.as_dvec3();
-    let render_distance = context.config.engine.streaming.load_radius_chunks;
-    let lod_distance = context
-        .config
-        .engine
-        .streaming
-        .lod_visibility_distance_chunks;
+    let anchor_cell = far_platform_camera_cell(camera_absolute);
+    let lod_distance = context.config.engine.streaming.lod_visibility_distance_chunks;
+    let loaded_chunk_coordinates = context.streaming.loaded_platform_chunk_coordinates();
     let visual = context
         .config
         .components
@@ -260,17 +262,6 @@ pub(super) fn update_far_platform_lod(
         warn!("Far platform LOD is unavailable because the platform visual definition is missing");
         return;
     };
-
-    // A 32m x 32m chunk has a half-diagonal of 22.6m. Start beyond the outer
-    // boundary of the full-detail chunk set, with enough overlap for the streaming tick.
-    let inner_radius_m = render_distance as f64 * 32.0 + 32.0 * std::f64::consts::FRAC_1_SQRT_2;
-    let outer_radius_m = lod_distance as f64 * 32.0;
-    if outer_radius_m <= inner_radius_m {
-        for (_, _, _, _, _, mut visibility) in &mut far_platforms {
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-        return;
-    }
 
     let new_material = || StandardMaterial {
         base_color: Color::srgba(
@@ -291,176 +282,209 @@ pub(super) fn update_far_platform_lod(
     if let Some((_, mut far, mut mesh_handle, mut material_handle, mut transform, mut visibility)) =
         far_platforms.iter_mut().next()
     {
-        let moved = far_platform_anchor_moved(camera_absolute, far.anchor_absolute);
         let changed = context.config.is_changed()
-            || moved
             || far.world_size_units != *size_units
-            || far.render_distance_chunks != render_distance
-            || far.lod_distance_chunks != lod_distance;
+            || far.lod_distance_chunks != lod_distance
+            || far.anchor_cell != anchor_cell
+            || far.loaded_chunk_coordinates != loaded_chunk_coordinates;
         if changed {
-            let mesh = flat_platform_lod_ring(
+            let (mesh, has_geometry) = flat_platform_lod_frontier(
                 *size_units,
-                camera_absolute,
-                inner_radius_m,
-                outer_radius_m,
-                context.config.engine.streaming.lod_geometry_errors_m
-                    [context.config.engine.streaming.lod_quality as usize] as f64,
+                anchor_cell,
+                lod_distance,
+                &loaded_chunk_coordinates,
             );
             mesh_handle.0 = meshes.add(mesh);
             material_handle.0 = materials.add(new_material());
             far.world_size_units = *size_units;
-            far.render_distance_chunks = render_distance;
             far.lod_distance_chunks = lod_distance;
-            far.anchor_absolute = camera_absolute;
+            far.anchor_cell = anchor_cell;
+            far.loaded_chunk_coordinates = loaded_chunk_coordinates;
+            far.has_geometry = has_geometry;
         }
         if context.world_origin.is_changed() || changed {
             transform.translation =
-                far_platform_local_translation(far.anchor_absolute, context.world_origin.0);
+                far_platform_local_translation(far.anchor_cell, context.world_origin.0);
         }
-        visibility.set_if_neq(Visibility::Visible);
+        visibility.set_if_neq(if far.has_geometry {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
     } else {
-        let mesh = flat_platform_lod_ring(
+        let (mesh, has_geometry) = flat_platform_lod_frontier(
             *size_units,
-            camera_absolute,
-            inner_radius_m,
-            outer_radius_m,
-            context.config.engine.streaming.lod_geometry_errors_m
-                [context.config.engine.streaming.lod_quality as usize] as f64,
+            anchor_cell,
+            lod_distance,
+            &loaded_chunk_coordinates,
         );
         commands.spawn((
             Name::new("procedural:flat-platform:far-lod"),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(new_material())),
             Transform::from_translation(far_platform_local_translation(
-                camera_absolute,
+                anchor_cell,
                 context.world_origin.0,
             )),
-            Visibility::Visible,
+            if has_geometry {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            },
             FarPlatformLod {
                 world_size_units: *size_units,
-                render_distance_chunks: render_distance,
                 lod_distance_chunks: lod_distance,
-                anchor_absolute: camera_absolute,
+                anchor_cell,
+                loaded_chunk_coordinates,
+                has_geometry,
             },
         ));
     }
 }
 
-fn far_platform_anchor_moved(current: DVec3, previous: DVec3) -> bool {
-    let dx = current.x - previous.x;
-    let dz = current.z - previous.z;
-    dx.mul_add(dx, dz * dz) >= 16.0_f64.powi(2)
+fn far_platform_camera_cell(camera_absolute: DVec3) -> [i64; 2] {
+    [
+        (camera_absolute.x / 32.0).floor() as i64,
+        (camera_absolute.z / 32.0).floor() as i64,
+    ]
 }
 
-fn far_platform_local_translation(camera_anchor: DVec3, world_origin: DVec3) -> Vec3 {
+fn far_platform_local_translation(anchor_cell: [i64; 2], world_origin: DVec3) -> Vec3 {
     Vec3::new(
-        (camera_anchor.x - world_origin.x) as f32,
+        (anchor_cell[0] as f64 * 32.0 - world_origin.x) as f32,
         (1.0 - world_origin.y) as f32,
-        (camera_anchor.z - world_origin.z) as f32,
+        (anchor_cell[1] as f64 * 32.0 - world_origin.z) as f32,
     )
 }
 
-fn flat_platform_lod_ring(
+fn flat_platform_lod_rectangles(
     size_units: u64,
-    anchor_absolute: DVec3,
-    inner_radius_m: f64,
-    outer_radius_m: f64,
-    max_error_m: f64,
-) -> Mesh {
+    anchor_cell: [i64; 2],
+    lod_distance_chunks: u32,
+    loaded_chunk_coordinates: &[[i32; 2]],
+) -> Vec<[f64; 4]> {
     let half_extent = size_units as f64 * 0.5;
-    let mut angles = (0..512)
-        .map(|index| index as f64 * std::f64::consts::TAU / 512.0)
-        .collect::<Vec<_>>();
-    for corner_x in [-half_extent, half_extent] {
-        for corner_z in [-half_extent, half_extent] {
-            angles.push(
-                (corner_z - anchor_absolute.z)
-                    .atan2(corner_x - anchor_absolute.x)
-                    .rem_euclid(std::f64::consts::TAU),
-            );
+    let radius = i64::from(lod_distance_chunks);
+    let min_x = (anchor_cell[0].saturating_sub(radius) as f64 * 32.0).max(-half_extent);
+    let max_x = (anchor_cell[0].saturating_add(radius).saturating_add(1) as f64 * 32.0)
+        .min(half_extent);
+    let min_z = (anchor_cell[1].saturating_sub(radius) as f64 * 32.0).max(-half_extent);
+    let max_z = (anchor_cell[1].saturating_add(radius).saturating_add(1) as f64 * 32.0)
+        .min(half_extent);
+    if min_x >= max_x || min_z >= max_z {
+        return Vec::new();
+    }
+
+    let mut loaded_by_z = BTreeMap::<i64, Vec<i64>>::new();
+    for coordinate in loaded_chunk_coordinates {
+        let x = i64::from(coordinate[0]);
+        let z = i64::from(coordinate[1]);
+        let x_min = x as f64 * 32.0;
+        let x_max = (x + 1) as f64 * 32.0;
+        let z_min = z as f64 * 32.0;
+        let z_max = (z + 1) as f64 * 32.0;
+        if x_min < max_x && x_max > min_x && z_min < max_z && z_max > min_z {
+            loaded_by_z.entry(z).or_default().push(x);
         }
     }
-    angles.sort_by(f64::total_cmp);
-    angles.dedup_by(|left, right| (*left - *right).abs() < 1.0e-10);
+    for columns in loaded_by_z.values_mut() {
+        columns.sort_unstable();
+        columns.dedup();
+    }
 
-    // Sagitta-driven tessellation keeps the radial coverage boundary within the selected
-    // geometric error budget. The hard cap bounds vertex memory at maximum LOD distance.
-    let segments = (std::f64::consts::PI * (outer_radius_m / (2.0 * max_error_m.max(0.01))).sqrt())
-        .ceil()
-        .clamp(256.0, 65_536.0) as usize;
-    let mut uniform_angles = (0..segments)
-        .map(|index| index as f64 * std::f64::consts::TAU / segments as f64)
-        .collect::<Vec<_>>();
-    angles.append(&mut uniform_angles);
-    angles.sort_by(f64::total_cmp);
-    angles.dedup_by(|left, right| (*left - *right).abs() < 1.0e-10);
+    // Sweep only chunk-row boundaries touched by resident chunks. This keeps mesh
+    // complexity proportional to the active frontier, even at the 500,000-chunk limit.
+    let mut z_edges = vec![min_z, max_z];
+    for &z in loaded_by_z.keys() {
+        let z_min = (z as f64 * 32.0).clamp(min_z, max_z);
+        let z_max = ((z + 1) as f64 * 32.0).clamp(min_z, max_z);
+        if z_min < z_max {
+            z_edges.push(z_min);
+            z_edges.push(z_max);
+        }
+    }
+    z_edges.sort_by(f64::total_cmp);
+    z_edges.dedup_by(|left, right| (*left - *right).abs() < 1.0e-9);
 
-    let mut positions = Vec::<[f32; 3]>::with_capacity(angles.len() * 12);
-    let mut normals = Vec::<[f32; 3]>::with_capacity(angles.len() * 12);
-    let mut uvs = Vec::<[f32; 2]>::with_capacity(angles.len() * 12);
-    let mut indices = Vec::<u32>::with_capacity(angles.len() * 6);
-    // Keep mesh vertices near the local origin. Encoding absolute camera altitude here
-    // would require subtracting two large f32 values in the entity transform and mesh,
-    // causing the far surface to drift as the camera flies upward.
-    let base_y = -0.0002;
-
-    for index in 0..angles.len() {
-        let angle0 = angles[index];
-        let angle1 = if index + 1 == angles.len() {
-            angles[0] + std::f64::consts::TAU
-        } else {
-            angles[index + 1]
-        };
-        let direction0 = (angle0.cos(), angle0.sin());
-        let direction1 = (angle1.cos(), angle1.sin());
-        let edge_distance = |direction: (f64, f64)| {
-            let x_distance = if direction.0 > 1.0e-12 {
-                (half_extent - anchor_absolute.x) / direction.0
-            } else if direction.0 < -1.0e-12 {
-                (-half_extent - anchor_absolute.x) / direction.0
-            } else {
-                f64::INFINITY
-            };
-            let z_distance = if direction.1 > 1.0e-12 {
-                (half_extent - anchor_absolute.z) / direction.1
-            } else if direction.1 < -1.0e-12 {
-                (-half_extent - anchor_absolute.z) / direction.1
-            } else {
-                f64::INFINITY
-            };
-            x_distance.min(z_distance)
-        };
-        let outer0 = outer_radius_m.min(edge_distance(direction0));
-        let outer1 = outer_radius_m.min(edge_distance(direction1));
-        if outer0 <= inner_radius_m || outer1 <= inner_radius_m {
+    let mut rectangles = Vec::new();
+    for band in z_edges.windows(2) {
+        let z_min = band[0];
+        let z_max = band[1];
+        if z_min >= z_max {
             continue;
         }
+        let row = (((z_min + z_max) * 0.5) / 32.0).floor() as i64;
+        let mut columns = loaded_by_z
+            .get(&row)
+            .into_iter()
+            .flatten()
+            .map(|&x| {
+                (
+                    (x as f64 * 32.0).max(min_x),
+                    ((x + 1) as f64 * 32.0).min(max_x),
+                )
+            })
+            .filter(|(x_min, x_max)| x_min < x_max)
+            .collect::<Vec<_>>();
+        columns.sort_by(|left, right| left.0.total_cmp(&right.0));
 
-        let point = |direction: (f64, f64), radius: f64| {
-            [
-                (direction.0 * radius) as f32,
-                base_y,
-                (direction.1 * radius) as f32,
-            ]
-        };
-        let quad = [
-            point(direction0, inner_radius_m),
-            point(direction1, inner_radius_m),
-            point(direction1, outer1),
-            point(direction0, outer0),
-        ];
+        let mut cursor = min_x;
+        for (x_min, x_max) in columns {
+            if x_min > cursor {
+                rectangles.push([cursor, x_min, z_min, z_max]);
+            }
+            cursor = cursor.max(x_max);
+            if cursor >= max_x {
+                break;
+            }
+        }
+        if cursor < max_x {
+            rectangles.push([cursor, max_x, z_min, z_max]);
+        }
+    }
+    rectangles
+}
+
+fn flat_platform_lod_frontier(
+    size_units: u64,
+    anchor_cell: [i64; 2],
+    lod_distance_chunks: u32,
+    loaded_chunk_coordinates: &[[i32; 2]],
+) -> (Mesh, bool) {
+    let rectangles = flat_platform_lod_rectangles(
+        size_units,
+        anchor_cell,
+        lod_distance_chunks,
+        loaded_chunk_coordinates,
+    );
+    let has_geometry = !rectangles.is_empty();
+    let anchor_x = anchor_cell[0] as f64 * 32.0;
+    let anchor_z = anchor_cell[1] as f64 * 32.0;
+    let mut positions = Vec::<[f32; 3]>::with_capacity(rectangles.len() * 4);
+    let mut normals = Vec::<[f32; 3]>::with_capacity(rectangles.len() * 4);
+    let mut uvs = Vec::<[f32; 2]>::with_capacity(rectangles.len() * 4);
+    let mut indices = Vec::<u32>::with_capacity(rectangles.len() * 6);
+    for [x_min, x_max, z_min, z_max] in rectangles {
+        let local_x_min = (x_min - anchor_x) as f32;
+        let local_x_max = (x_max - anchor_x) as f32;
+        let local_z_min = (z_min - anchor_z) as f32;
+        let local_z_max = (z_max - anchor_z) as f32;
         let base = positions.len() as u32;
-        positions.extend(quad);
-        normals.extend([[0.0, 1.0, 0.0]; 4]);
-        let angular_uv = [angle0 as f32, angle1 as f32];
-        uvs.extend([
-            [angular_uv[0], inner_radius_m as f32],
-            [angular_uv[1], inner_radius_m as f32],
-            [angular_uv[1], outer1 as f32],
-            [angular_uv[0], outer0 as f32],
+        positions.extend([
+            [local_x_min, -0.0002, local_z_min],
+            [local_x_max, -0.0002, local_z_min],
+            [local_x_max, -0.0002, local_z_max],
+            [local_x_min, -0.0002, local_z_max],
         ]);
-        // Counter-clockwise winding when viewed from above (+Y).
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        normals.extend([[0.0, 1.0, 0.0]; 4]);
+        uvs.extend([
+            [local_x_min / 32.0, local_z_min / 32.0],
+            [local_x_max / 32.0, local_z_min / 32.0],
+            [local_x_max / 32.0, local_z_max / 32.0],
+            [local_x_min / 32.0, local_z_max / 32.0],
+        ]);
+        // Reverse the X/Z winding so every rectangle faces upward (+Y).
+        indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
     }
 
     let mut mesh = Mesh::new(
@@ -471,7 +495,7 @@ fn flat_platform_lod_ring(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
-    mesh
+    (mesh, has_geometry)
 }
 
 fn body_lod_visibility(
@@ -697,46 +721,65 @@ mod tests {
     }
 
     #[test]
-    fn far_platform_lod_does_not_reanchor_or_shift_when_camera_only_changes_altitude() {
-        let previous = DVec3::new(120.0, 32.0, -80.0);
-        let high = DVec3::new(120.0, 50_000.0, -80.0);
-        assert!(!far_platform_anchor_moved(high, previous));
-        assert!(far_platform_anchor_moved(
-            DVec3::new(136.0, 50_000.0, -80.0),
-            high
-        ));
+    fn far_platform_anchor_tracks_chunk_cells_not_camera_distance_or_altitude() {
+        assert_eq!(far_platform_camera_cell(DVec3::new(31.9, 32.0, -0.1)), [0, -1]);
+        assert_eq!(far_platform_camera_cell(DVec3::new(32.1, 50_000.0, -0.1)), [1, -1]);
 
         let origin = DVec3::new(96.0, 49_152.0, -96.0);
-        let local = far_platform_local_translation(high, origin);
-        assert_eq!(local.x, 24.0);
-        assert_eq!(local.z, 16.0);
+        let local = far_platform_local_translation([3, -2], origin);
+        assert_eq!(local.x, 0.0);
+        assert_eq!(local.z, 32.0);
         assert!((local.y as f64 + origin.y - 1.0).abs() < 1.0e-6);
     }
 
     #[test]
-    fn flat_platform_far_lod_covers_500000_chunks_with_bounded_mesh_size() {
-        let mesh = flat_platform_lod_ring(255_000_000, DVec3::ZERO, 4_000.0, 16_000_000.0, 0.25);
+    fn flat_platform_far_lod_uses_a_chunk_aligned_square_instead_of_a_camera_ring() {
+        let rectangles = flat_platform_lod_rectangles(256, [0, 0], 2, &[]);
+        assert_eq!(rectangles, vec![[-64.0, 96.0, -64.0, 96.0]]);
+    }
+
+    #[test]
+    fn flat_platform_far_lod_leaves_holes_only_for_resident_chunk_cells() {
+        let rectangles = flat_platform_lod_rectangles(256, [0, 0], 2, &[[0, 0], [1, 0]]);
+        assert!(!rectangles.is_empty());
+        assert!(rectangles.iter().all(|[x_min, x_max, z_min, z_max]| {
+            !(*x_min < 32.0 && *x_max > 0.0 && *z_min < 32.0 && *z_max > 0.0)
+                && !(*x_min < 64.0 && *x_max > 32.0 && *z_min < 32.0 && *z_max > 0.0)
+        }));
+        assert!(rectangles.iter().any(|rect| {
+            (rect[1] - 0.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
+        }));
+        assert!(rectangles.iter().any(|rect| {
+            (rect[0] - 64.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
+        }));
+    }
+
+    #[test]
+    fn flat_platform_far_lod_clips_the_square_to_platform_bounds() {
+        let rectangles = flat_platform_lod_rectangles(256, [3, 3], 4, &[]);
+        assert_eq!(rectangles, vec![[-32.0, 128.0, -32.0, 128.0]]);
+    }
+
+    #[test]
+    fn flat_platform_far_lod_covers_500000_chunks_with_constant_mesh_complexity() {
+        let (mesh, has_geometry) = flat_platform_lod_frontier(255_000_000, [0, 0], 500_000, &[]);
         let VertexAttributeValues::Float32x3(positions) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
         else {
             panic!("far-field surface must expose float3 positions");
         };
 
-        assert!(!positions.is_empty());
-        assert!(positions.len() <= (65_536 + 520) * 4);
-        assert!(
-            positions
-                .iter()
-                .all(|position| (position[1] + 0.0002).abs() < 1.0e-6)
-        );
-        let max_radius = positions
-            .iter()
-            .map(|position| position[0].hypot(position[2]))
-            .fold(0.0_f32, f32::max);
-        assert!((max_radius - 16_000_000.0).abs() < 2.0);
-        assert!(positions.iter().all(
-            |position| position[0].abs() <= 127_500_000.0 && position[2].abs() <= 127_500_000.0
-        ));
+        assert!(has_geometry);
+        assert_eq!(positions.len(), 4);
+        assert!(positions.iter().all(|position| (position[1] + 0.0002).abs() < 1.0e-6));
+        let min_x = positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let max_x = positions.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let min_z = positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+        let max_z = positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(min_x, -16_000_000.0);
+        assert_eq!(max_x, 16_000_032.0);
+        assert_eq!(min_z, -16_000_000.0);
+        assert_eq!(max_z, 16_000_032.0);
     }
 
     #[test]
