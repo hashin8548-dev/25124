@@ -261,8 +261,8 @@ pub fn drive_human_action_pose(
             forces.apply_force(force);
         }
 
-        let torque = (axis * (stiffness * angle) - angular_velocity * damping)
-            .clamp_length_max(max_torque);
+        let torque =
+            (axis * (stiffness * angle) - angular_velocity * damping).clamp_length_max(max_torque);
         forces.apply_torque(torque);
     }
 
