@@ -58,7 +58,7 @@ pub(in crate::environment) fn update_cloud_render_settings(
     .as_vec3();
 
     for (transform, projection, mut settings) in &mut cameras {
-        let Projection::Perspective(perspective) = &*projection else {
+        let Projection::Perspective(perspective) = projection else {
             continue;
         };
 
@@ -123,6 +123,14 @@ struct CloudBindGroups {
     b: (TextureViewId, TextureViewId, BindGroup),
 }
 
+type CloudViewBindGroupQueryData = (
+    Entity,
+    &'static ViewTarget,
+    &'static ViewPrepassTextures,
+    &'static DynamicUniformIndex<CloudRenderSettings>,
+    Option<&'static mut CloudBindGroups>,
+);
+
 impl CloudBindGroups {
     fn swap_texture_slots(&mut self) {
         std::mem::swap(&mut self.a, &mut self.b);
@@ -177,13 +185,7 @@ fn init_cloud_pipeline(
 
 fn prepare_cloud_bind_groups(
     mut commands: Commands,
-    mut views: Query<(
-        Entity,
-        &ViewTarget,
-        &ViewPrepassTextures,
-        &DynamicUniformIndex<CloudRenderSettings>,
-        Option<&mut CloudBindGroups>,
-    )>,
+    mut views: Query<'_, '_, CloudViewBindGroupQueryData>,
     cloud_pipeline: Option<Res<CloudRenderPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     settings_uniforms: Res<ComponentUniforms<CloudRenderSettings>>,
