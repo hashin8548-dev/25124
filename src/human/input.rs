@@ -180,8 +180,14 @@ mod tests {
     #[test]
     fn jump_action_is_not_interrupted_by_ground_contact_before_takeoff_or_landing() {
         assert!(should_continue_jump_action("jump", "jump", true, 0.1, 0.35));
-        assert!(should_continue_jump_action("jump", "jump", false, 0.5, 0.35));
-        assert!(!should_continue_jump_action("jump", "jump", true, 0.35, 0.35));
-        assert!(!should_continue_jump_action("walk", "jump", true, 0.1, 0.35));
+        assert!(should_continue_jump_action(
+            "jump", "jump", false, 0.5, 0.35
+        ));
+        assert!(!should_continue_jump_action(
+            "jump", "jump", true, 0.35, 0.35
+        ));
+        assert!(!should_continue_jump_action(
+            "walk", "jump", true, 0.1, 0.35
+        ));
     }
 }
