@@ -21,12 +21,15 @@ pub(super) fn follow_player_camera(
     player: Option<Res<HumanPlayer>>,
     action_state: Option<ResMut<HumanActionState>>,
     root: Query<&Transform, With<HumanPlayerRoot>>,
-    mut cameras: Query<(
-        &mut Transform,
-        &mut Projection,
-        &mut FreeFlyCamera,
-        &mut CameraSpring,
-    )>,
+    mut cameras: Query<
+        (
+            &mut Transform,
+            &mut Projection,
+            &mut FreeFlyCamera,
+            &mut CameraSpring,
+        ),
+        Without<HumanPlayerRoot>,
+    >,
     time: Res<Time>,
 ) {
     if *mode.get() != AppMode::Simulation || menu.visible {
@@ -133,3 +136,18 @@ pub(super) fn despawn_player_crosshair(
         commands.entity(entity).despawn();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::{IntoSystem, System};
+
+    #[test]
+    fn follow_player_camera_system_initializes_with_disjoint_queries() {
+        let mut world = World::new();
+        let mut system = IntoSystem::into_system(follow_player_camera);
+
+        system.initialize(&mut world);
+    }
+}
+
