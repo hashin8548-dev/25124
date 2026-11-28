@@ -195,11 +195,19 @@ mod tests {
 
     #[test]
     fn unsupported_non_jump_actions_enter_fall_even_without_downward_velocity() {
-        assert!(should_enter_fall_action("idle", "jump", false, false, false));
-        assert!(should_enter_fall_action("walk", "jump", false, false, false));
+        assert!(should_enter_fall_action(
+            "idle", "jump", false, false, false
+        ));
+        assert!(should_enter_fall_action(
+            "walk", "jump", false, false, false
+        ));
         assert!(should_enter_fall_action("jump", "jump", false, true, false));
-        assert!(!should_enter_fall_action("jump", "jump", false, false, false));
-        assert!(!should_enter_fall_action("idle", "jump", true, false, false));
+        assert!(!should_enter_fall_action(
+            "jump", "jump", false, false, false
+        ));
+        assert!(!should_enter_fall_action(
+            "idle", "jump", true, false, false
+        ));
     }
 
     #[test]
