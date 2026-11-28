@@ -97,6 +97,7 @@ pub struct JumpLaunchAssist {
     pub kind: String,
     pub enabled: bool,
     pub launch_speed_m_s: f32,
+    pub duration_seconds: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -374,7 +375,7 @@ impl HumanPhysicsSettings {
             "human pose-actuation settings are invalid"
         );
         ensure!(
-            manifest.temporary_assists.jump_launch.kind == "impulse"
+            manifest.temporary_assists.jump_launch.kind == "force_pulse"
                 && manifest.temporary_assists.rotational_assistance.kind == "bounded_torque_pd",
             "human temporary-assist kind is unsupported"
         );
@@ -385,6 +386,9 @@ impl HumanPhysicsSettings {
                 .launch_speed_m_s
                 .is_finite()
                 && manifest.temporary_assists.jump_launch.launch_speed_m_s >= 0.0
+                && manifest.temporary_assists.jump_launch.duration_seconds.is_finite()
+                && manifest.temporary_assists.jump_launch.duration_seconds > 0.0
+                && manifest.temporary_assists.jump_launch.duration_seconds <= 1.0
                 && manifest
                     .temporary_assists
                     .rotational_assistance
@@ -1117,7 +1121,7 @@ mod tests {
             climb_capacity_n >= body_weight_n * super::MIN_CLIMB_SUPPORT_FACTOR,
             "climb friction capacity {climb_capacity_n:.1} N is below body weight {body_weight_n:.1} N"
         );
-        assert_eq!(settings.temporary_assists.jump_launch.kind, "impulse");
+        assert_eq!(settings.temporary_assists.jump_launch.kind, "force_pulse");
         assert_eq!(
             settings.temporary_assists.rotational_assistance.kind,
             "bounded_torque_pd"

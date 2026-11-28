@@ -14,6 +14,8 @@ pub struct HumanActionState {
     pub heading_yaw_radians: f32,
     /// One-shot launch request produced by the render-rate input system.
     pub jump_launch_pending: bool,
+    /// Remaining duration of the force-driven jump launch, in fixed simulation seconds.
+    pub jump_launch_remaining_seconds: f32,
     /// Continuous wall-grip intent, consumed on every fixed physics step.
     pub wall_grip_active: bool,
     /// Outward normal returned by the most recent wall probe.
@@ -33,6 +35,7 @@ impl Default for HumanActionState {
             reverse: false,
             heading_yaw_radians: 0.0,
             jump_launch_pending: false,
+            jump_launch_remaining_seconds: 0.0,
             wall_grip_active: false,
             wall_grip_normal: Vec3::ZERO,
             root_motion_origin_world: None,
@@ -45,9 +48,10 @@ impl HumanActionState {
     /// Change the sampled action without mutating any source JSON data.
     pub fn select(&mut self, action_name: &str, reverse: bool) {
         if self.action_name != action_name || self.reverse != reverse {
-            // A queued impulse belongs to the action instance that requested it.
+            // A queued launch belongs to the action instance that requested it.
             // Never let it leak into a later action if input cancels the jump.
             self.jump_launch_pending = false;
+            self.jump_launch_remaining_seconds = 0.0;
             self.action_name = action_name.to_owned();
             self.elapsed_seconds = 0.0;
             self.reverse = reverse;
@@ -57,7 +61,8 @@ impl HumanActionState {
     }
 
     pub(super) fn has_pending_jump_launch_for(&self, jump_action: &str) -> bool {
-        self.jump_launch_pending && self.action_name == jump_action
+        (self.jump_launch_pending || self.jump_launch_remaining_seconds > 0.0)
+            && self.action_name == jump_action
     }
 }
 
@@ -138,7 +143,6 @@ pub fn drive_human_action_pose(
         root_yaw
     };
     let heading = Quat::from_rotation_y(heading_yaw);
-    let desired_root_rotation = heading * root_target.rotation_engine;
     let rotational_assist = &settings.temporary_assists.rotational_assistance;
     let jump_launch_assist = &settings.temporary_assists.jump_launch;
     let suppress_authored_jump_root =
@@ -163,8 +167,19 @@ pub fn drive_human_action_pose(
         }
         _ => None,
     };
-    let jump_launch_enabled = action_state.has_pending_jump_launch_for(&settings.controls.jump)
+    if action_state.jump_launch_pending && settings.temporary_assists.jump_launch.enabled {
+        action_state.jump_launch_remaining_seconds =
+            settings.temporary_assists.jump_launch.duration_seconds;
+        action_state.jump_launch_pending = false;
+    }
+    let jump_launch_active = action_state.jump_launch_remaining_seconds > 0.0
         && settings.temporary_assists.jump_launch.enabled;
+    let jump_launch_acceleration = if jump_launch_active {
+        settings.temporary_assists.jump_launch.launch_speed_m_s
+            / settings.temporary_assists.jump_launch.duration_seconds
+    } else {
+        0.0
+    };
     let wall_grip_force = if action_state.wall_grip_active
         && action_state.wall_grip_normal.is_finite()
         && action_state.wall_grip_normal.length_squared() > 0.9
@@ -199,29 +214,18 @@ pub fn drive_human_action_pose(
             forces.apply_force(force);
         }
 
-        // Apply the launch assist proportionally to every segment's mass. Equal delta-v
-        // preserves the ragdoll's internal rest motion while giving its centre of mass
-        // the configured launch speed without a single-body impulse shock.
-        if jump_launch_enabled && let Some(segment_mass) = settings.body_mass_kg(&part.bone_name) {
-            let impulse = launch_impulse_for_mass(
-                segment_mass,
-                settings.temporary_assists.jump_launch.launch_speed_m_s,
-            );
-            forces.apply_linear_impulse(impulse);
+        // Drive the launch over a finite interval instead of injecting an instantaneous
+        // velocity change. Contacts, gravity, drag and joint constraints therefore act
+        // throughout take-off rather than only after an artificial impulse has completed.
+        if jump_launch_active && let Some(segment_mass) = settings.body_mass_kg(&part.bone_name) {
+            forces.apply_force(Vec3::Y * (segment_mass * jump_launch_acceleration));
         }
 
-        let desired_rotation = if part.bone_name == "Root" {
-            if !rotational_assist.enabled {
-                continue;
-            }
-            desired_root_rotation
-        } else {
-            let Some(target) = sampled.get(&part.bone_name) else {
-                continue;
-            };
-            let root_relative = root_target.rotation_engine.inverse() * target.rotation_engine;
-            heading * root_relative
+        let Some(target) = sampled.get(&part.bone_name) else {
+            continue;
         };
+        let root_relative = root_target.rotation_engine.inverse() * target.rotation_engine;
+        let desired_rotation = heading * root_relative;
 
         let mut rotation_error = (desired_rotation * transform.rotation.inverse()).normalize();
         if rotation_error.w < 0.0 {
@@ -232,18 +236,22 @@ pub fn drive_human_action_pose(
             continue;
         }
 
-        let (stiffness, damping, max_torque) = if part.bone_name == "Root" {
-            (
-                settings.pose_stiffness_nm_per_rad * rotational_assist.strength,
-                settings.pose_damping_nm_s_per_rad * rotational_assist.strength,
-                rotational_assist.max_torque_nm,
-            )
+        // Upright/balance assistance is deliberately concentrated in the leg chain.
+        // Other segments still receive their ordinary authored-pose tracking torque,
+        // but the torso and root are not used as the primary balance actuator.
+        let leg_assist = rotational_assist.enabled
+            && matches!(part.bone_name.as_str(), "Thigh_L" | "Thigh_R" | "Leg_L" | "Leg_R");
+        let assist_scale = if leg_assist {
+            rotational_assist.strength
         } else {
-            (
-                settings.pose_stiffness_nm_per_rad,
-                settings.pose_damping_nm_s_per_rad,
-                settings.max_pose_torque_nm,
-            )
+            1.0
+        };
+        let stiffness = settings.pose_stiffness_nm_per_rad * assist_scale;
+        let damping = settings.pose_damping_nm_s_per_rad * assist_scale;
+        let max_torque = if leg_assist {
+            rotational_assist.max_torque_nm
+        } else {
+            settings.max_pose_torque_nm
         };
 
         // Translate non-root segments toward the action's calibrated body targets.
@@ -266,12 +274,18 @@ pub fn drive_human_action_pose(
         forces.apply_torque(torque);
     }
 
-    // A jump launch is consumed exactly once, even if multiple physics substeps run.
+    // Decrement the force window once per fixed physics step, not once per body.
+    action_state.jump_launch_remaining_seconds =
+        (action_state.jump_launch_remaining_seconds - time.delta_secs()).max(0.0);
     action_state.jump_launch_pending = false;
 }
 
-fn launch_impulse_for_mass(segment_mass_kg: f32, launch_speed_m_s: f32) -> Vec3 {
-    Vec3::Y * segment_mass_kg * launch_speed_m_s
+fn launch_force_for_mass(
+    segment_mass_kg: f32,
+    launch_speed_m_s: f32,
+    duration_seconds: f32,
+) -> Vec3 {
+    Vec3::Y * (segment_mass_kg * launch_speed_m_s / duration_seconds)
 }
 
 fn root_motion_target_local(
@@ -299,7 +313,7 @@ fn root_vertical_pose_force(
 #[cfg(test)]
 mod tests {
     use super::{
-        HumanActionState, launch_impulse_for_mass, root_motion_target_local,
+        HumanActionState, launch_force_for_mass, root_motion_target_local,
         root_vertical_pose_force,
     };
     use bevy::{
@@ -318,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_jump_impulse_is_bound_to_its_selected_action() {
+    fn queued_jump_force_window_is_bound_to_its_selected_action() {
         let mut state = HumanActionState::default();
         state.select("jump", false);
         state.jump_launch_pending = true;
@@ -371,23 +385,26 @@ mod tests {
     }
 
     #[test]
-    fn jump_assist_gives_every_segment_equal_delta_velocity() {
+    fn jump_assist_applies_a_mass_proportional_force_over_a_physics_interval() {
         let settings =
             crate::human::HumanPhysicsSettings::load(std::path::Path::new("data")).unwrap();
         let launch_speed = 4.5;
-        let mut total_impulse = Vec3::ZERO;
+        let duration = 0.12;
+        let mut total_force = Vec3::ZERO;
         for name in settings.body_mass_fractions.keys() {
             let mass = settings.body_mass_kg(name).unwrap();
-            let impulse = launch_impulse_for_mass(mass, launch_speed);
-            total_impulse += impulse;
+            let force = launch_force_for_mass(mass, launch_speed, duration);
+            total_force += force;
+            let integrated_delta_velocity = force * (duration / mass);
             assert!(
-                ((impulse / mass).y - launch_speed).abs() < 1.0e-5,
-                "segment '{name}' should receive the same launch delta velocity"
+                (integrated_delta_velocity.y - launch_speed).abs() < 1.0e-4,
+                "segment '{name}' should receive the configured launch delta-v when unobstructed"
             );
         }
         assert!(
-            (total_impulse - Vec3::Y * settings.total_mass_kg * launch_speed).length() < 1.0e-3,
-            "sum of segment impulses must equal whole-body launch momentum"
+            (total_force - Vec3::Y * (settings.total_mass_kg * launch_speed / duration)).length()
+                < 1.0e-2,
+            "sum of segment forces must equal whole-body launch force"
         );
     }
 }

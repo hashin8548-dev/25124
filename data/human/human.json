@@ -172,14 +172,15 @@
   "temporary_assists": {
     "jump_launch": {
       "enabled": true,
-      "kind": "impulse",
-      "launch_speed_m_s": 4.5
+      "kind": "force_pulse",
+      "launch_speed_m_s": 4.5,
+      "duration_seconds": 0.12
     },
     "rotational_assistance": {
       "enabled": true,
       "kind": "bounded_torque_pd",
-      "strength": 0.12,
-      "max_torque_nm": 18
+      "strength": 2.5,
+      "max_torque_nm": 260
     }
   },
   "camera": {
@@ -242,14 +243,14 @@
       "elbow_min_rad": 0,
       "elbow_max_rad": 2.6179939
     },
-    "pose_stiffness_nm_per_rad": 48,
-    "pose_damping_nm_s_per_rad": 7.5,
-    "max_pose_torque_nm": 42,
+    "pose_stiffness_nm_per_rad": 220,
+    "pose_damping_nm_s_per_rad": 32,
+    "max_pose_torque_nm": 180,
     "climb_contact_push_force_n": 1200,
     "self_collision_enabled": true,
     "self_collision_overlap_margin_m": 0.005,
-    "pose_position_stiffness_n_per_m": 180,
-    "pose_position_damping_n_s_per_m": 28,
-    "max_pose_force_n": 240
+    "pose_position_stiffness_n_per_m": 1200,
+    "pose_position_damping_n_s_per_m": 100,
+    "max_pose_force_n": 1800
   }
 }

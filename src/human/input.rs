@@ -10,7 +10,7 @@ const GROUND_PROBE_DISTANCE_M: f32 = 1.4;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
 
 /// Selects source motion targets from player input and physical environment probes.
-/// The only launch impulse is the explicit, removable test assist in human.json.
+/// The only launch force pulse is the explicit, removable assist in human.json.
 pub fn update_human_controls(
     keys: Res<ButtonInput<KeyCode>>,
     spatial_query: SpatialQuery,
@@ -91,7 +91,7 @@ pub fn update_human_controls(
             )
         }
     } else if action_state.has_pending_jump_launch_for(&settings.controls.jump) {
-        // Keep the jump selected until FixedPostUpdate consumes its one-shot impulse.
+        // Keep the jump selected while its force pulse is pending or active.
         // Update can run on render frames that contain no fixed physics tick.
         (Some((settings.controls.jump.as_str(), false)), false, false)
     } else if was_climbing && wall_ahead && (jump_held || horizontal_input) {
