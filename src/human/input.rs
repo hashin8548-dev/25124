@@ -57,8 +57,7 @@ pub fn update_human_controls(
         &filter,
     );
     let grounded = ground_hit.is_some_and(|hit| {
-        hit.normal.dot(Vec3::Y) > 0.55
-            && hit.distance <= GROUND_CONTACT_MAX_DISTANCE_M * frame
+        hit.normal.dot(Vec3::Y) > 0.55 && hit.distance <= GROUND_CONTACT_MAX_DISTANCE_M * frame
     });
     let descending = root_velocity.0.y < -DESCENDING_THRESHOLD_M_S;
 
