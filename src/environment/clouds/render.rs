@@ -247,6 +247,12 @@ fn prepare_cloud_bind_groups(
     let layout = pipeline_cache.get_bind_group_layout(&cloud_pipeline.layout);
 
     for (entity, view_target, prepass, _settings_index, maybe_groups) in &mut views {
+        // The cloud pipeline is compiled for the camera's HDR intermediate target.
+        // Never create bind groups for a future LDR camera: its attachment format is incompatible.
+        if view_target.main_texture_format() != TextureFormat::Rgba16Float {
+            continue;
+        }
+
         let Some(depth_view) = prepass.depth_only_view() else {
             continue;
         };

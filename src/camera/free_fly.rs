@@ -1,6 +1,6 @@
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
-    camera::Exposure,
+    camera::{Exposure, Hdr},
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
     light::AtmosphereEnvironmentMapLight,
@@ -36,6 +36,7 @@ pub(super) fn spawn_camera(
 
     commands.spawn((
         Camera3d::default(),
+        Hdr,
         Projection::Perspective(PerspectiveProjection {
             far: camera.far_clip_distance_m,
             ..default()
