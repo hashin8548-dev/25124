@@ -174,8 +174,8 @@ pub(super) fn apply_human_balance(
             .normalize_or_zero();
         let com_to_support = support_center - center_of_mass;
         let tangent_error = com_to_support - support_normal * com_to_support.dot(support_normal);
-        let tangent_velocity = center_of_mass_velocity
-            - support_normal * center_of_mass_velocity.dot(support_normal);
+        let tangent_velocity =
+            center_of_mass_velocity - support_normal * center_of_mass_velocity.dot(support_normal);
         let balance_force = (tangent_error * settings.balance.com_stiffness_n_per_m
             - tangent_velocity * settings.balance.com_damping_n_s_per_m)
             .clamp_length_max(settings.balance.max_balance_force_n * strength);
