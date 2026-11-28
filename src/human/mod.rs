@@ -8,7 +8,8 @@ mod skinning;
 pub use actuation::HumanActionState;
 pub use motion::{HumanAction, HumanMotionLibrary};
 pub use ragdoll::{
-    HumanBodyPart, HumanPhysicsSettings, HumanPlayer, HumanPlayerRoot, HumanSkinnedSceneRoot,
+    HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings, HumanPlayer, HumanPlayerRoot,
+    HumanSkinnedSceneRoot,
 };
 pub use rig::HumanRig;
 

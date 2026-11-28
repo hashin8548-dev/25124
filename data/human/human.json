@@ -229,6 +229,13 @@
     "static_friction": 0.9,
     "dynamic_friction": 0.72,
     "restitution": 0,
+    "locomotion": {
+      "walk_speed_m_s": 2.2,
+      "run_speed_m_s": 4.8,
+      "max_acceleration_m_s2": 7.0,
+      "max_braking_acceleration_m_s2": 10.0,
+      "velocity_response_s_inv": 4.0
+    },
     "joint_damping_linear": 1.2,
     "joint_damping_angular": 0.85,
     "joint_point_compliance": 1e-7,

@@ -43,6 +43,7 @@ pub struct HumanPhysicsSettings {
     pub pose_position_damping_n_s_per_m: f32,
     pub max_pose_force_n: f32,
     pub climb_contact_push_force_n: f32,
+    pub locomotion: HumanLocomotionSettings,
     pub self_collision_enabled: bool,
     pub self_collision_overlap_margin_m: f32,
     pub temporary_assists: HumanTemporaryAssists,
@@ -140,6 +141,16 @@ struct HumanManifest {
     camera: serde_json::Value,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanLocomotionSettings {
+    pub walk_speed_m_s: f32,
+    pub run_speed_m_s: f32,
+    pub max_acceleration_m_s2: f32,
+    pub max_braking_acceleration_m_s2: f32,
+    pub velocity_response_s_inv: f32,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HumanPhysicsSettingsFile {
@@ -160,6 +171,7 @@ struct HumanPhysicsSettingsFile {
     pose_position_damping_n_s_per_m: f32,
     max_pose_force_n: f32,
     climb_contact_push_force_n: f32,
+    locomotion: HumanLocomotionSettings,
     self_collision_enabled: bool,
     self_collision_overlap_margin_m: f32,
     limits: HumanJointLimits,
@@ -359,6 +371,19 @@ impl HumanPhysicsSettings {
         ensure!(
             source.restitution.is_finite() && (0.0..=1.0).contains(&source.restitution),
             "human restitution must be in [0, 1]"
+        );
+        ensure!(
+            source.locomotion.walk_speed_m_s.is_finite()
+                && source.locomotion.walk_speed_m_s > 0.0
+                && source.locomotion.run_speed_m_s.is_finite()
+                && source.locomotion.run_speed_m_s >= source.locomotion.walk_speed_m_s
+                && source.locomotion.max_acceleration_m_s2.is_finite()
+                && source.locomotion.max_acceleration_m_s2 > 0.0
+                && source.locomotion.max_braking_acceleration_m_s2.is_finite()
+                && source.locomotion.max_braking_acceleration_m_s2 > 0.0
+                && source.locomotion.velocity_response_s_inv.is_finite()
+                && source.locomotion.velocity_response_s_inv > 0.0,
+            "human locomotion settings are invalid"
         );
         ensure!(
             source.joint_damping_linear.is_finite()
@@ -605,6 +630,7 @@ impl HumanPhysicsSettings {
             pose_position_damping_n_s_per_m: source.pose_position_damping_n_s_per_m,
             max_pose_force_n: source.max_pose_force_n,
             climb_contact_push_force_n: source.climb_contact_push_force_n,
+            locomotion: source.locomotion,
             self_collision_enabled: source.self_collision_enabled,
             self_collision_overlap_margin_m: source.self_collision_overlap_margin_m,
             temporary_assists: manifest.temporary_assists,
@@ -849,7 +875,7 @@ pub fn spawn_human_player(
         &rig,
         &target_pose,
         settings.self_collision_enabled,
-        settings.self_collision_overlap_margin_m,
+        settings.self_collision_overlap_margin_m * settings.stats.frame,
     ) {
         Ok(layers) => layers,
         Err(error) => {
@@ -984,8 +1010,8 @@ pub fn spawn_human_player(
         );
 
         let damping = JointDamping {
-            linear: settings.joint_damping_linear,
-            angular: settings.joint_damping_angular,
+            linear: settings.joint_damping_linear * settings.stats.mass_multiplier(),
+            angular: settings.joint_damping_angular * settings.stats.inertia_multiplier(),
         };
 
         if child_name.starts_with("Leg_") || child_name.starts_with("Hand_") {
@@ -1002,9 +1028,15 @@ pub fn spawn_human_player(
                     .with_local_frame2(child_joint_frame)
                     .with_hinge_axis(Vec3::X)
                     .with_angle_limits(min_angle, max_angle)
-                    .with_point_compliance(settings.joint_point_compliance)
-                    .with_align_compliance(settings.joint_angular_compliance)
-                    .with_limit_compliance(settings.joint_angular_compliance),
+                    .with_point_compliance(
+                        settings.joint_point_compliance / settings.stats.mass_multiplier(),
+                    )
+                    .with_align_compliance(
+                        settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                    )
+                    .with_limit_compliance(
+                        settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                    ),
                 damping,
                 JointCollisionDisabled,
                 HumanJointConstraint,
@@ -1028,9 +1060,15 @@ pub fn spawn_human_player(
                     .with_twist_axis(Vec3::Y)
                     .with_swing_limits(-swing, swing)
                     .with_twist_limits(-twist, twist)
-                    .with_point_compliance(settings.joint_point_compliance)
-                    .with_swing_compliance(settings.joint_angular_compliance)
-                    .with_twist_compliance(settings.joint_angular_compliance),
+                    .with_point_compliance(
+                    settings.joint_point_compliance / settings.stats.mass_multiplier(),
+                )
+                .with_swing_compliance(
+                    settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                )
+                .with_twist_compliance(
+                    settings.joint_angular_compliance / settings.stats.inertia_multiplier(),
+                ),
                 damping,
                 JointCollisionDisabled,
                 HumanJointConstraint,
@@ -1123,6 +1161,8 @@ mod tests {
     fn human_physics_and_temporary_assists_load_from_manifest() {
         let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
         assert!((settings.total_mass_kg - 73.0).abs() < f32::EPSILON);
+        assert_eq!(settings.locomotion.walk_speed_m_s, 2.2);
+        assert_eq!(settings.locomotion.run_speed_m_s, 4.8);
         assert!((settings.body_mass_kg("Root").unwrap() - 8.1541).abs() < 1.0e-3);
         assert_eq!(settings.mass_distribution_reference, "de_leva_1996_male");
         assert_eq!(settings.controls.bindings.forward, KeyCode::KeyW);

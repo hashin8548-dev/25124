@@ -3,7 +3,10 @@ use bevy::prelude::*;
 
 use crate::physics::{PhysicalEntityPosture, PhysicalEntityStats};
 
-use super::{HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer, HumanRig};
+use super::{
+    HumanBodyPart, HumanLocomotionSettings, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
+    HumanRig,
+};
 
 /// Current source action selected by the gameplay input state machine.
 #[derive(Clone, Debug, Resource)]
@@ -16,6 +19,12 @@ pub struct HumanActionState {
     pub wall_grip_active: bool,
     /// Outward normal returned by the most recent wall probe.
     pub wall_grip_normal: Vec3,
+    /// Horizontal input direction in world space.
+    pub movement_direction: Vec3,
+    /// Ground contact state from the environment probe.
+    pub grounded: bool,
+    /// Whether the current locomotion intent requests run speed.
+    pub run_requested: bool,
 }
 
 impl Default for HumanActionState {
@@ -27,6 +36,9 @@ impl Default for HumanActionState {
             heading_yaw_radians: 0.0,
             wall_grip_active: false,
             wall_grip_normal: Vec3::ZERO,
+            movement_direction: Vec3::ZERO,
+            grounded: false,
+            run_requested: false,
         }
     }
 }
@@ -40,6 +52,32 @@ impl HumanActionState {
             self.reverse = reverse;
         }
     }
+}
+
+fn grounded_locomotion_force(
+    current_velocity: Vec3,
+    movement_direction: Vec3,
+    run_requested: bool,
+    locomotion: &HumanLocomotionSettings,
+    total_mass_kg: f32,
+    strength_scale: f32,
+) -> Vec3 {
+    let direction = movement_direction.with_y(0.0).normalize_or_zero();
+    let base_speed = if run_requested {
+        locomotion.run_speed_m_s
+    } else {
+        locomotion.walk_speed_m_s
+    };
+    let target_velocity = direction * (base_speed * strength_scale.sqrt());
+    let moving = direction.length_squared() > 0.5;
+    let acceleration_limit = if moving {
+        locomotion.max_acceleration_m_s2
+    } else {
+        locomotion.max_braking_acceleration_m_s2
+    } * strength_scale;
+    let acceleration = (target_velocity - current_velocity.with_y(0.0))
+        * locomotion.velocity_response_s_inv;
+    acceleration.clamp_length_max(acceleration_limit) * total_mass_kg.max(0.0)
 }
 
 /// Applies bounded forces and torques to pursue sampled pose targets.
@@ -146,6 +184,20 @@ pub fn drive_human_action_pose(
         let linear_velocity = forces.linear_velocity();
         let angular_velocity = forces.angular_velocity();
 
+        // This grounded motor acts on the dynamic pelvis as a bounded physical force.
+        // Contacts, friction and articulated joints determine the resulting translation.
+        if part.bone_name == "Root" && action_state.grounded {
+            let drive_force = grounded_locomotion_force(
+                linear_velocity,
+                action_state.movement_direction,
+                action_state.run_requested,
+                &settings.locomotion,
+                settings.total_mass_kg * mass_scale,
+                strength_scale,
+            );
+            forces.apply_force(drive_force);
+        }
+
         if (part.bone_name == "Hand_L" || part.bone_name == "Hand_R")
             && let Some(force) = wall_grip_force
         {
@@ -211,7 +263,8 @@ pub fn drive_human_action_pose(
 
 #[cfg(test)]
 mod tests {
-    use super::HumanActionState;
+    use super::{HumanActionState, HumanLocomotionSettings};
+    use bevy::prelude::Vec3;
 
     #[test]
     fn selecting_a_new_action_restarts_only_its_pose_timeline() {
@@ -226,6 +279,47 @@ mod tests {
         assert_eq!(state.action_name, "jump");
         assert_eq!(state.elapsed_seconds, 0.0);
         assert_eq!(state.heading_yaw_radians, 1.2);
+    }
+
+    #[test]
+    fn grounded_locomotion_is_mass_scaled_and_strength_limited() {
+        let locomotion = HumanLocomotionSettings {
+            walk_speed_m_s: 2.2,
+            run_speed_m_s: 4.8,
+            max_acceleration_m_s2: 7.0,
+            max_braking_acceleration_m_s2: 10.0,
+            velocity_response_s_inv: 4.0,
+        };
+        let full_strength = super::grounded_locomotion_force(
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            false,
+            &locomotion,
+            73.0,
+            1.0,
+        );
+        let reduced_strength = super::grounded_locomotion_force(
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            false,
+            &locomotion,
+            73.0,
+            0.25,
+        );
+        assert!(full_strength.y.abs() < f32::EPSILON);
+        assert!(full_strength.length() <= 73.0 * locomotion.max_acceleration_m_s2);
+        assert!(reduced_strength.length() < full_strength.length());
+        assert_eq!(
+            super::grounded_locomotion_force(
+                Vec3::ZERO,
+                Vec3::NEG_Z,
+                false,
+                &locomotion,
+                73.0,
+                0.0,
+            ),
+            Vec3::ZERO
+        );
     }
 
     #[test]

@@ -121,4 +121,13 @@ pub fn update_human_controls(
     }
     action_state.wall_grip_active = apply_wall_grip && wall_ahead;
     action_state.wall_grip_normal = wall_hit.map_or(Vec3::ZERO, |hit| hit.normal);
+    let right = (root_transform.rotation * Vec3::X)
+        .with_y(0.0)
+        .normalize_or_zero();
+    let forward_axis = (if key_w { 1.0 } else { 0.0 }) - (if key_s { 1.0 } else { 0.0 });
+    let side_axis = (if key_d { 1.0 } else { 0.0 }) - (if key_a { 1.0 } else { 0.0 });
+    action_state.movement_direction =
+        (forward * forward_axis + right * side_axis).normalize_or_zero();
+    action_state.grounded = grounded;
+    action_state.run_requested = shift && run_input && !key_s && !crouching;
 }
