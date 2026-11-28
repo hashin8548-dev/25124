@@ -20,6 +20,16 @@ fn should_continue_jump_action(
     active_action == jump_action && (!grounded || elapsed_seconds < jump_duration_seconds)
 }
 
+fn should_enter_fall_action(
+    active_action: &str,
+    jump_action: &str,
+    grounded: bool,
+    descending: bool,
+    was_climbing: bool,
+) -> bool {
+    !grounded && (descending || was_climbing || active_action != jump_action)
+}
+
 /// Selects source pose targets from player input and physical environment probes.
 #[allow(clippy::too_many_arguments)]
 pub fn update_human_controls(
@@ -129,7 +139,13 @@ pub fn update_human_controls(
         (Some((settings.controls.climb.as_str(), backwards)), true)
     } else if jump_pressed && wall_ahead {
         (Some((settings.controls.climb.as_str(), false)), true)
-    } else if !grounded && (descending || was_climbing) {
+    } else if should_enter_fall_action(
+        &action_state.action_name,
+        &settings.controls.jump,
+        grounded,
+        descending,
+        was_climbing,
+    ) {
         (Some((settings.controls.fall.as_str(), false)), false)
     } else if jump_pressed && grounded {
         (Some((settings.controls.jump.as_str(), false)), false)
@@ -175,7 +191,16 @@ pub fn update_human_controls(
 
 #[cfg(test)]
 mod tests {
-    use super::should_continue_jump_action;
+    use super::{should_continue_jump_action, should_enter_fall_action};
+
+    #[test]
+    fn unsupported_non_jump_actions_enter_fall_even_without_downward_velocity() {
+        assert!(should_enter_fall_action("idle", "jump", false, false, false));
+        assert!(should_enter_fall_action("walk", "jump", false, false, false));
+        assert!(should_enter_fall_action("jump", "jump", false, true, false));
+        assert!(!should_enter_fall_action("jump", "jump", false, false, false));
+        assert!(!should_enter_fall_action("idle", "jump", true, false, false));
+    }
 
     #[test]
     fn jump_action_is_not_interrupted_by_ground_contact_before_takeoff_or_landing() {
