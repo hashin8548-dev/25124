@@ -36,8 +36,8 @@ fn cloud_density(world_position: vec3<f32>, absolute_altitude: f32, coverage: f3
     let coverage_density = smoothstep(threshold, min(threshold + 0.24, 1.0), shape);
 
     let normalized_height = (absolute_altitude - 900.0) / 4_300.0;
-    let vertical_profile = smoothstep(normalized_height / 0.16)
-        * (1.0 - smoothstep((normalized_height - 0.68) / 0.32));
+    let vertical_profile = smooth01(normalized_height / 0.16)
+        * (1.0 - smooth01((normalized_height - 0.68) / 0.32));
     return clamp(coverage_density * vertical_profile, 0.0, 1.0);
 }
 
