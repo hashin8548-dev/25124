@@ -10,6 +10,16 @@ use super::{
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
 
+fn should_continue_jump_action(
+    active_action: &str,
+    jump_action: &str,
+    grounded: bool,
+    elapsed_seconds: f32,
+    jump_duration_seconds: f32,
+) -> bool {
+    active_action == jump_action && (!grounded || elapsed_seconds < jump_duration_seconds)
+}
+
 /// Selects source pose targets from player input and physical environment probes.
 #[allow(clippy::too_many_arguments)]
 pub fn update_human_controls(
@@ -96,6 +106,9 @@ pub fn update_human_controls(
     let run_input = key_w || key_a || key_d;
     let wall_ahead = wall_hit.is_some();
     let was_climbing = action_state.action_name == settings.controls.climb;
+    let jump_duration_seconds = motions
+        .action(settings.controls.jump.as_str())
+        .map_or(0.0, |action| action.duration_seconds);
 
     let (selected, apply_wall_grip) = if crouching {
         if horizontal_input {
@@ -120,6 +133,14 @@ pub fn update_human_controls(
         (Some((settings.controls.fall.as_str(), false)), false)
     } else if jump_pressed && grounded {
         (Some((settings.controls.jump.as_str(), false)), false)
+    } else if should_continue_jump_action(
+        &action_state.action_name,
+        &settings.controls.jump,
+        grounded,
+        action_state.elapsed_seconds,
+        jump_duration_seconds,
+    ) {
+        (Some((settings.controls.jump.as_str(), false)), false)
     } else if shift && run_input && !key_s {
         (Some((settings.controls.run.as_str(), false)), false)
     } else if horizontal_input {
@@ -130,8 +151,6 @@ pub fn update_human_controls(
             )),
             false,
         )
-    } else if !grounded && action_state.action_name == settings.controls.jump {
-        (Some((settings.controls.jump.as_str(), false)), false)
     } else {
         (Some((settings.controls.idle.as_str(), false)), false)
     };
@@ -152,4 +171,17 @@ pub fn update_human_controls(
         (forward * forward_axis + right * side_axis).normalize_or_zero();
     action_state.grounded = grounded;
     action_state.run_requested = shift && run_input && !key_s && !crouching;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_continue_jump_action;
+
+    #[test]
+    fn jump_action_is_not_interrupted_by_ground_contact_before_takeoff_or_landing() {
+        assert!(should_continue_jump_action("jump", "jump", true, 0.1, 0.35));
+        assert!(should_continue_jump_action("jump", "jump", false, 0.5, 0.35));
+        assert!(!should_continue_jump_action("jump", "jump", true, 0.35, 0.35));
+        assert!(!should_continue_jump_action("walk", "jump", true, 0.1, 0.35));
+    }
 }
