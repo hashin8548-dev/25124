@@ -28,6 +28,10 @@ impl Default for WeatherState {
     }
 }
 
+fn diurnal_temperature_factor(local_hour: f64) -> f32 {
+    (((local_hour - 6.0) / 24.0) * std::f64::consts::TAU).cos() as f32
+}
+
 impl WeatherState {
     /// Integrate large-scale cloud translation from the current mean wind.
     /// Gusts and turbulence are local deformation and are not part of global advection.
@@ -60,7 +64,7 @@ pub(super) fn evolve_weather(
     let slow_front = ((t * 0.000_19).sin() * 0.5 + 0.5) as f32;
     let secondary_front = ((t * 0.000_071 + 2.1).sin() * 0.5 + 0.5) as f32;
     // Clock time is measured in hours from sunrise; hour 6 is the local solar noon peak.
-    let diurnal = (((clock.local_hour() - 6.0) / 12.0) * std::f64::consts::PI).cos() as f32;
+    let diurnal = diurnal_temperature_factor(clock.local_hour());
 
     weather.humidity = (0.34 + slow_front * 0.48 + secondary_front * 0.12).clamp(0.0, 1.0);
     weather.cloud_coverage =
@@ -80,9 +84,18 @@ pub(super) fn evolve_weather(
 
 #[cfg(test)]
 mod tests {
-    use super::WeatherState;
+    use super::{WeatherState, diurnal_temperature_factor};
     use crate::environment::WindField;
     use bevy::prelude::Vec3;
+
+    #[test]
+    fn diurnal_temperature_curve_has_one_peak_and_one_trough_per_day() {
+        assert!(diurnal_temperature_factor(6.0) > 0.999);
+        assert!(diurnal_temperature_factor(18.0) < -0.999);
+        assert!(diurnal_temperature_factor(0.0).abs() < 1.0e-6);
+        assert!(diurnal_temperature_factor(12.0).abs() < 1.0e-6);
+        assert!((diurnal_temperature_factor(0.0) - diurnal_temperature_factor(24.0)).abs() < 1.0e-6);
+    }
 
     #[test]
     fn cloud_advection_integrates_each_wind_interval() {
