@@ -5,7 +5,6 @@ use crate::config::ColliderShape;
 use crate::environment::{EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force};
 use crate::world::WorldOrigin;
 
-use super::AerodynamicProperties;
 
 const DEFAULT_MAX_AERODYNAMIC_FORCE_N: f32 = 50_000.0;
 
