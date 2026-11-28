@@ -4,8 +4,8 @@ use avian3d::prelude::{AngularVelocity, Gravity, LinearVelocity};
 use bevy::prelude::*;
 use serde::Deserialize;
 
-/// Reference adult-human mass used to calibrate the generic posture attribute.
-pub const BASELINE_HUMAN_MASS_KG: f32 = 73.0;
+/// A posture value of 10 provides a three-g load budget relative to the entity's
+/// authored base mass. Human defaults use a total base mass of 73 kg.
 const BASE_POSTURE_LOAD_MULTIPLIER: f32 = 3.0;
 const MAX_RECOVERY_SECONDS: f32 = 2.5;
 
@@ -57,8 +57,12 @@ impl PhysicalEntityStats {
     }
 
     /// Capacity is absolute, so a larger/heavier frame consumes more posture.
-    pub fn posture_capacity_newtons(self, gravity_m_s2: f32) -> f32 {
-        BASELINE_HUMAN_MASS_KG
+    pub fn posture_capacity_newtons(
+        self,
+        reference_mass_kg: f32,
+        gravity_m_s2: f32,
+    ) -> f32 {
+        reference_mass_kg.max(0.0)
             * gravity_m_s2.max(1.0)
             * BASE_POSTURE_LOAD_MULTIPLIER
             * (self.posture / 10.0)
@@ -139,6 +143,7 @@ pub fn update_physical_entity_posture(
         .map(|(entity, stats, _)| (entity, stats.frame))
         .collect();
     let mut measured_loads = HashMap::<Entity, f32>::new();
+    let mut reference_masses = HashMap::<Entity, f32>::new();
     let dt = time.delta_secs().max(f32::EPSILON);
     let gravity_vector = gravity.0;
 
@@ -161,6 +166,7 @@ pub fn update_physical_entity_posture(
         part.previous_angular_velocity = angular_speed;
         part.has_previous_velocity = true;
 
+        *reference_masses.entry(owner).or_default() += part.base_mass_kg;
         let characteristic_length = part.characteristic_length_m(frame);
         // At rest, acceleration minus gravity yields approximately 1 g of support load.
         // In free fall, the body accelerates with gravity and therefore feels weightless.
@@ -177,7 +183,8 @@ pub fn update_physical_entity_posture(
 
     for (entity, stats, mut posture) in &mut assemblies {
         let load = measured_loads.get(&entity).copied().unwrap_or(0.0);
-        let capacity = stats.posture_capacity_newtons(gravity_vector.length());
+        let reference_mass = reference_masses.get(&entity).copied().unwrap_or(0.0);
+        let capacity = stats.posture_capacity_newtons(reference_mass, gravity_vector.length());
         posture.measured_load_newtons = load;
         posture.capacity_newtons = capacity;
 
@@ -203,7 +210,7 @@ mod tests {
         assert_eq!(stats.strength, 10.0);
         assert_eq!(stats.posture, 10.0);
         assert_eq!(stats.frame, 1.0);
-        assert!((stats.posture_capacity_newtons(9.81) - 2_148.39).abs() < 0.1);
+        assert!((stats.posture_capacity_newtons(73.0, 9.81) - 2_148.39).abs() < 0.1);
     }
 
     #[test]
@@ -243,12 +250,12 @@ mod tests {
 
     #[test]
     fn posture_capacity_is_absolute_and_does_not_grow_with_frame_mass() {
-        let baseline = PhysicalEntityStats::default().posture_capacity_newtons(9.81);
+        let baseline = PhysicalEntityStats::default().posture_capacity_newtons(73.0, 9.81);
         let large = PhysicalEntityStats {
             frame: 2.0,
             ..Default::default()
         }
-        .posture_capacity_newtons(9.81);
+        .posture_capacity_newtons(73.0, 9.81);
         assert_eq!(baseline, large);
         assert_eq!(
             PhysicalEntityStats {
