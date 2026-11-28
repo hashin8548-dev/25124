@@ -475,7 +475,9 @@ pub(super) fn apply_human_recovery(
         root_transform.translation,
         checkpoint.root_translation,
         root_linear_velocity,
-        settings.total_mass_kg * stats.mass_multiplier(),
+        settings
+            .body_mass_kg_for_frame("Root", frame)
+            .expect("validated root segment mass exists"),
         &settings.action_safety,
     );
     let root_torque = root_rotation_pd_torque(
