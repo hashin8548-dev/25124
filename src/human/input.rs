@@ -7,6 +7,7 @@ use super::{
 
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const GROUND_PROBE_DISTANCE_M: f32 = 1.4;
+const GROUND_CONTACT_MAX_DISTANCE_M: f32 = 1.25;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
 
 /// Selects source pose targets from player input and physical environment probes.
@@ -37,24 +38,28 @@ pub fn update_human_controls(
 
     // Ignore all ragdoll bodies so probes only report the environment.
     let filter = SpatialQueryFilter::from_excluded_entities(player.bodies.values().copied());
-    let chest_origin = root_transform.translation + Vec3::Y * 0.75;
+    let frame = settings.stats.frame;
+    let chest_origin = root_transform.translation + Vec3::Y * (0.75 * frame);
     let wall_hit = Dir3::new(forward).ok().and_then(|direction| {
         spatial_query.cast_ray(
             chest_origin,
             direction,
-            WALL_PROBE_DISTANCE_M,
+            WALL_PROBE_DISTANCE_M * frame,
             true,
             &filter,
         )
     });
     let ground_hit = spatial_query.cast_ray(
-        root_transform.translation + Vec3::Y * 0.25,
+        root_transform.translation + Vec3::Y * (0.25 * frame),
         Dir3::NEG_Y,
-        GROUND_PROBE_DISTANCE_M,
+        GROUND_PROBE_DISTANCE_M * frame,
         true,
         &filter,
     );
-    let grounded = ground_hit.is_some_and(|hit| hit.normal.dot(Vec3::Y) > 0.55);
+    let grounded = ground_hit.is_some_and(|hit| {
+        hit.normal.dot(Vec3::Y) > 0.55
+            && hit.distance <= GROUND_CONTACT_MAX_DISTANCE_M * frame
+    });
     let descending = root_velocity.0.y < -DESCENDING_THRESHOLD_M_S;
 
     let bindings = &settings.controls.bindings;

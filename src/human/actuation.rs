@@ -70,11 +70,12 @@ fn grounded_locomotion_force(
     };
     let target_velocity = direction * (base_speed * strength_scale.sqrt());
     let moving = direction.length_squared() > 0.5;
-    let acceleration_limit = if moving {
+    let base_acceleration_limit = if moving {
         locomotion.max_acceleration_m_s2
     } else {
         locomotion.max_braking_acceleration_m_s2
-    } * strength_scale;
+    };
+    let acceleration_limit = base_acceleration_limit * strength_scale;
     let acceleration = (target_velocity - current_velocity.with_y(0.0))
         * locomotion.velocity_response_s_inv;
     acceleration.clamp_length_max(acceleration_limit) * total_mass_kg.max(0.0)
