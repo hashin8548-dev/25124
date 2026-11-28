@@ -24,6 +24,7 @@ impl Plugin for EnvironmentPlugin {
             .add_systems(
                 Startup,
                 (
+                    clock::configure_clock,
                     atmosphere::spawn_earth_atmosphere,
                     celestial::spawn_celestial_light,
                     celestial::spawn_moon_visual,

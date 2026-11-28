@@ -29,7 +29,8 @@
     "pitch_degrees": -15,
     "move_speed_m_s": 7,
     "sprint_multiplier": 3,
-    "mouse_radians_per_pixel": 0.0025
+    "mouse_radians_per_pixel": 0.0025,
+    "far_clip_distance_m": 20000
   },
   "rendering": {
     "key_light_illuminance_lux": 127500,
@@ -59,5 +60,8 @@
     ],
     "lod_quality": 1,
     "max_far_lod_chunks": 1024
+  },
+  "environment": {
+    "day_cycle_seconds": 7200
   }
 }

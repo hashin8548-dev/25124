@@ -107,8 +107,7 @@ mod tests {
         assert!((camera_absolute.x - center_absolute.x).abs() < 1.0e-6);
         assert!((camera_absolute.z - center_absolute.z).abs() < 1.0e-6);
         assert!(
-            (camera_absolute.y - center_absolute.y - f64::from(inner_radius) - 7.0).abs()
-                < 1.0e-6
+            (camera_absolute.y - center_absolute.y - f64::from(inner_radius) - 7.0).abs() < 1.0e-6
         );
     }
 

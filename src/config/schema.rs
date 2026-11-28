@@ -13,6 +13,8 @@ pub struct EngineSettings {
     pub camera: CameraSettings,
     pub rendering: RenderingSettings,
     pub streaming: StreamingSettings,
+    #[serde(default)]
+    pub environment: EnvironmentSettings,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -33,6 +35,14 @@ pub struct PhysicsSettings {
     pub sleep_after_seconds: f32,
 }
 
+fn default_camera_far_clip_distance_m() -> f32 {
+    20_000.0
+}
+
+fn default_day_cycle_seconds() -> f64 {
+    7_200.0
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraSettings {
@@ -42,6 +52,23 @@ pub struct CameraSettings {
     pub move_speed_m_s: f32,
     pub sprint_multiplier: f32,
     pub mouse_radians_per_pixel: f32,
+    #[serde(default = "default_camera_far_clip_distance_m")]
+    pub far_clip_distance_m: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentSettings {
+    #[serde(default = "default_day_cycle_seconds")]
+    pub day_cycle_seconds: f64,
+}
+
+impl Default for EnvironmentSettings {
+    fn default() -> Self {
+        Self {
+            day_cycle_seconds: default_day_cycle_seconds(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

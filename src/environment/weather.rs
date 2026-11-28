@@ -45,7 +45,7 @@ impl WeatherState {
         let delta_seconds = real_delta_seconds.min(5.0);
         let direction = wind.prevailing_direction.normalize_or_zero().as_dvec3();
         let speed = f64::from(wind.mean_speed_m_s.max(0.0));
-        let displacement = direction * speed * delta_seconds * 0.08;
+        let displacement = direction * speed * delta_seconds;
         if displacement.is_finite() {
             self.cloud_advection_offset_m += displacement;
         }
@@ -115,8 +115,8 @@ mod tests {
         };
         weather.advance_cloud_advection(&stronger_wind, 2.0);
 
-        // 0.08 advection scale * (10 m/s * 2 s + 20 m/s * 2 s).
-        assert!((weather.cloud_advection_offset_m.x - 4.8).abs() < 1.0e-9);
+        // Clouds advect at the mean-wind velocity: 10 m/s * 2 s + 20 m/s * 2 s.
+        assert!((weather.cloud_advection_offset_m.x - 60.0).abs() < 1.0e-9);
         assert_eq!(weather.cloud_advection_offset_m.y, 0.0);
         assert_eq!(weather.cloud_advection_offset_m.z, 0.0);
     }

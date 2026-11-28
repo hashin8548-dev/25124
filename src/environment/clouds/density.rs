@@ -36,8 +36,7 @@ pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> 
 
     let coarse_wave = (p.x + p.y + p.z + 0.28 * (p.x + p.z).sin()).sin();
     let detail_wave =
-        (6.0 * p.x + 9.0 * p.y + 4.0 * p.z + 0.35 * (5.0 * p.y + 3.0 * p.z).cos())
-            .sin();
+        (6.0 * p.x + 9.0 * p.y + 4.0 * p.z + 0.35 * (5.0 * p.y + 3.0 * p.z).cos()).sin();
     let erosion_wave = (16.0 * p.x + 13.0 * p.y + 19.0 * p.z).cos();
     let shape = 0.5 + 0.5 * (0.61 * coarse_wave + 0.27 * detail_wave + 0.12 * erosion_wave);
 
@@ -47,8 +46,8 @@ pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> 
     // Match the GPU shader's 900 m cloud base and 5,200 m cloud top. Advection does not
     // change the absolute altitude envelope; it moves cloud features within that layer.
     let normalized_height = (world_position_m.y - 900.0) / 4_300.0;
-    let vertical_profile = smooth01(normalized_height / 0.16)
-        * (1.0 - smooth01((normalized_height - 0.68) / 0.32));
+    let vertical_profile =
+        smooth01(normalized_height / 0.16) * (1.0 - smooth01((normalized_height - 0.68) / 0.32));
 
     (coverage_density * vertical_profile).clamp(0.0, 1.0) as f32
 }
@@ -97,8 +96,7 @@ mod tests {
             );
         }
 
-        let inside_layer =
-            sample_cloud_density(DVec3::new(12_345.0, 3_000.0, -9_876.0), &weather);
+        let inside_layer = sample_cloud_density(DVec3::new(12_345.0, 3_000.0, -9_876.0), &weather);
         assert!(inside_layer > 0.0);
     }
 

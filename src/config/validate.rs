@@ -47,6 +47,35 @@ fn validate_lod_distance_settings(
     Ok(())
 }
 
+fn validate_environment_settings(day_cycle_seconds: f64) -> Result<()> {
+    ensure!(
+        day_cycle_seconds.is_finite() && (60.0..=86_400.0).contains(&day_cycle_seconds),
+        "environment.day_cycle_seconds must be between 60 and 86400 seconds"
+    );
+    Ok(())
+}
+
+fn validate_camera_far_clip_distance(distance_m: f32) -> Result<()> {
+    ensure!(
+        distance_m.is_finite() && (1_000.0..=1_000_000.0).contains(&distance_m),
+        "camera.far_clip_distance_m must be between 1000 and 1000000 meters"
+    );
+    Ok(())
+}
+
+fn validate_camera_far_clip_covers_lod(
+    distance_m: f32,
+    lod_visibility_distance_chunks: u32,
+) -> Result<()> {
+    let minimum_distance_m =
+        f64::from(lod_visibility_distance_chunks) * f64::from(MAX_CHUNK_DIMENSION);
+    ensure!(
+        f64::from(distance_m) >= minimum_distance_m,
+        "camera.far_clip_distance_m must cover the configured streaming.lod_visibility_distance_chunks radius"
+    );
+    Ok(())
+}
+
 pub fn validate_all(
     engine: &EngineSettings,
     materials: &MaterialCatalog,
@@ -74,6 +103,8 @@ pub fn validate_all(
         "unsupported world schema version {}",
         world.schema_version
     );
+
+    validate_environment_settings(engine.environment.day_cycle_seconds)?;
 
     let physics = &engine.physics;
     ensure!(
@@ -136,6 +167,7 @@ pub fn validate_all(
     );
 
     let camera = &engine.camera;
+    validate_camera_far_clip_distance(camera.far_clip_distance_m)?;
     ensure!(
         camera
             .spawn_position_m
@@ -183,6 +215,10 @@ pub fn validate_all(
         streaming.lod_geometry_errors_m,
         streaming.lod_quality,
         streaming.max_far_lod_chunks,
+    )?;
+    validate_camera_far_clip_covers_lod(
+        camera.far_clip_distance_m,
+        streaming.lod_visibility_distance_chunks,
     )?;
     ensure!(
         streaming.unload_radius_chunks > streaming.load_radius_chunks,
@@ -664,8 +700,33 @@ fn validate_asset_path(asset: &str) -> Result<()> {
 mod tests {
     use std::path::Path;
 
-    use super::validate_lod_distance_settings;
+    use super::{
+        validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
+        validate_environment_settings, validate_lod_distance_settings,
+    };
     use crate::config::RuntimeConfig;
+
+    #[test]
+    fn environment_cycle_validation_accepts_supported_durations() {
+        assert!(validate_environment_settings(7_200.0).is_ok());
+        assert!(validate_environment_settings(60.0).is_ok());
+        assert!(validate_environment_settings(86_400.0).is_ok());
+        assert!(validate_environment_settings(0.0).is_err());
+        assert!(validate_environment_settings(f64::NAN).is_err());
+        assert!(validate_environment_settings(86_400.1).is_err());
+    }
+
+    #[test]
+    fn camera_far_clip_validation_accepts_large_world_visibility_ranges() {
+        assert!(validate_camera_far_clip_distance(20_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(1_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(1_000_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(999.0).is_err());
+        assert!(validate_camera_far_clip_distance(f32::INFINITY).is_err());
+        assert!(validate_camera_far_clip_distance(1_000_001.0).is_err());
+        assert!(validate_camera_far_clip_covers_lod(20_000.0, 512).is_ok());
+        assert!(validate_camera_far_clip_covers_lod(16_000.0, 512).is_err());
+    }
 
     #[test]
     fn lod_distance_validation_accepts_124_and_500000_chunks() {

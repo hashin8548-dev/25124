@@ -36,6 +36,10 @@ pub(super) fn spawn_camera(
 
     commands.spawn((
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            far: camera.far_clip_distance_m,
+            ..default()
+        }),
         CloudRenderSettings::default(),
         atmosphere_settings,
         Msaa::Off,
