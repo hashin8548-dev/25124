@@ -173,9 +173,10 @@ pub(super) fn apply_human_balance(
         // Apply virtual reactions at the foot contact points. The moment arm approximates
         // the ankle link that cannot yet be represented by this rig's missing foot bodies.
         for (entity, body_center, contact_point, normal) in supports {
-            let normal_y = normal.dot(Vec3::Y).max(settings.balance.minimum_ground_normal_y);
-            let normal_load =
-                (-gravity.0).length() * total_mass / (support_count * normal_y);
+            let normal_y = normal
+                .dot(Vec3::Y)
+                .max(settings.balance.minimum_ground_normal_y);
+            let normal_load = (-gravity.0).length() * total_mass / (support_count * normal_y);
             let mut tangential_force = horizontal_correction / support_count;
             tangential_force -= normal * tangential_force.dot(normal);
             tangential_force =
