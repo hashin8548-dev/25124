@@ -1,4 +1,4 @@
-use avian3d::prelude::{Forces, LinearVelocity, WriteRigidBodyForces};
+use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
 use bevy::prelude::*;
 
 use crate::config::{AerodynamicsDefinition, ColliderShape};
@@ -129,18 +129,18 @@ pub(super) fn apply_wind_drag(
     weather: Res<WeatherState>,
     wind: Res<WindField>,
     origin: Res<WorldOrigin>,
-    mut bodies: Query<(Forces, &Transform, &LinearVelocity, &AerodynamicProperties)>,
+    mut bodies: Query<(Forces, &AerodynamicProperties)>,
 ) {
     let simulation_seconds = clock.elapsed_seconds();
     let temperature_kelvin = (weather.temperature_c + 273.15).clamp(150.0, 350.0);
     let sea_level_density = 1.225 * (293.15 / temperature_kelvin);
 
-    for (mut forces, transform, velocity, aerodynamics) in &mut bodies {
-        let absolute_position = origin.0 + transform.translation.as_dvec3();
+    for (mut forces, aerodynamics) in &mut bodies {
+        let absolute_position = origin.0 + forces.position().as_dvec3();
         let wind_velocity = wind
             .sample(absolute_position, simulation_seconds)
             .velocity_m_s;
-        let relative_air_velocity = wind_velocity - velocity.0;
+        let relative_air_velocity = wind_velocity - forces.linear_velocity();
         if relative_air_velocity.length_squared() <= f32::EPSILON {
             continue;
         }
@@ -150,7 +150,7 @@ pub(super) fn apply_wind_drag(
         let air_density =
             (f64::from(sea_level_density) * (-altitude_m / 8_500.0).exp()).clamp(0.0, 1.5) as f32;
         let exposed_area =
-            aerodynamics.projected_area_m2(relative_air_velocity, transform.rotation);
+            aerodynamics.projected_area_m2(relative_air_velocity, forces.rotation());
         let drag = aerodynamic_drag_force(
             relative_air_velocity,
             air_density,
