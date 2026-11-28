@@ -36,6 +36,7 @@ pub struct ChunkStreamingState {
     loaded_object_chunks: HashSet<String>,
     failed: HashSet<String>,
     known_sources: HashMap<String, ChunkSource>,
+    loaded_revision: u64,
     pub(crate) voxel_bodies: HashMap<[i32; 3], SpawnedVoxelBody>,
     active_bond_ids: HashSet<String>,
 }
@@ -47,6 +48,10 @@ impl ChunkStreamingState {
 
     pub(super) fn pending_count(&self) -> usize {
         self.pending.len()
+    }
+
+    pub(super) fn loaded_revision(&self) -> u64 {
+        self.loaded_revision
     }
 
     /// Returns the grid cells whose generated platform chunks are fully resident.
@@ -259,7 +264,9 @@ pub(super) fn update_chunk_streaming(
         state
             .voxel_bodies
             .retain(|_, body| body.chunk_id != chunk_id);
-        state.loaded.remove(&chunk_id);
+        if state.loaded.remove(&chunk_id) {
+            state.loaded_revision = state.loaded_revision.wrapping_add(1);
+        }
         if state
             .known_sources
             .get(&chunk_id)
@@ -451,7 +458,9 @@ pub(super) fn update_chunk_streaming(
         };
         match spawn_result {
             Ok(body_count) => {
-                state.loaded.insert(source.id.clone());
+                if state.loaded.insert(source.id.clone()) {
+                    state.loaded_revision = state.loaded_revision.wrapping_add(1);
+                }
                 if source.generated {
                     state
                         .known_sources
