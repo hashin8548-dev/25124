@@ -94,7 +94,9 @@ mod tests {
         assert!(diurnal_temperature_factor(18.0) < -0.999);
         assert!(diurnal_temperature_factor(0.0).abs() < 1.0e-6);
         assert!(diurnal_temperature_factor(12.0).abs() < 1.0e-6);
-        assert!((diurnal_temperature_factor(0.0) - diurnal_temperature_factor(24.0)).abs() < 1.0e-6);
+        assert!(
+            (diurnal_temperature_factor(0.0) - diurnal_temperature_factor(24.0)).abs() < 1.0e-6
+        );
     }
 
     #[test]
