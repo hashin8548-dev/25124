@@ -299,6 +299,18 @@ impl HumanRig {
         self.bones.get(name)
     }
 
+    /// Returns the nearest physical body ancestor, skipping helper/marker bones.
+    pub fn nearest_body_parent_name(&self, body_name: &str) -> Option<&str> {
+        let mut parent = self.bones.get(body_name)?.parent.as_deref();
+        while let Some(name) = parent {
+            if self.body_names.contains(name) {
+                return Some(name);
+            }
+            parent = self.bones.get(name)?.parent.as_deref();
+        }
+        None
+    }
+
     /// Samples calibrated transforms relative to each bone's actual parent.
     /// Returned matrices remain in the source rig's Z-up coordinate basis.
     pub fn sample_calibrated_local_pose(
@@ -490,6 +502,12 @@ mod tests {
         for name in rig.body_names() {
             let bone = rig.bone(name).unwrap();
             assert!(bone.collision_geometry.is_some(), "{name}");
+            if name != "Root" {
+                assert!(
+                    rig.nearest_body_parent_name(name).is_some(),
+                    "body '{name}' has no physical ancestor"
+                );
+            }
         }
     }
 

@@ -268,9 +268,6 @@
     "climb_contact_push_force_n": 1200,
     "self_collision_enabled": true,
     "self_collision_overlap_margin_m": 0.005,
-    "pose_position_stiffness_n_per_m": 1200,
-    "pose_position_damping_n_s_per_m": 100,
-    "max_pose_force_n": 3500,
     "balance": {
       "enabled": true,
       "foot_forward_offset_m": 0.18,
