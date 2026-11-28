@@ -1,4 +1,4 @@
-use avian3d::prelude::{AngularVelocity, Forces, LinearVelocity, WriteRigidBodyForces};
+use avian3d::prelude::{Forces, WriteRigidBodyForces};
 use bevy::{math::DVec3, prelude::*};
 
 use crate::world::WorldOrigin;
@@ -74,13 +74,7 @@ pub fn drive_human_action_pose(
     player: Option<Res<HumanPlayer>>,
     origin: Res<WorldOrigin>,
     root_transforms: Query<&Transform>,
-    mut bodies: Query<(
-        &HumanBodyPart,
-        &Transform,
-        &LinearVelocity,
-        &AngularVelocity,
-        Forces,
-    )>,
+    mut bodies: Query<(&HumanBodyPart, &Transform, Forces)>,
 ) {
     let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
         (action_state, motions, rig, settings, player)
@@ -180,14 +174,19 @@ pub fn drive_human_action_pose(
         None
     };
 
-    for (part, transform, linear_velocity, angular_velocity, mut forces) in &mut bodies {
+    for (part, transform, mut forces) in &mut bodies {
+        // Forces already owns mutable access to both velocity components. Snapshot their
+        // current values through its read interface before applying this step's assists.
+        let linear_velocity = forces.linear_velocity();
+        let angular_velocity = forces.angular_velocity();
+
         // Apply one-shot and continuous assistance at the same fixed rate as Avian's solver.
         if part.bone_name == "Root" {
             if let Some(desired_root_center) = authored_root_target {
                 let root_force = root_vertical_pose_force(
                     desired_root_center.y,
                     transform.translation.y,
-                    linear_velocity.0.y,
+                    linear_velocity.y,
                     settings.pose_position_stiffness_n_per_m,
                     settings.pose_position_damping_n_s_per_m,
                     settings.max_pose_force_n,
@@ -257,12 +256,12 @@ pub fn drive_human_action_pose(
             let desired_center = root_transform.translation + heading * root_relative;
             let force = ((desired_center - transform.translation)
                 * settings.pose_position_stiffness_n_per_m
-                - linear_velocity.0 * settings.pose_position_damping_n_s_per_m)
+                - linear_velocity * settings.pose_position_damping_n_s_per_m)
                 .clamp_length_max(settings.max_pose_force_n);
             forces.apply_force(force);
         }
 
-        let torque = (axis * (stiffness * angle) - angular_velocity.0 * damping)
+        let torque = (axis * (stiffness * angle) - angular_velocity * damping)
             .clamp_length_max(max_torque);
         forces.apply_torque(torque);
     }
@@ -307,6 +306,16 @@ mod tests {
         math::DVec3,
         prelude::{Quat, Vec3},
     };
+
+    #[test]
+    fn drive_human_action_pose_query_initializes_without_overlapping_forces_access() {
+        use bevy::ecs::system::{IntoSystem, System};
+
+        let mut world = bevy::prelude::World::new();
+        let mut system = IntoSystem::into_system(super::drive_human_action_pose);
+
+        system.initialize(&mut world);
+    }
 
     #[test]
     fn queued_jump_impulse_is_bound_to_its_selected_action() {

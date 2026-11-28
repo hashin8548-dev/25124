@@ -889,7 +889,16 @@ pub fn spawn_human_player(
             },
         ));
         if name == "Root" {
-            body_commands.insert(HumanPlayerRoot);
+            // Keep the physics root valid as a Bevy transform-hierarchy parent for the
+            // skinned scene attached below it.
+            body_commands.insert((
+                HumanPlayerRoot,
+                GlobalTransform::from(Transform {
+                    translation,
+                    rotation: pose.rotation_engine,
+                    ..default()
+                }),
+            ));
         }
         let entity = body_commands.id();
         bodies.insert(name.to_owned(), entity);
