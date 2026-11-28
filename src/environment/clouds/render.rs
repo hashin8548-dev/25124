@@ -123,6 +123,12 @@ struct CloudBindGroups {
     b: (TextureViewId, TextureViewId, BindGroup),
 }
 
+impl CloudBindGroups {
+    fn swap_texture_slots(&mut self) {
+        std::mem::swap(&mut self.a, &mut self.b);
+    }
+}
+
 fn init_cloud_pipeline(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
@@ -225,7 +231,7 @@ fn prepare_cloud_bind_groups(
                 && groups.a.1 == depth_view.id()
                 && groups.b.1 == depth_view.id()
             {
-                std::mem::swap(&mut groups.a, &mut groups.b);
+                groups.swap_texture_slots();
             }
 
             if groups.a.0 != screen_a.id() || groups.a.1 != depth_view.id() {
