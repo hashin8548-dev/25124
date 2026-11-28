@@ -83,21 +83,29 @@ fn grounded_locomotion_force(
     acceleration.clamp_length_max(acceleration_limit) * total_mass_kg.max(0.0)
 }
 
-/// Computes a world-space actuator torque from the desired and measured parent-child
-/// relative orientations. Angular velocity damping is evaluated in the parent frame.
-fn joint_relative_pd_torque(
-    parent_rotation: Quat,
-    child_rotation: Quat,
-    parent_angular_velocity: Vec3,
-    child_angular_velocity: Vec3,
-    desired_parent_rotation: Quat,
-    desired_child_rotation: Quat,
+#[derive(Clone, Copy)]
+struct BodyAngularState {
+    rotation: Quat,
+    angular_velocity: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct JointMotorTuning {
     stiffness: f32,
     damping: f32,
     max_torque: f32,
+}
+
+/// Computes a bounded world-space PD torque from the measured and desired
+/// parent-child relative orientations. Angular damping is evaluated in the parent frame.
+fn joint_relative_pd_torque(
+    parent: BodyAngularState,
+    child: BodyAngularState,
+    desired_relative: Quat,
+    tuning: JointMotorTuning,
 ) -> Vec3 {
-    let current_relative = (parent_rotation.inverse() * child_rotation).normalize();
-    let desired_relative = (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
+    let current_relative = (parent.rotation.inverse() * child.rotation).normalize();
+    let desired_relative = desired_relative.normalize();
     let mut error = (desired_relative * current_relative.inverse()).normalize();
     if error.w < 0.0 {
         error = -error;
@@ -108,16 +116,22 @@ fn joint_relative_pd_torque(
         return Vec3::ZERO;
     }
 
-    let relative_angular_velocity =
-        parent_rotation.inverse() * (child_angular_velocity - parent_angular_velocity);
-    let torque_parent_local = axis * (stiffness * angle) - relative_angular_velocity * damping;
-    (parent_rotation * torque_parent_local).clamp_length_max(max_torque.max(0.0))
+    let relative_angular_velocity = parent.rotation.inverse()
+        * (child.angular_velocity - parent.angular_velocity);
+    let torque_parent_local =
+        axis * (tuning.stiffness * angle) - relative_angular_velocity * tuning.damping;
+    (parent.rotation * torque_parent_local).clamp_length_max(tuning.max_torque.max(0.0))
 }
 
-#[derive(Clone, Copy)]
-struct BodyAngularState {
-    rotation: Quat,
-    angular_velocity: Vec3,
+/// A revolute actuator is allowed to drive only its hinge degree of freedom.
+/// Spherical-joint actuators retain their full three-axis torque.
+fn project_joint_motor_torque(child_name: &str, parent_rotation: Quat, torque: Vec3) -> Vec3 {
+    if child_name.starts_with("Leg_") || child_name.starts_with("Hand_") {
+        let hinge_axis = (parent_rotation * Vec3::X).normalize_or_zero();
+        hinge_axis * torque.dot(hinge_axis)
+    } else {
+        torque
+    }
 }
 
 /// Applies action-driven joint-relative PD torques and bounded environmental forces.
@@ -299,17 +313,20 @@ pub fn drive_human_action_pose(
         }) * strength_scale
             * inertia_scale;
 
+        let desired_relative =
+            (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
         let torque = joint_relative_pd_torque(
-            parent_state.rotation,
-            child_state.rotation,
-            parent_state.angular_velocity,
-            child_state.angular_velocity,
-            desired_parent_rotation,
-            desired_child_rotation,
-            stiffness,
-            damping,
-            max_torque,
+            *parent_state,
+            *child_state,
+            desired_relative,
+            JointMotorTuning {
+                stiffness,
+                damping,
+                max_torque,
+            },
         );
+        let torque =
+            project_joint_motor_torque(child_name, parent_state.rotation, torque);
 
         if let Ok((_, _, _, mut child_forces)) = bodies.get_mut(*child_entity) {
             child_forces.apply_torque(torque);
@@ -322,7 +339,10 @@ pub fn drive_human_action_pose(
 
 #[cfg(test)]
 mod tests {
-    use super::{HumanActionState, HumanLocomotionSettings, joint_relative_pd_torque};
+    use super::{
+        BodyAngularState, HumanActionState, JointMotorTuning, HumanLocomotionSettings,
+        joint_relative_pd_torque, project_joint_motor_torque,
+    };
     use bevy::prelude::{Quat, Vec3};
 
     #[test]
@@ -386,15 +406,20 @@ mod tests {
         let parent = Quat::from_rotation_y(0.7);
         let child = parent * Quat::from_rotation_x(0.25);
         let torque = joint_relative_pd_torque(
-            parent,
-            child,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            parent,
-            child,
-            500.0,
-            80.0,
-            1_000.0,
+            BodyAngularState {
+                rotation: parent,
+                angular_velocity: Vec3::ZERO,
+            },
+            BodyAngularState {
+                rotation: child,
+                angular_velocity: Vec3::ZERO,
+            },
+            Quat::IDENTITY,
+            JointMotorTuning {
+                stiffness: 500.0,
+                damping: 80.0,
+                max_torque: 1_000.0,
+            },
         );
         assert!(torque.length() < 1.0e-4);
     }
@@ -402,31 +427,54 @@ mod tests {
     #[test]
     fn joint_relative_motor_corrects_child_error_and_damps_relative_velocity() {
         let child_rotation = Quat::from_rotation_z(0.2);
+        let stationary_parent = BodyAngularState {
+            rotation: Quat::IDENTITY,
+            angular_velocity: Vec3::ZERO,
+        };
+        let displaced_child = BodyAngularState {
+            rotation: child_rotation,
+            angular_velocity: Vec3::ZERO,
+        };
         let corrective = joint_relative_pd_torque(
+            stationary_parent,
+            displaced_child,
             Quat::IDENTITY,
-            child_rotation,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Quat::IDENTITY,
-            500.0,
-            80.0,
-            1_000.0,
+            JointMotorTuning {
+                stiffness: 500.0,
+                damping: 80.0,
+                max_torque: 1_000.0,
+            },
         );
         assert!(corrective.z < 0.0);
 
+        let moving_child = BodyAngularState {
+            rotation: Quat::IDENTITY,
+            angular_velocity: Vec3::Z,
+        };
         let damping = joint_relative_pd_torque(
+            stationary_parent,
+            moving_child,
             Quat::IDENTITY,
-            Quat::IDENTITY,
-            Vec3::ZERO,
-            Vec3::Z,
-            Quat::IDENTITY,
-            Quat::IDENTITY,
-            0.0,
-            80.0,
-            1_000.0,
+            JointMotorTuning {
+                stiffness: 0.0,
+                damping: 80.0,
+                max_torque: 1_000.0,
+            },
         );
         assert!(damping.z < 0.0);
+    }
+
+    #[test]
+    fn revolute_actuator_torque_is_projected_to_the_hinge_axis() {
+        let parent_rotation = Quat::from_rotation_z(0.35);
+        let hinge_axis = parent_rotation * Vec3::X;
+        let torque = Vec3::new(2.0, 3.0, 4.0);
+        let projected = project_joint_motor_torque("Leg_L", parent_rotation, torque);
+        assert!((projected.cross(hinge_axis)).length() < 1.0e-5);
+        assert!((projected.length() - torque.dot(hinge_axis).abs()).abs() < 1.0e-5);
+
+        let spherical = project_joint_motor_torque("Thigh_L", parent_rotation, torque);
+        assert_eq!(spherical, torque);
     }
 
     #[test]
