@@ -1,7 +1,7 @@
 use avian3d::prelude::{Forces, LinearVelocity, WriteRigidBodyForces};
 use bevy::prelude::*;
 
-use crate::config::ColliderShape;
+use crate::config::{AerodynamicsDefinition, ColliderShape};
 use crate::environment::{EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force};
 use crate::world::WorldOrigin;
 
@@ -31,7 +31,10 @@ pub struct AerodynamicProperties {
 }
 
 impl AerodynamicProperties {
-    pub fn from_collider(collider: &ColliderShape) -> Option<Self> {
+    pub fn from_collider(
+        collider: &ColliderShape,
+        overrides: Option<&AerodynamicsDefinition>,
+    ) -> Option<Self> {
         let (shape, drag_coefficient) = match collider {
             ColliderShape::Cuboid { half_extents } => {
                 let half_extents_m = Vec3::from_array(*half_extents);
@@ -67,10 +70,24 @@ impl AerodynamicProperties {
             }
         };
 
+        let drag_coefficient = overrides
+            .map(|settings| settings.drag_coefficient)
+            .unwrap_or(drag_coefficient);
+        let maximum_force_n = overrides
+            .map(|settings| settings.maximum_force_n)
+            .unwrap_or(DEFAULT_MAX_AERODYNAMIC_FORCE_N);
+        if !drag_coefficient.is_finite()
+            || !(0.01..=5.0).contains(&drag_coefficient)
+            || !maximum_force_n.is_finite()
+            || !(1.0..=1_000_000.0).contains(&maximum_force_n)
+        {
+            return None;
+        }
+
         Some(Self {
             shape,
             drag_coefficient,
-            maximum_force_n: DEFAULT_MAX_AERODYNAMIC_FORCE_N,
+            maximum_force_n,
         })
     }
 
@@ -153,9 +170,12 @@ mod tests {
 
     #[test]
     fn cuboid_projected_area_tracks_current_orientation() {
-        let aero = AerodynamicProperties::from_collider(&ColliderShape::Cuboid {
-            half_extents: [1.0, 2.0, 3.0],
-        })
+        let aero = AerodynamicProperties::from_collider(
+            &ColliderShape::Cuboid {
+                half_extents: [1.0, 2.0, 3.0],
+            },
+            None,
+        )
         .unwrap();
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - 24.0).abs() < 1.0e-5);
         assert!((aero.projected_area_m2(Vec3::Y, Quat::IDENTITY) - 12.0).abs() < 1.0e-5);
@@ -165,7 +185,7 @@ mod tests {
     #[test]
     fn sphere_area_is_orientation_independent() {
         let aero =
-            AerodynamicProperties::from_collider(&ColliderShape::Sphere { radius: 0.5 }).unwrap();
+            AerodynamicProperties::from_collider(&ColliderShape::Sphere { radius: 0.5 }, None).unwrap();
         let expected = std::f32::consts::PI * 0.25;
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - expected).abs() < 1.0e-6);
         assert!(

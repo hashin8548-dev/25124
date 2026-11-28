@@ -142,7 +142,17 @@ pub struct ComponentDefinition {
     pub destructibility: Option<DestructibilityDefinition>,
     #[serde(default)]
     pub bond_strength: Option<BondStrengthDefinition>,
+    #[serde(default)]
+    pub aerodynamics: Option<AerodynamicsDefinition>,
     pub visual: VisualDefinition,
+}
+
+/// Optional per-component aerodynamic overrides used by dynamic rigid bodies.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AerodynamicsDefinition {
+    pub drag_coefficient: f32,
+    pub maximum_force_n: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
