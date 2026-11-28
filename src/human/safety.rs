@@ -539,7 +539,6 @@ pub(super) fn apply_human_recovery(
         runtime.mode = HumanControlMode::Ragdoll;
         runtime.interruption_reason = Some(HumanInterruptionReason::RecoveryStalled);
     }
-
 }
 
 #[cfg(test)]

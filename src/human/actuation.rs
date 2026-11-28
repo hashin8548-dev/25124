@@ -322,7 +322,8 @@ pub fn drive_human_action_pose(
             rotational_assist.max_torque_nm
         } else {
             settings.max_pose_torque_nm
-        }) * strength_scale * torque_scale;
+        }) * strength_scale
+            * torque_scale;
 
         let desired_relative =
             (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
