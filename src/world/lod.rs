@@ -196,6 +196,7 @@ pub(super) struct FarPlatformLod {
     world_size_units: u64,
     lod_distance_chunks: u32,
     anchor_cell: [i64; 2],
+    loaded_revision: u64,
     loaded_chunk_coordinates: Vec<[i32; 2]>,
     has_geometry: bool,
 }
@@ -255,7 +256,7 @@ pub(super) fn update_far_platform_lod(
         .engine
         .streaming
         .lod_visibility_distance_chunks;
-    let loaded_chunk_coordinates = context.streaming.loaded_platform_chunk_coordinates();
+    let loaded_revision = context.streaming.platform_loaded_revision();
     let visual = context
         .config
         .components
@@ -286,24 +287,29 @@ pub(super) fn update_far_platform_lod(
     if let Some((_, mut far, mut mesh_handle, mut material_handle, mut transform, mut visibility)) =
         far_platforms.iter_mut().next()
     {
+        let residency_changed = far.loaded_revision != loaded_revision;
         let changed = context.config.is_changed()
             || far.world_size_units != *size_units
             || far.lod_distance_chunks != lod_distance
             || far.anchor_cell != anchor_cell
-            || far.loaded_chunk_coordinates != loaded_chunk_coordinates;
+            || residency_changed;
         if changed {
+            if residency_changed {
+                far.loaded_chunk_coordinates =
+                    context.streaming.loaded_platform_chunk_coordinates();
+                far.loaded_revision = loaded_revision;
+            }
             let (mesh, has_geometry) = flat_platform_lod_frontier(
                 *size_units,
                 anchor_cell,
                 lod_distance,
-                &loaded_chunk_coordinates,
+                &far.loaded_chunk_coordinates,
             );
             mesh_handle.0 = meshes.add(mesh);
             material_handle.0 = materials.add(new_material());
             far.world_size_units = *size_units;
             far.lod_distance_chunks = lod_distance;
             far.anchor_cell = anchor_cell;
-            far.loaded_chunk_coordinates = loaded_chunk_coordinates;
             far.has_geometry = has_geometry;
         }
         if context.world_origin.is_changed() || changed {
@@ -316,6 +322,7 @@ pub(super) fn update_far_platform_lod(
             Visibility::Hidden
         });
     } else {
+        let loaded_chunk_coordinates = context.streaming.loaded_platform_chunk_coordinates();
         let (mesh, has_geometry) = flat_platform_lod_frontier(
             *size_units,
             anchor_cell,
@@ -339,6 +346,7 @@ pub(super) fn update_far_platform_lod(
                 world_size_units: *size_units,
                 lod_distance_chunks: lod_distance,
                 anchor_cell,
+                loaded_revision,
                 loaded_chunk_coordinates,
                 has_geometry,
             },
