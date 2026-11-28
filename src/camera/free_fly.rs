@@ -1,5 +1,10 @@
 use bevy::{
+    camera::Exposure,
+    core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
+    light::AtmosphereEnvironmentMapLight,
+    pbr::AtmosphereSettings,
+    post_process::bloom::Bloom,
     math::DVec3,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
@@ -24,6 +29,11 @@ pub(super) fn spawn_camera(
 
     commands.spawn((
         Camera3d::default(),
+        AtmosphereSettings::default(),
+        AtmosphereEnvironmentMapLight::default(),
+        Exposure { ev100: 13.0 },
+        Tonemapping::AcesFitted,
+        Bloom::NATURAL,
         FreeFlyCamera {
             yaw_radians: yaw,
             pitch_radians: pitch,
