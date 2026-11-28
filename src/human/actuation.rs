@@ -97,8 +97,7 @@ fn joint_relative_pd_torque(
     max_torque: f32,
 ) -> Vec3 {
     let current_relative = (parent_rotation.inverse() * child_rotation).normalize();
-    let desired_relative =
-        (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
+    let desired_relative = (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
     let mut error = (desired_relative * current_relative.inverse()).normalize();
     if error.w < 0.0 {
         error = -error;
@@ -272,14 +271,12 @@ pub fn drive_human_action_pose(
             continue;
         };
 
-        let desired_parent_rotation = (heading
-            * root_target.rotation_engine.inverse()
-            * parent_target.rotation_engine)
-            .normalize();
-        let desired_child_rotation = (heading
-            * root_target.rotation_engine.inverse()
-            * child_target.rotation_engine)
-            .normalize();
+        let desired_parent_rotation =
+            (heading * root_target.rotation_engine.inverse() * parent_target.rotation_engine)
+                .normalize();
+        let desired_child_rotation =
+            (heading * root_target.rotation_engine.inverse() * child_target.rotation_engine)
+                .normalize();
 
         let leg_assist = rotational_assist.enabled
             && matches!(
