@@ -42,7 +42,7 @@ The current implementation derives projected area from collider shape and curren
 
 ## Implementation status
 
-Implemented: the two-hour unscaled clock; analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; evolving weather state; deterministic world-space wind; integrated cloud advection; depth-aware 64-step GPU cloud compositor with sun-facing self-shadow samples; CPU cloud-density reference; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere and TAA camera profile.
+Implemented: the two-hour unscaled clock; analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; evolving weather state; deterministic world-space wind; integrated cloud advection; depth-aware distance-adaptive 16–128 step GPU cloud compositor with sun-facing self-shadow samples; CPU cloud-density reference; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere and TAA camera profile.
 
 Not yet implemented: cloud temporal-history reprojection dedicated to the volume, blue-noise sequence/denoising, distance LOD, physically phase-lit moon, precipitation particles and lightning. These require render-graph integration, GPU validation and target-hardware profiling before the environment system can be considered complete.
 

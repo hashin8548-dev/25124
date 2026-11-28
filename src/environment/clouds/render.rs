@@ -1,8 +1,8 @@
 use bevy::{
-    math::DVec3,
     core_pipeline::{
         Core3dSystems, FullscreenShader, prepass::ViewPrepassTextures, schedule::Core3d,
     },
+    math::DVec3,
     prelude::*,
     render::{
         Render, RenderApp, RenderStartup, RenderSystems,
@@ -217,6 +217,17 @@ fn prepare_cloud_bind_groups(
         let screen_b = view_target.main_texture_other_view();
 
         if let Some(mut groups) = maybe_groups {
+            // Bevy alternates the main and destination textures after post_process_write().
+            // Swap the cached entries when their IDs are merely reversed; avoid rebuilding
+            // both GPU bind groups on every other frame.
+            if groups.a.0 == screen_b.id()
+                && groups.b.0 == screen_a.id()
+                && groups.a.1 == depth_view.id()
+                && groups.b.1 == depth_view.id()
+            {
+                std::mem::swap(&mut groups.a, &mut groups.b);
+            }
+
             if groups.a.0 != screen_a.id() || groups.a.1 != depth_view.id() {
                 groups.a = create_group(screen_a);
             }

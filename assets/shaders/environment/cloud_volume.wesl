@@ -101,8 +101,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return scene;
     }
 
-    let step_count = 64.0;
-    let step_length = (interval.y - interval.x) / step_count;
+    // Keep near vertical cloud profiles detailed while increasing samples for long,
+    // oblique rays. The upper bound makes worst-case per-pixel work deterministic.
+    let step_count = u32(clamp(ceil((interval.y - interval.x) / 128.0), 16.0, 128.0));
+    let step_length = (interval.y - interval.x) / f32(step_count);
     let jitter = fract(sin(dot(in.position.xy, vec2<f32>(12.9898, 78.233))) * 43_758.5453);
     var distance = interval.x + step_length * jitter;
     var transmittance = 1.0;
@@ -110,8 +112,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let sun_direction = normalize(settings.sun_direction.xyz);
     let sun_elevation = max(sun_direction.y, 0.0);
 
-    for (var i = 0u; i < 64u; i += 1u) {
-        if distance >= interval.y || transmittance < 0.02 {
+    for (var i = 0u; i < 128u; i += 1u) {
+        if i >= step_count || distance >= interval.y || transmittance < 0.02 {
             break;
         }
 
@@ -130,7 +132,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             }
 
             let direct_light = exp(-shadow_depth * 0.82);
-            let phase = pow(max(dot(-ray_direction, sun_direction), 0.0), 5.0);
+            let phase = pow(max(dot(ray_direction, sun_direction), 0.0), 5.0);
             let ambient = vec3<f32>(0.31, 0.37, 0.48);
             let sunlight = vec3<f32>(1.0, 0.91, 0.77) * (0.3 + 0.7 * sun_elevation);
             let lighting = ambient + sunlight * direct_light * (0.35 + phase * 0.65);
