@@ -147,8 +147,8 @@ impl Plugin for CloudRenderPlugin {
             .configure_sets(
                 Core3d,
                 CloudCompositeSet
-                    .after(Core3dSystems::MainPass)
-                    .before(Core3dSystems::EarlyPostProcess),
+                    .after(Core3dSystems::EarlyPostProcess)
+                    .before(Core3dSystems::PostProcess),
             )
             .add_systems(Core3d, composite_cloud_volume.in_set(CloudCompositeSet));
     }

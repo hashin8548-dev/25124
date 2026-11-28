@@ -30,7 +30,7 @@ The cloud renderer is a custom depth-aware Bevy Core3D compositor, not a mesh ma
 
 1. Generate a camera-centered world-space density field using weather coverage, integrated advection and multi-scale procedural noise.
 2. Ray-march the density field with Beer-Lambert extinction, phase-function scattering, sun-facing lighting and cloud self-shadowing.
-3. Use temporal reprojection/history accumulation, blue-noise jitter, adaptive step lengths and distance-dependent quality.
+3. Add dedicated volumetric motion vectors and temporal history/denoising before moving the compositor into TAA; until then, render the cloud composite immediately after TAA and before tonemapping to avoid ghost trails. Add blue-noise jitter, adaptive step lengths and distance-dependent quality.
 4. Keep weather simulation coarse and bounded; advect fields at simulation resolution rather than simulating a full atmospheric fluid at pixel resolution.
 5. Use the same wind/weather fields for cloud deformation, object aerodynamic forces, updrafts, precipitation and storm effects.
 
@@ -44,9 +44,9 @@ The current implementation derives projected area from collider shape and curren
 
 ## Implementation status
 
-Implemented: the configurable unscaled clock (two-hour default); analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; camera-following flat-world atmosphere anchor; evolving weather state; deterministic world-space wind; integrated cloud advection; depth-aware distance-adaptive 16–128 step GPU cloud compositor with self-shadow samples and sun/moon day-night lighting; CPU cloud-density reference matching the shader's periodic noise, coverage curve and altitude envelope; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere, configurable large-world camera far clip and TAA camera profile.
+Implemented: the configurable unscaled clock (two-hour default); analytic celestial key light; Earth atmosphere and solar disk; camera-relative lunar placeholder; camera-following flat-world atmosphere anchor; evolving weather state; deterministic world-space wind; integrated cloud advection; depth-aware distance-adaptive 16–128 step GPU cloud compositor with self-shadow samples and sun/moon day-night lighting, composited after TAA and before tonemapping; CPU cloud-density reference matching the shader's periodic noise, coverage curve and altitude envelope; collider-derived aerodynamic drag for dynamic bodies; per-component aerodynamic overrides; raymarched atmosphere, configurable large-world camera far clip and TAA camera profile.
 
-Not yet implemented: a spatial coarse weather volume; cloud temporal-history reprojection dedicated to the volume; blue-noise sequence/denoising; distance LOD; physically phase-lit moon; precipitation particles and lightning. Cloud illumination uses a twilight/daylight blend and a low-intensity lunar source approximation; it is not a calibrated atmospheric radiometry model. The GPU WESL pipeline still requires runtime validation and target-hardware profiling before the environment system can be considered complete.
+Not yet implemented: a spatial coarse weather volume; cloud temporal-history reprojection and volumetric motion vectors; blue-noise sequence/denoising; distance LOD; physically phase-lit moon; precipitation particles and lightning. Cloud illumination uses a twilight/daylight blend and a low-intensity lunar source approximation; it is not a calibrated atmospheric radiometry model. The GPU WESL pipeline still requires runtime validation and target-hardware profiling before the environment system can be considered complete.
 
 ## Validation gates
 
