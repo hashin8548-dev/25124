@@ -316,16 +316,13 @@ pub fn drive_human_action_pose(
         } else {
             1.0
         };
-        let stiffness =
-            settings.pose_stiffness_nm_per_rad * assist_scale * strength_scale * torque_scale;
-        let damping =
-            settings.pose_damping_nm_s_per_rad * assist_scale * strength_scale * damping_scale;
+        let stiffness = settings.pose_stiffness_nm_per_rad * assist_scale * torque_scale;
+        let damping = settings.pose_damping_nm_s_per_rad * assist_scale * damping_scale;
         let max_torque = (if leg_assist {
             rotational_assist.max_torque_nm
         } else {
             settings.max_pose_torque_nm
-        }) * strength_scale
-            * torque_scale;
+        }) * strength_scale * torque_scale;
 
         let desired_relative =
             (desired_parent_rotation.inverse() * desired_child_rotation).normalize();

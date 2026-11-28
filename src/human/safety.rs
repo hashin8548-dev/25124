@@ -94,6 +94,24 @@ fn quaternion_angle(a: Quat, b: Quat) -> f32 {
     2.0 * dot.acos()
 }
 
+fn root_rotation_pd_torque(
+    current_rotation: Quat,
+    desired_rotation: Quat,
+    angular_velocity: Vec3,
+    tuning: JointMotorTuning,
+) -> Vec3 {
+    let mut error = (desired_rotation * current_rotation.inverse()).normalize();
+    if error.w < 0.0 {
+        error = -error;
+    }
+    let (axis, angle) = error.to_axis_angle();
+    if !angle.is_finite() || !axis.is_finite() {
+        return Vec3::ZERO;
+    }
+    (axis * (tuning.stiffness * angle) - angular_velocity * tuning.damping)
+        .clamp_length_max(tuning.max_torque.max(0.0))
+}
+
 fn update_deviation_timer(
     deviation: PoseDeviation,
     current_seconds: f32,
@@ -353,6 +371,7 @@ pub(super) fn apply_human_recovery(
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
+    root_stats: Query<&PhysicalEntityStats>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
     let (Some(mut runtime), Some(mut action_state), Some(rig), Some(settings), Some(player)) =
@@ -389,7 +408,7 @@ pub(super) fn apply_human_recovery(
             ),
         );
     }
-    let Some((root_entity, root_transform, root_linear_velocity, root_angular_velocity)) =
+    let Some((root_entity, root_transform, _, root_angular_velocity)) =
         body_states.get("Root").copied()
     else {
         runtime.mode = HumanControlMode::Ragdoll;
@@ -406,28 +425,33 @@ pub(super) fn apply_human_recovery(
         return;
     }
 
-    let strength_scale = settings.stats.strength_multiplier().clamp(0.0, 100.0);
-    let frame = settings.stats.frame;
+    let Ok(stats) = root_stats.get(player.root) else {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interruption_reason = Some(HumanInterruptionReason::NoStableCheckpoint);
+        return;
+    };
+    let strength_scale = stats.strength_multiplier().clamp(0.0, 100.0);
+    let frame = stats.frame;
     // Similar-frame muscle force scales with cross-sectional area (L²) and its
     // moment arm (L), giving an L³ torque-capacity scale, not the inertia L⁵ scale.
     let torque_scale = strength_scale * frame.powi(3);
     // For fixed controller bandwidth, critical damping scales approximately with
     // sqrt(inertia * stiffness): sqrt(L⁵ * L³) = L⁴.
     let tuning = JointMotorTuning {
-        stiffness: settings.pose_stiffness_nm_per_rad * torque_scale * 0.65,
-        damping: settings.pose_damping_nm_s_per_rad * strength_scale * frame.powi(4),
+        stiffness: settings.pose_stiffness_nm_per_rad * frame.powi(3) * 0.65,
+        damping: settings.pose_damping_nm_s_per_rad * frame.powi(4),
         max_torque: settings.max_pose_torque_nm * torque_scale,
     };
 
     let root_error = quaternion_angle(root_transform.rotation, checkpoint.root_rotation);
-    let root_delta = (checkpoint.root_rotation * root_transform.rotation.inverse()).normalize();
-    let (root_axis, root_angle) = root_delta.to_axis_angle();
-    if root_angle.is_finite() && root_axis.is_finite() {
-        let root_torque = (root_axis * tuning.stiffness - root_angular_velocity * tuning.damping)
-            .clamp_length_max(tuning.max_torque.max(0.0));
-        if let Ok((_, _, _, mut forces)) = bodies.get_mut(root_entity) {
-            forces.apply_torque(root_torque);
-        }
+    let root_torque = root_rotation_pd_torque(
+        root_transform.rotation,
+        checkpoint.root_rotation,
+        root_angular_velocity,
+        tuning,
+    );
+    if let Ok((_, _, _, mut forces)) = bodies.get_mut(root_entity) {
+        forces.apply_torque(root_torque);
     }
 
     let mut angle_sum = 0.0_f32;
@@ -516,7 +540,6 @@ pub(super) fn apply_human_recovery(
         runtime.interruption_reason = Some(HumanInterruptionReason::RecoveryStalled);
     }
 
-    let _ = root_linear_velocity;
 }
 
 #[cfg(test)]
@@ -583,6 +606,39 @@ mod tests {
         );
         assert_eq!(reason, Some(HumanInterruptionReason::SustainedDeviation));
         assert!(timer >= settings.soft_deviation_seconds);
+    }
+
+    #[test]
+    fn root_recovery_torque_scales_with_error_and_respects_capacity() {
+        let tuning = JointMotorTuning {
+            stiffness: 100.0,
+            damping: 0.0,
+            max_torque: 1_000.0,
+        };
+        let small = root_rotation_pd_torque(
+            Quat::IDENTITY,
+            Quat::from_rotation_x(0.1),
+            Vec3::ZERO,
+            tuning,
+        );
+        let large = root_rotation_pd_torque(
+            Quat::IDENTITY,
+            Quat::from_rotation_x(0.2),
+            Vec3::ZERO,
+            tuning,
+        );
+        assert!((large.length() - 2.0 * small.length()).abs() < 1.0e-3);
+
+        let capped = root_rotation_pd_torque(
+            Quat::IDENTITY,
+            Quat::from_rotation_x(1.0),
+            Vec3::ZERO,
+            JointMotorTuning {
+                max_torque: 3.0,
+                ..tuning
+            },
+        );
+        assert!((capped.length() - 3.0).abs() < 1.0e-5);
     }
 
     #[test]
