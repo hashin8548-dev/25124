@@ -64,6 +64,7 @@ pub(super) struct FarChunkLodState {
     cached: HashSet<String>,
     failed: HashSet<String>,
     last_camera_cell: Option<[i64; 3]>,
+    last_loaded_revision: Option<u64>,
     settings: Option<FarChunkLodSettings>,
 }
 
@@ -113,6 +114,7 @@ pub(super) fn update_far_chunk_lod(
         state.cached.clear();
         state.failed.clear();
         state.last_camera_cell = None;
+        state.last_loaded_revision = None;
         state.settings = None;
         for (entity, _, _, _) in &far_entities {
             commands.entity(entity).despawn();
@@ -143,8 +145,10 @@ pub(super) fn update_far_chunk_lod(
     ];
     let settings_changed = state.settings != Some(settings) || context.config.is_changed();
     let camera_cell_changed = state.last_camera_cell != Some(camera_cell);
+    let residency_changed =
+        state.last_loaded_revision != Some(context.streaming.loaded_revision());
 
-    if settings_changed || camera_cell_changed {
+    if settings_changed || camera_cell_changed || residency_changed {
         if settings_changed {
             state.pending.clear();
             state.ready.clear();
@@ -183,6 +187,7 @@ pub(super) fn update_far_chunk_lod(
             .map(|(_, source)| source)
             .collect();
         state.last_camera_cell = Some(camera_cell);
+        state.last_loaded_revision = Some(context.streaming.loaded_revision());
         state.settings = Some(settings);
 
         let desired_ids = state
