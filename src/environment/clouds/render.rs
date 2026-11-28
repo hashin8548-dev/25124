@@ -1,4 +1,5 @@
 use bevy::{
+    math::DVec3,
     core_pipeline::{
         Core3dSystems, FullscreenShader, prepass::ViewPrepassTextures, schedule::Core3d,
     },
@@ -39,7 +40,7 @@ pub(crate) struct CloudRenderSettings {
     pub cloud_world_offset_max_distance: Vec4,
 }
 
-pub(super) fn update_cloud_render_settings(
+pub(in crate::environment) fn update_cloud_render_settings(
     clock: Res<EnvironmentClock>,
     weather: Res<WeatherState>,
     origin: Res<WorldOrigin>,
@@ -215,7 +216,7 @@ fn prepare_cloud_bind_groups(
         let screen_a = view_target.main_texture_view();
         let screen_b = view_target.main_texture_other_view();
 
-        if let Some(groups) = maybe_groups {
+        if let Some(mut groups) = maybe_groups {
             if groups.a.0 != screen_a.id() || groups.a.1 != depth_view.id() {
                 groups.a = create_group(screen_a);
             }
@@ -250,7 +251,7 @@ fn composite_cloud_volume(
     };
 
     let post_process = view_target.post_process_write();
-    let (_, bind_group) = if bind_groups.a.0 == post_process.source.id() {
+    let (_, _, bind_group) = if bind_groups.a.0 == post_process.source.id() {
         &bind_groups.a
     } else {
         &bind_groups.b
