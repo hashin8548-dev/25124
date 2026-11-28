@@ -376,6 +376,26 @@ impl HumanRig {
     }
 
     /// Converts source Z-up/+Y-front body poses to engine Y-up/-Z-forward coordinates.
+    pub fn sample_engine_body_pose_scaled(
+        &self,
+        action: &HumanAction,
+        elapsed_seconds: f32,
+        reverse: bool,
+        frame_scale: f32,
+    ) -> Result<BTreeMap<String, HumanBonePose>> {
+        ensure!(
+            frame_scale.is_finite() && frame_scale > 0.0,
+            "human frame scale must be positive and finite"
+        );
+        let mut poses = self.sample_engine_body_pose(action, elapsed_seconds, reverse)?;
+        for pose in poses.values_mut() {
+            pose.center_engine *= frame_scale;
+            pose.collision.radius_m *= frame_scale;
+            pose.collision.capsule_segment_length_m *= frame_scale;
+        }
+        Ok(poses)
+    }
+
     pub fn sample_engine_body_pose(
         &self,
         action: &HumanAction,
@@ -512,5 +532,19 @@ mod tests {
         let source_front = conversion * bevy::prelude::Vec3::Y;
         assert!((source_up - bevy::prelude::Vec3::Y).length() < 1.0e-5);
         assert!((source_front + bevy::prelude::Vec3::Z).length() < 1.0e-5);
+    }
+
+    #[test]
+    fn frame_scale_changes_collision_size_and_body_centres_uniformly() {
+        let rig = HumanRig::load(std::path::Path::new("data")).unwrap();
+        let actions = HumanMotionLibrary::load(std::path::Path::new("data")).unwrap();
+        let idle = actions.action("idle").unwrap();
+        let base = rig.sample_engine_body_pose(idle, 0.0, false).unwrap();
+        let doubled = rig.sample_engine_body_pose_scaled(idle, 0.0, false, 2.0).unwrap();
+        for name in rig.body_names() {
+            assert!((doubled[name].center_engine - base[name].center_engine * 2.0).length() < 1.0e-5);
+            assert!((doubled[name].collision.radius_m - base[name].collision.radius_m * 2.0).abs() < 1.0e-5);
+            assert!((doubled[name].collision.capsule_segment_length_m - base[name].collision.capsule_segment_length_m * 2.0).abs() < 1.0e-5);
+        }
     }
 }

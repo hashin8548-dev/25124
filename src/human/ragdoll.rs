@@ -13,7 +13,10 @@ use avian3d::prelude::{
 use bevy::{gltf::prelude::GltfAssetLabel, math::Isometry3d, prelude::*};
 use serde::Deserialize;
 
-use crate::world::WorldOrigin;
+use crate::{
+    physics::{PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats},
+    world::WorldOrigin,
+};
 
 use super::{HumanActionState, HumanMotionLibrary, HumanRig};
 
@@ -22,6 +25,7 @@ const MIN_CLIMB_SUPPORT_FACTOR: f32 = 1.2;
 
 #[derive(Clone, Debug, Resource)]
 pub struct HumanPhysicsSettings {
+    pub stats: PhysicalEntityStats,
     pub total_mass_kg: f32,
     pub mass_distribution_reference: String,
     pub body_mass_fractions: BTreeMap<String, f32>,
@@ -96,8 +100,7 @@ pub struct HumanTemporaryAssists {
 pub struct JumpLaunchAssist {
     pub kind: String,
     pub enabled: bool,
-    pub launch_speed_m_s: f32,
-    pub duration_seconds: f32,
+    pub strength: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -129,6 +132,8 @@ pub struct HumanJointLimits {
 #[derive(Debug, Deserialize)]
 struct HumanManifest {
     schema_version: u32,
+    #[serde(default)]
+    stats: PhysicalEntityStats,
     physics: HumanPhysicsSettingsFile,
     temporary_assists: HumanTemporaryAssists,
     controls: serde_json::Value,
@@ -317,6 +322,10 @@ impl HumanPhysicsSettings {
             manifest.schema_version == 1,
             "unsupported human manifest schema version"
         );
+        ensure!(
+            manifest.stats.is_valid(),
+            "human physical-entity stats are invalid (strength/posture must be in [0, 1000], frame in [0.1, 5])"
+        );
         let source = manifest.physics;
         ensure!(
             source.total_mass_kg.is_finite()
@@ -375,40 +384,17 @@ impl HumanPhysicsSettings {
             "human pose-actuation settings are invalid"
         );
         ensure!(
-            manifest.temporary_assists.jump_launch.kind == "force_pulse"
+            manifest.temporary_assists.jump_launch.kind == "pose_driven_leg_extension"
                 && manifest.temporary_assists.rotational_assistance.kind == "bounded_torque_pd",
             "human temporary-assist kind is unsupported"
         );
         ensure!(
-            manifest
-                .temporary_assists
-                .jump_launch
-                .launch_speed_m_s
-                .is_finite()
-                && manifest.temporary_assists.jump_launch.launch_speed_m_s >= 0.0
-                && manifest
-                    .temporary_assists
-                    .jump_launch
-                    .duration_seconds
-                    .is_finite()
-                && manifest.temporary_assists.jump_launch.duration_seconds > 0.0
-                && manifest.temporary_assists.jump_launch.duration_seconds <= 1.0
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .strength
-                    .is_finite()
+            manifest.temporary_assists.jump_launch.strength.is_finite()
+                && manifest.temporary_assists.jump_launch.strength >= 0.0
+                && manifest.temporary_assists.rotational_assistance.strength.is_finite()
                 && manifest.temporary_assists.rotational_assistance.strength >= 0.0
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .max_torque_nm
-                    .is_finite()
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .max_torque_nm
-                    >= 0.0,
+                && manifest.temporary_assists.rotational_assistance.max_torque_nm.is_finite()
+                && manifest.temporary_assists.rotational_assistance.max_torque_nm >= 0.0,
             "human temporary-assist settings are invalid"
         );
         ensure!(
@@ -589,6 +575,7 @@ impl HumanPhysicsSettings {
         );
 
         Ok(Self {
+            stats: manifest.stats,
             total_mass_kg: source.total_mass_kg,
             mass_distribution_reference: source.mass_distribution_reference,
             body_mass_fractions: source.body_mass_fractions,
@@ -619,6 +606,10 @@ impl HumanPhysicsSettings {
         self.body_mass_fractions
             .get(body_name)
             .map(|fraction| self.total_mass_kg * fraction)
+    }
+
+    pub fn body_mass_kg_for_frame(&self, body_name: &str, frame: f32) -> Option<f32> {
+        self.body_mass_kg(body_name).map(|mass| mass * frame.powi(3))
     }
 }
 
@@ -822,7 +813,7 @@ pub fn spawn_human_player(
             return;
         }
     };
-    let target_pose = match rig.sample_engine_body_pose(idle, 0.0, false) {
+    let target_pose = match rig.sample_engine_body_pose_scaled(idle, 0.0, false, settings.stats.frame) {
         Ok(pose) => pose,
         Err(error) => {
             error!("Human idle body pose could not be constructed: {error:#}");
@@ -861,7 +852,7 @@ pub fn spawn_human_player(
         };
         let translation =
             (Vec3::from_array(pose.center_engine.to_array()).as_dvec3() - origin.0).as_vec3();
-        let Some(mass_kg) = settings.body_mass_kg(name) else {
+        let Some(mass_kg) = settings.body_mass_kg_for_frame(name, settings.stats.frame) else {
             error!("Human body '{name}' has no configured segment mass");
             return;
         };
@@ -901,6 +892,8 @@ pub fn spawn_human_player(
             // skinned scene attached below it.
             body_commands.insert((
                 HumanPlayerRoot,
+                settings.stats,
+                PhysicalEntityPosture::default(),
                 GlobalTransform::from(Transform {
                     translation,
                     rotation: pose.rotation_engine,
@@ -910,6 +903,21 @@ pub fn spawn_human_player(
         }
         let entity = body_commands.id();
         bodies.insert(name.to_owned(), entity);
+    }
+
+    let root_entity = bodies["Root"];
+    for (name, entity) in &bodies {
+        let pose = &target_pose[name];
+        let base_mass = settings.body_mass_kg(name).expect("validated segment mass exists");
+        let base_length = (pose.collision.radius_m
+            .max(pose.collision.capsule_segment_length_m * 0.5)
+            / settings.stats.frame)
+            .max(0.1);
+        commands.entity(*entity).insert(PhysicalEntityPart::new(
+            root_entity,
+            base_mass,
+            base_length,
+        ));
     }
 
     // Connect each segment to its nearest physical ancestor. Helper-bone marker tracks
@@ -936,6 +944,7 @@ pub fn spawn_human_player(
             return;
         };
 
+        let anchor_engine = anchor_engine * settings.stats.frame;
         let parent_pose = &target_pose[parent_name];
         let child_pose = &target_pose[child_name];
         let parent_anchor_local =
@@ -1026,6 +1035,7 @@ pub fn spawn_human_player(
             Transform {
                 translation: visual_local_translation,
                 rotation: root_rotation_inverse,
+                scale: Vec3::splat(settings.stats.frame),
                 ..default()
             },
         ));
