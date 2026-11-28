@@ -57,6 +57,7 @@ pub struct HumanControlRuntime {
     pub recovery_elapsed_seconds: f32,
     pub recovery_stagnant_seconds: f32,
     pub best_recovery_error_rad: f32,
+    pub best_recovery_position_error_m: f32,
 }
 
 impl Default for HumanControlRuntime {
@@ -72,6 +73,7 @@ impl Default for HumanControlRuntime {
             recovery_elapsed_seconds: 0.0,
             recovery_stagnant_seconds: 0.0,
             best_recovery_error_rad: f32::INFINITY,
+            best_recovery_position_error_m: f32::INFINITY,
         }
     }
 }
@@ -112,10 +114,26 @@ fn root_rotation_pd_torque(
         .clamp_length_max(tuning.max_torque.max(0.0))
 }
 
+fn root_translation_pd_force(
+    current_translation: Vec3,
+    desired_translation: Vec3,
+    linear_velocity: Vec3,
+    total_mass_kg: f32,
+    settings: &super::HumanActionSafetySettings,
+) -> Vec3 {
+    let position_error = (desired_translation - current_translation).with_y(0.0);
+    let planar_velocity = linear_velocity.with_y(0.0);
+    let acceleration = (position_error * settings.root_position_stiffness_s2
+        - planar_velocity * settings.root_position_damping_s_inv)
+        .clamp_length_max(settings.max_root_recovery_acceleration_m_s2);
+    acceleration * total_mass_kg.max(0.0)
+}
+
 fn update_deviation_timer(
     deviation: PoseDeviation,
     current_seconds: f32,
     delta_seconds: f32,
+    frame: f32,
     settings: &super::HumanActionSafetySettings,
 ) -> (Option<HumanInterruptionReason>, f32) {
     if deviation.max_joint_angle_rad >= settings.hard_joint_deviation_rad {
@@ -124,7 +142,10 @@ fn update_deviation_timer(
             current_seconds,
         );
     }
-    if deviation.max_relative_position_m >= settings.hard_relative_position_deviation_m {
+    let positional_scale = frame.clamp(0.1, 5.0);
+    if deviation.max_relative_position_m
+        >= settings.hard_relative_position_deviation_m * positional_scale
+    {
         return (
             Some(HumanInterruptionReason::HardRelativePositionDeviation),
             current_seconds,
@@ -132,7 +153,8 @@ fn update_deviation_timer(
     }
 
     let sustained = deviation.max_joint_angle_rad >= settings.soft_joint_deviation_rad
-        || deviation.max_relative_position_m >= settings.soft_relative_position_deviation_m;
+        || deviation.max_relative_position_m
+            >= settings.soft_relative_position_deviation_m * positional_scale;
     let next_seconds = if sustained {
         current_seconds + delta_seconds.max(0.0)
     } else {
@@ -247,6 +269,7 @@ fn checkpoint_is_stable(
     action_state: &HumanActionState,
     deviation: PoseDeviation,
     bodies: &BTreeMap<String, MeasuredBody>,
+    frame: f32,
     settings: &super::HumanActionSafetySettings,
 ) -> bool {
     action.balance_mode == HumanBalanceMode::Grounded
@@ -254,7 +277,8 @@ fn checkpoint_is_stable(
         && !action_state.wall_grip_active
         && action_state.movement_direction.length_squared() < 1.0e-4
         && deviation.max_joint_angle_rad <= settings.checkpoint_max_joint_error_rad
-        && deviation.max_relative_position_m <= settings.checkpoint_max_relative_position_error_m
+        && deviation.max_relative_position_m
+            <= settings.checkpoint_max_relative_position_error_m * frame
         && !bodies.is_empty()
         && bodies.values().all(|body| {
             body.linear_velocity.length() <= settings.checkpoint_max_linear_speed_m_s
@@ -328,6 +352,7 @@ pub(super) fn monitor_human_action(
         deviation,
         runtime.deviation_seconds,
         delta_seconds,
+        settings.stats.frame,
         &settings.action_safety,
     );
     runtime.deviation_seconds = next_deviation_seconds;
@@ -338,6 +363,7 @@ pub(super) fn monitor_human_action(
         runtime.recovery_elapsed_seconds = 0.0;
         runtime.recovery_stagnant_seconds = 0.0;
         runtime.best_recovery_error_rad = f32::INFINITY;
+        runtime.best_recovery_position_error_m = f32::INFINITY;
         runtime.stable_seconds = 0.0;
         return;
     }
@@ -347,6 +373,7 @@ pub(super) fn monitor_human_action(
         &action_state,
         deviation,
         &body_states,
+        settings.stats.frame,
         &settings.action_safety,
     ) {
         runtime.stable_seconds += delta_seconds;
@@ -405,7 +432,7 @@ pub(super) fn apply_human_recovery(
             ),
         );
     }
-    let Some((root_entity, root_transform, _, root_angular_velocity)) =
+    let Some((root_entity, root_transform, root_linear_velocity, root_angular_velocity)) =
         body_states.get("Root").copied()
     else {
         runtime.mode = HumanControlMode::Ragdoll;
@@ -415,7 +442,7 @@ pub(super) fn apply_human_recovery(
     if root_transform
         .translation
         .distance(checkpoint.root_translation)
-        > settings.action_safety.max_recovery_displacement_m
+        > settings.action_safety.max_recovery_displacement_m * settings.stats.frame
     {
         runtime.mode = HumanControlMode::Ragdoll;
         runtime.interruption_reason = Some(HumanInterruptionReason::CheckpointOutOfReach);
@@ -441,6 +468,16 @@ pub(super) fn apply_human_recovery(
     };
 
     let root_error = quaternion_angle(root_transform.rotation, checkpoint.root_rotation);
+    let root_position_error = (checkpoint.root_translation - root_transform.translation)
+        .with_y(0.0)
+        .length();
+    let root_force = root_translation_pd_force(
+        root_transform.translation,
+        checkpoint.root_translation,
+        root_linear_velocity,
+        settings.total_mass_kg * stats.mass_multiplier(),
+        &settings.action_safety,
+    );
     let root_torque = root_rotation_pd_torque(
         root_transform.rotation,
         checkpoint.root_rotation,
@@ -448,6 +485,7 @@ pub(super) fn apply_human_recovery(
         tuning,
     );
     if let Ok((_, _, _, mut forces)) = bodies.get_mut(root_entity) {
+        forces.apply_force(root_force);
         forces.apply_torque(root_torque);
     }
 
@@ -506,10 +544,14 @@ pub(super) fn apply_human_recovery(
     let recovery_error = root_error + mean_joint_error;
     let delta_seconds = time.delta_secs().max(0.0);
     runtime.recovery_elapsed_seconds += delta_seconds;
-    if runtime.best_recovery_error_rad - recovery_error
-        > settings.action_safety.recovery_progress_epsilon_rad
-    {
-        runtime.best_recovery_error_rad = recovery_error;
+    let angular_progress = runtime.best_recovery_error_rad - recovery_error
+        > settings.action_safety.recovery_progress_epsilon_rad;
+    let positional_progress = runtime.best_recovery_position_error_m - root_position_error
+        > settings.action_safety.recovery_position_progress_epsilon_m;
+    if angular_progress || positional_progress {
+        runtime.best_recovery_error_rad = runtime.best_recovery_error_rad.min(recovery_error);
+        runtime.best_recovery_position_error_m =
+            runtime.best_recovery_position_error_m.min(root_position_error);
         runtime.recovery_stagnant_seconds = 0.0;
     } else {
         runtime.recovery_stagnant_seconds += delta_seconds;
@@ -519,7 +561,12 @@ pub(super) fn apply_human_recovery(
         linear.length() <= settings.action_safety.checkpoint_max_linear_speed_m_s
             && angular.length() <= settings.action_safety.checkpoint_max_angular_speed_rad_s
     });
-    if root_error <= 0.18 && max_joint_error <= 0.2 && action_state.grounded && velocities_settled {
+    if root_error <= 0.18
+        && max_joint_error <= 0.2
+        && root_position_error
+            <= settings.action_safety.checkpoint_max_relative_position_error_m * frame
+        && action_state.grounded
+        && velocities_settled {
         // Keep the interrupted action latched until input selects a different action.
         runtime.mode = HumanControlMode::AwaitingNewAction;
         runtime.deviation_seconds = 0.0;
@@ -542,7 +589,7 @@ pub(super) fn apply_human_recovery(
 mod tests {
     use super::{
         HumanInterruptionReason, JointMotorTuning, PoseDeviation, quaternion_angle,
-        root_rotation_pd_torque, update_deviation_timer,
+        root_rotation_pd_torque, root_translation_pd_force, update_deviation_timer,
     };
     use crate::human::HumanActionSafetySettings;
     use bevy::prelude::{Quat, Vec3};
@@ -554,7 +601,7 @@ mod tests {
             max_joint_angle_rad: settings.hard_joint_deviation_rad + 0.01,
             max_relative_position_m: 0.0,
         };
-        let (reason, timer) = update_deviation_timer(deviation, 0.0, 1.0 / 60.0, &settings);
+        let (reason, timer) = update_deviation_timer(deviation, 0.0, 1.0 / 60.0, 1.0, &settings);
         assert_eq!(reason, Some(HumanInterruptionReason::HardJointDeviation));
         assert_eq!(timer, 0.0);
     }
@@ -566,7 +613,7 @@ mod tests {
             max_joint_angle_rad: 0.0,
             max_relative_position_m: settings.hard_relative_position_deviation_m + 0.01,
         };
-        let (reason, _) = update_deviation_timer(deviation, 0.0, 1.0 / 60.0, &settings);
+        let (reason, _) = update_deviation_timer(deviation, 0.0, 1.0 / 60.0, 1.0, &settings);
         assert_eq!(
             reason,
             Some(HumanInterruptionReason::HardRelativePositionDeviation)
@@ -580,12 +627,12 @@ mod tests {
             max_joint_angle_rad: settings.soft_joint_deviation_rad + 0.1,
             max_relative_position_m: 0.0,
         };
-        let (reason, timer) = update_deviation_timer(deviation, 0.0, 0.05, &settings);
+        let (reason, timer) = update_deviation_timer(deviation, 0.0, 0.05, 1.0, &settings);
         assert_eq!(reason, None);
         assert!((timer - 0.05).abs() < f32::EPSILON);
 
         let (reason, timer) =
-            update_deviation_timer(PoseDeviation::default(), timer, 0.05, &settings);
+            update_deviation_timer(PoseDeviation::default(), timer, 0.05, 1.0, &settings);
         assert_eq!(reason, None);
         assert_eq!(timer, 0.0);
     }
@@ -601,6 +648,7 @@ mod tests {
             deviation,
             settings.soft_deviation_seconds - 0.01,
             0.02,
+            1.0,
             &settings,
         );
         assert_eq!(reason, Some(HumanInterruptionReason::SustainedDeviation));
@@ -641,6 +689,58 @@ mod tests {
     }
 
     #[test]
+    fn positional_safety_envelope_scales_with_body_frame_not_strength() {
+        let settings = HumanActionSafetySettings::default();
+        let deviation = PoseDeviation {
+            max_joint_angle_rad: 0.0,
+            max_relative_position_m: 0.5,
+        };
+        let (baseline_reason, _) =
+            update_deviation_timer(deviation, 0.0, 0.01, 1.0, &settings);
+        let (large_frame_reason, timer) =
+            update_deviation_timer(deviation, 0.0, 0.01, 2.0, &settings);
+        assert_eq!(
+            baseline_reason,
+            Some(HumanInterruptionReason::HardRelativePositionDeviation)
+        );
+        assert_eq!(large_frame_reason, None);
+        assert!(timer > 0.0);
+    }
+
+    #[test]
+    fn root_recovery_force_is_planar_mass_scaled_and_acceleration_bounded() {
+        let settings = HumanActionSafetySettings::default();
+        let force = root_translation_pd_force(
+            Vec3::ZERO,
+            Vec3::new(10.0, 5.0, 0.0),
+            Vec3::ZERO,
+            20.0,
+            &settings,
+        );
+        assert!(force.x > 0.0);
+        assert_eq!(force.y, 0.0);
+        assert_eq!(force.z, 0.0);
+        assert!((force.length() - 20.0 * settings.max_root_recovery_acceleration_m_s2).abs()
+            < 1.0e-4);
+
+        let mass_scaled = root_translation_pd_force(
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::ZERO,
+            40.0,
+            &settings,
+        );
+        let half_mass = root_translation_pd_force(
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::ZERO,
+            20.0,
+            &settings,
+        );
+        assert!((mass_scaled.length() - 2.0 * half_mass.length()).abs() < 1.0e-4);
+    }
+
+    #[test]
     fn angular_comparison_uses_shortest_quaternion_arc() {
         let a = Quat::from_rotation_y(0.4);
         let b = -a;
@@ -657,9 +757,9 @@ mod tests {
             max_joint_angle_rad: settings.hard_joint_deviation_rad,
             max_relative_position_m: 0.0,
         };
-        let (first, _) = update_deviation_timer(deviation, 0.0, 0.016, &settings);
+        let (first, _) = update_deviation_timer(deviation, 0.0, 0.016, 1.0, &settings);
         // Strength is deliberately not an input to the safety decision.
-        let (second, _) = update_deviation_timer(deviation, 0.0, 0.016, &settings);
+        let (second, _) = update_deviation_timer(deviation, 0.0, 0.016, 1.0, &settings);
         assert_eq!(first, second);
         assert_eq!(first, Some(HumanInterruptionReason::HardJointDeviation));
         let _ = Vec3::ZERO;

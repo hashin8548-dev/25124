@@ -69,6 +69,10 @@ pub struct HumanActionSafetySettings {
     pub max_recovery_seconds: f32,
     pub recovery_stagnation_seconds: f32,
     pub recovery_progress_epsilon_rad: f32,
+    pub recovery_position_progress_epsilon_m: f32,
+    pub root_position_stiffness_s2: f32,
+    pub root_position_damping_s_inv: f32,
+    pub max_root_recovery_acceleration_m_s2: f32,
 }
 
 impl Default for HumanActionSafetySettings {
@@ -89,6 +93,10 @@ impl Default for HumanActionSafetySettings {
             max_recovery_seconds: 3.0,
             recovery_stagnation_seconds: 0.70,
             recovery_progress_epsilon_rad: 0.015,
+            recovery_position_progress_epsilon_m: 0.015,
+            root_position_stiffness_s2: 3.0,
+            root_position_damping_s_inv: 3.0,
+            max_root_recovery_acceleration_m_s2: 4.0,
         }
     }
 }
@@ -436,7 +444,16 @@ impl HumanPhysicsSettings {
                 && action_safety.recovery_stagnation_seconds > 0.0
                 && action_safety.recovery_stagnation_seconds <= action_safety.max_recovery_seconds
                 && action_safety.recovery_progress_epsilon_rad.is_finite()
-                && action_safety.recovery_progress_epsilon_rad > 0.0,
+                && action_safety.recovery_progress_epsilon_rad > 0.0
+                && action_safety.recovery_position_progress_epsilon_m.is_finite()
+                && action_safety.recovery_position_progress_epsilon_m > 0.0
+                && action_safety.root_position_stiffness_s2.is_finite()
+                && action_safety.root_position_stiffness_s2 > 0.0
+                && action_safety.root_position_damping_s_inv.is_finite()
+                && action_safety.root_position_damping_s_inv >= 0.0
+                && action_safety.max_root_recovery_acceleration_m_s2.is_finite()
+                && action_safety.max_root_recovery_acceleration_m_s2 > 0.0
+                && action_safety.max_root_recovery_acceleration_m_s2 <= 20.0,
             "human action-safety settings are invalid"
         );
         let source = manifest.physics;
