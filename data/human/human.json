@@ -19,6 +19,23 @@
     "posture": 10,
     "frame": 1
   },
+  "action_safety": {
+    "hard_joint_deviation_rad": 1.45,
+    "soft_joint_deviation_rad": 0.65,
+    "soft_deviation_seconds": 0.22,
+    "hard_relative_position_deviation_m": 0.42,
+    "soft_relative_position_deviation_m": 0.20,
+    "checkpoint_stability_seconds": 0.50,
+    "checkpoint_max_joint_error_rad": 0.28,
+    "checkpoint_max_relative_position_error_m": 0.14,
+    "checkpoint_max_linear_speed_m_s": 0.25,
+    "checkpoint_max_angular_speed_rad_s": 0.45,
+    "max_checkpoint_age_seconds": 20.0,
+    "max_recovery_displacement_m": 1.25,
+    "max_recovery_seconds": 3.0,
+    "recovery_stagnation_seconds": 0.70,
+    "recovery_progress_epsilon_rad": 0.015
+  },
   "rig": {
     "deformation_skeleton": "human/Character_Rig.glb",
     "source_control_rig": "human/Character_Rig.blend",

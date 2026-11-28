@@ -9,6 +9,7 @@ use super::{
     HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
     HumanPhysicsSettings, HumanPlayer, HumanRig,
 };
+use super::safety::{HumanControlMode, HumanControlRuntime};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FootSupport {
@@ -100,18 +101,19 @@ pub(super) fn apply_human_balance(
     spatial_query: SpatialQuery,
     gravity: Res<Gravity>,
     action_state: Option<ResMut<HumanActionState>>,
+    runtime: Option<Res<HumanControlRuntime>>,
     motions: Option<Res<HumanMotionLibrary>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
-        (action_state, motions, rig, settings, player)
+    let (Some(mut action_state), Some(runtime), Some(motions), Some(rig), Some(settings), Some(player)) =
+        (action_state, runtime, motions, rig, settings, player)
     else {
         return;
     };
-    if !settings.balance.enabled {
+    if !settings.balance.enabled || runtime.mode == HumanControlMode::Ragdoll {
         return;
     }
     let Some(action) = motions.action(&action_state.action_name) else {

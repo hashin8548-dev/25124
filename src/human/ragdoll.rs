@@ -48,6 +48,49 @@ pub struct HumanPhysicsSettings {
     pub controls: HumanControlSettings,
     pub camera: HumanCameraSettings,
     pub limits: HumanJointLimits,
+    pub action_safety: HumanActionSafetySettings,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HumanActionSafetySettings {
+    pub hard_joint_deviation_rad: f32,
+    pub soft_joint_deviation_rad: f32,
+    pub soft_deviation_seconds: f32,
+    pub hard_relative_position_deviation_m: f32,
+    pub soft_relative_position_deviation_m: f32,
+    pub checkpoint_stability_seconds: f32,
+    pub checkpoint_max_joint_error_rad: f32,
+    pub checkpoint_max_relative_position_error_m: f32,
+    pub checkpoint_max_linear_speed_m_s: f32,
+    pub checkpoint_max_angular_speed_rad_s: f32,
+    pub max_checkpoint_age_seconds: f32,
+    pub max_recovery_displacement_m: f32,
+    pub max_recovery_seconds: f32,
+    pub recovery_stagnation_seconds: f32,
+    pub recovery_progress_epsilon_rad: f32,
+}
+
+impl Default for HumanActionSafetySettings {
+    fn default() -> Self {
+        Self {
+            hard_joint_deviation_rad: 1.45,
+            soft_joint_deviation_rad: 0.65,
+            soft_deviation_seconds: 0.22,
+            hard_relative_position_deviation_m: 0.42,
+            soft_relative_position_deviation_m: 0.20,
+            checkpoint_stability_seconds: 0.50,
+            checkpoint_max_joint_error_rad: 0.28,
+            checkpoint_max_relative_position_error_m: 0.14,
+            checkpoint_max_linear_speed_m_s: 0.25,
+            checkpoint_max_angular_speed_rad_s: 0.45,
+            max_checkpoint_age_seconds: 20.0,
+            max_recovery_displacement_m: 1.25,
+            max_recovery_seconds: 3.0,
+            recovery_stagnation_seconds: 0.70,
+            recovery_progress_epsilon_rad: 0.015,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +176,8 @@ struct HumanManifest {
     schema_version: u32,
     #[serde(default)]
     stats: PhysicalEntityStats,
+    #[serde(default)]
+    action_safety: HumanActionSafetySettings,
     physics: HumanPhysicsSettingsFile,
     temporary_assists: HumanTemporaryAssists,
     controls: serde_json::Value,
@@ -352,6 +397,46 @@ impl HumanPhysicsSettings {
         ensure!(
             manifest.stats.is_valid(),
             "human physical-entity stats are invalid (strength/posture must be in [0, 1000], frame in [0.1, 5])"
+        );
+        let action_safety = manifest.action_safety;
+        ensure!(
+            action_safety.hard_joint_deviation_rad.is_finite()
+                && action_safety.soft_joint_deviation_rad.is_finite()
+                && action_safety.soft_joint_deviation_rad > 0.0
+                && action_safety.hard_joint_deviation_rad
+                    > action_safety.soft_joint_deviation_rad
+                && action_safety.hard_joint_deviation_rad <= std::f32::consts::PI
+                && action_safety.soft_deviation_seconds.is_finite()
+                && action_safety.soft_deviation_seconds > 0.0
+                && action_safety.soft_deviation_seconds <= 2.0
+                && action_safety.hard_relative_position_deviation_m.is_finite()
+                && action_safety.soft_relative_position_deviation_m.is_finite()
+                && action_safety.soft_relative_position_deviation_m > 0.0
+                && action_safety.hard_relative_position_deviation_m
+                    > action_safety.soft_relative_position_deviation_m
+                && action_safety.checkpoint_stability_seconds.is_finite()
+                && action_safety.checkpoint_stability_seconds > 0.0
+                && action_safety.checkpoint_stability_seconds <= 10.0
+                && action_safety.checkpoint_max_joint_error_rad.is_finite()
+                && action_safety.checkpoint_max_joint_error_rad > 0.0
+                && action_safety.checkpoint_max_relative_position_error_m.is_finite()
+                && action_safety.checkpoint_max_relative_position_error_m > 0.0
+                && action_safety.checkpoint_max_linear_speed_m_s.is_finite()
+                && action_safety.checkpoint_max_linear_speed_m_s > 0.0
+                && action_safety.checkpoint_max_angular_speed_rad_s.is_finite()
+                && action_safety.checkpoint_max_angular_speed_rad_s > 0.0
+                && action_safety.max_checkpoint_age_seconds.is_finite()
+                && action_safety.max_checkpoint_age_seconds > 0.0
+                && action_safety.max_recovery_displacement_m.is_finite()
+                && action_safety.max_recovery_displacement_m > 0.0
+                && action_safety.max_recovery_seconds.is_finite()
+                && action_safety.max_recovery_seconds > 0.0
+                && action_safety.recovery_stagnation_seconds.is_finite()
+                && action_safety.recovery_stagnation_seconds > 0.0
+                && action_safety.recovery_stagnation_seconds <= action_safety.max_recovery_seconds
+                && action_safety.recovery_progress_epsilon_rad.is_finite()
+                && action_safety.recovery_progress_epsilon_rad > 0.0,
+            "human action-safety settings are invalid"
         );
         let source = manifest.physics;
         ensure!(
@@ -670,6 +755,7 @@ impl HumanPhysicsSettings {
             controls: control_settings,
             camera: camera_settings,
             limits: source.limits,
+            action_safety,
         })
     }
 
@@ -1130,6 +1216,7 @@ pub fn spawn_human_player(
     });
 
     commands.insert_resource(HumanActionState::default());
+    commands.insert_resource(super::HumanControlRuntime::default());
     commands.insert_resource(HumanPlayer {
         root: bodies["Root"],
         bodies: bodies.clone(),
@@ -1167,6 +1254,7 @@ pub fn despawn_human_player(
     }
     commands.remove_resource::<HumanPlayer>();
     commands.remove_resource::<HumanActionState>();
+    commands.remove_resource::<super::HumanControlRuntime>();
 }
 
 fn nearest_body_parent<'a>(rig: &'a HumanRig, mut parent: Option<&'a str>) -> Option<&'a str> {

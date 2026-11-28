@@ -4,15 +4,19 @@ mod input;
 mod motion;
 mod ragdoll;
 mod rig;
+mod safety;
 mod skinning;
 
 pub use actuation::HumanActionState;
 pub use motion::{HumanAction, HumanMotionLibrary};
 pub use ragdoll::{
-    HumanBalanceSettings, HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings,
-    HumanPlayer, HumanPlayerRoot, HumanSkinnedSceneRoot,
+    HumanActionSafetySettings, HumanBalanceSettings, HumanBodyPart, HumanLocomotionSettings,
+    HumanPhysicsSettings, HumanPlayer, HumanPlayerRoot, HumanSkinnedSceneRoot,
 };
 pub use rig::HumanRig;
+pub use safety::{
+    HumanControlMode, HumanControlRuntime, HumanInterruptionReason, HumanStableCheckpoint,
+};
 
 use crate::{config::RuntimeConfig, engine::AppMode};
 use bevy::prelude::*;
@@ -29,6 +33,8 @@ impl Plugin for HumanPlugin {
             .add_systems(
                 FixedPostUpdate,
                 (
+                    safety::monitor_human_action,
+                    safety::apply_human_recovery,
                     actuation::drive_human_action_pose,
                     balance::apply_human_balance,
                 )

@@ -6,6 +6,7 @@ use super::{
     HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
     HumanPlayerRoot, HumanRig,
 };
+use super::safety::{HumanControlMode, HumanControlRuntime};
 
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
@@ -36,6 +37,7 @@ pub fn update_human_controls(
     keys: Res<ButtonInput<KeyCode>>,
     spatial_query: SpatialQuery,
     action_state: Option<ResMut<HumanActionState>>,
+    runtime: Option<ResMut<HumanControlRuntime>>,
     motions: Option<Res<HumanMotionLibrary>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
@@ -43,11 +45,14 @@ pub fn update_human_controls(
     root: Query<(&Transform, &LinearVelocity), With<HumanPlayerRoot>>,
     body_transforms: Query<(&HumanBodyPart, &Transform), Without<HumanPlayerRoot>>,
 ) {
-    let (Some(mut action_state), Some(motions), Some(settings), Some(player), Some(rig)) =
-        (action_state, motions, settings, player, rig)
+    let (Some(mut action_state), Some(mut runtime), Some(motions), Some(settings), Some(player), Some(rig)) =
+        (action_state, runtime, motions, settings, player, rig)
     else {
         return;
     };
+    if matches!(runtime.mode, HumanControlMode::Recovering | HumanControlMode::Ragdoll) {
+        return;
+    }
     let Ok((root_transform, root_velocity)) = root.single() else {
         return;
     };
@@ -177,7 +182,22 @@ pub fn update_human_controls(
         } else {
             settings.controls.idle.as_str()
         };
-        action_state.select(available_action, available_action == action && reverse);
+        match runtime.mode {
+            HumanControlMode::Tracking => {
+                action_state.select(available_action, available_action == action && reverse);
+            }
+            HumanControlMode::AwaitingNewAction => {
+                let is_cancelled_action =
+                    runtime.interrupted_action.as_deref() == Some(available_action);
+                if !is_cancelled_action {
+                    action_state.select(available_action, available_action == action && reverse);
+                    runtime.mode = HumanControlMode::Tracking;
+                    runtime.interrupted_action = None;
+                    runtime.interruption_reason = None;
+                }
+            }
+            HumanControlMode::Recovering | HumanControlMode::Ragdoll => {}
+        }
     }
     action_state.wall_grip_active = apply_wall_grip && wall_ahead;
     action_state.wall_grip_normal = wall_hit.map_or(Vec3::ZERO, |hit| hit.normal);

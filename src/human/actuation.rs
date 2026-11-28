@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
 use bevy::prelude::*;
 
-use crate::physics::{PhysicalEntityPosture, PhysicalEntityStats};
+use crate::physics::PhysicalEntityStats;
+use super::safety::{HumanControlMode, HumanControlRuntime};
 
 use super::{
     HumanBodyPart, HumanLocomotionSettings, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
@@ -84,21 +85,21 @@ fn grounded_locomotion_force(
 }
 
 #[derive(Clone, Copy)]
-struct BodyAngularState {
-    rotation: Quat,
-    angular_velocity: Vec3,
+pub(super) struct BodyAngularState {
+    pub(super) rotation: Quat,
+    pub(super) angular_velocity: Vec3,
 }
 
 #[derive(Clone, Copy)]
-struct JointMotorTuning {
-    stiffness: f32,
-    damping: f32,
-    max_torque: f32,
+pub(super) struct JointMotorTuning {
+    pub(super) stiffness: f32,
+    pub(super) damping: f32,
+    pub(super) max_torque: f32,
 }
 
 /// Computes a bounded world-space PD torque from the measured and desired
 /// parent-child relative orientations. Angular damping is evaluated in the parent frame.
-fn joint_relative_pd_torque(
+pub(super) fn joint_relative_pd_torque(
     parent: BodyAngularState,
     child: BodyAngularState,
     desired_relative: Quat,
@@ -125,7 +126,7 @@ fn joint_relative_pd_torque(
 
 /// A revolute actuator is allowed to drive only its hinge degree of freedom.
 /// Spherical-joint actuators retain their full three-axis torque.
-fn project_joint_motor_torque(child_name: &str, parent_rotation: Quat, torque: Vec3) -> Vec3 {
+pub(super) fn project_joint_motor_torque(child_name: &str, parent_rotation: Quat, torque: Vec3) -> Vec3 {
     if child_name.starts_with("Leg_") || child_name.starts_with("Hand_") {
         let hinge_axis = (parent_rotation * Vec3::X).normalize_or_zero();
         hinge_axis * torque.dot(hinge_axis)
@@ -144,27 +145,26 @@ fn project_joint_motor_torque(child_name: &str, parent_rotation: Quat, torque: V
 pub fn drive_human_action_pose(
     time: Res<Time<Fixed>>,
     action_state: Option<ResMut<HumanActionState>>,
+    runtime: Option<Res<HumanControlRuntime>>,
     motions: Option<Res<HumanMotionLibrary>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
-    root_transforms: Query<(&Transform, &PhysicalEntityStats, &PhysicalEntityPosture)>,
+    root_transforms: Query<(&Transform, &PhysicalEntityStats)>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
-        (action_state, motions, rig, settings, player)
+    let (Some(mut action_state), Some(runtime), Some(motions), Some(rig), Some(settings), Some(player)) =
+        (action_state, runtime, motions, rig, settings, player)
     else {
         return;
     };
 
-    let Ok((root_transform, stats, posture)) = root_transforms.get(player.root) else {
-        return;
-    };
-
-    // Overload pauses action tracking, but the independent balance controller keeps running.
-    if posture.assistance_suspended() {
+    if runtime.mode != HumanControlMode::Tracking {
         return;
     }
+    let Ok((root_transform, stats)) = root_transforms.get(player.root) else {
+        return;
+    };
 
     let Some(action) = motions.action(&action_state.action_name) else {
         warn!(
@@ -207,7 +207,11 @@ pub fn drive_human_action_pose(
     };
     let heading = Quat::from_rotation_y(heading_yaw);
     let strength_scale = stats.strength_multiplier();
-    let inertia_scale = stats.inertia_multiplier();
+    let frame = stats.frame;
+    // Similar-frame actuator torque scales with muscle cross-sectional area (L²)
+    // and its moment arm (L). Damping follows a separate L⁴ estimate.
+    let torque_scale = frame.powi(3);
+    let damping_scale = frame.powi(4);
     let rotational_assist = &settings.temporary_assists.rotational_assistance;
     let jump_assist = &settings.temporary_assists.jump_launch;
     let is_jump = action_state.action_name == settings.controls.jump;
@@ -303,15 +307,15 @@ pub fn drive_human_action_pose(
             1.0
         };
         let stiffness =
-            settings.pose_stiffness_nm_per_rad * assist_scale * strength_scale * inertia_scale;
+            settings.pose_stiffness_nm_per_rad * assist_scale * strength_scale * torque_scale;
         let damping =
-            settings.pose_damping_nm_s_per_rad * assist_scale * strength_scale * inertia_scale;
+            settings.pose_damping_nm_s_per_rad * assist_scale * strength_scale * damping_scale;
         let max_torque = (if leg_assist {
             rotational_assist.max_torque_nm
         } else {
             settings.max_pose_torque_nm
         }) * strength_scale
-            * inertia_scale;
+            * torque_scale;
 
         let desired_relative =
             (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
