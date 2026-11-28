@@ -250,7 +250,11 @@ pub(super) fn update_far_platform_lod(
 
     let camera_absolute = context.world_origin.0 + camera_transform.translation.as_dvec3();
     let anchor_cell = far_platform_camera_cell(camera_absolute);
-    let lod_distance = context.config.engine.streaming.lod_visibility_distance_chunks;
+    let lod_distance = context
+        .config
+        .engine
+        .streaming
+        .lod_visibility_distance_chunks;
     let loaded_chunk_coordinates = context.streaming.loaded_platform_chunk_coordinates();
     let visual = context
         .config
@@ -366,11 +370,11 @@ fn flat_platform_lod_rectangles(
     let half_extent = size_units as f64 * 0.5;
     let radius = i64::from(lod_distance_chunks);
     let min_x = (anchor_cell[0].saturating_sub(radius) as f64 * 32.0).max(-half_extent);
-    let max_x = (anchor_cell[0].saturating_add(radius).saturating_add(1) as f64 * 32.0)
-        .min(half_extent);
+    let max_x =
+        (anchor_cell[0].saturating_add(radius).saturating_add(1) as f64 * 32.0).min(half_extent);
     let min_z = (anchor_cell[1].saturating_sub(radius) as f64 * 32.0).max(-half_extent);
-    let max_z = (anchor_cell[1].saturating_add(radius).saturating_add(1) as f64 * 32.0)
-        .min(half_extent);
+    let max_z =
+        (anchor_cell[1].saturating_add(radius).saturating_add(1) as f64 * 32.0).min(half_extent);
     if min_x >= max_x || min_z >= max_z {
         return Vec::new();
     }
@@ -722,8 +726,14 @@ mod tests {
 
     #[test]
     fn far_platform_anchor_tracks_chunk_cells_not_camera_distance_or_altitude() {
-        assert_eq!(far_platform_camera_cell(DVec3::new(31.9, 32.0, -0.1)), [0, -1]);
-        assert_eq!(far_platform_camera_cell(DVec3::new(32.1, 50_000.0, -0.1)), [1, -1]);
+        assert_eq!(
+            far_platform_camera_cell(DVec3::new(31.9, 32.0, -0.1)),
+            [0, -1]
+        );
+        assert_eq!(
+            far_platform_camera_cell(DVec3::new(32.1, 50_000.0, -0.1)),
+            [1, -1]
+        );
 
         let origin = DVec3::new(96.0, 49_152.0, -96.0);
         let local = far_platform_local_translation([3, -2], origin);
@@ -746,12 +756,16 @@ mod tests {
             !(*x_min < 32.0 && *x_max > 0.0 && *z_min < 32.0 && *z_max > 0.0)
                 && !(*x_min < 64.0 && *x_max > 32.0 && *z_min < 32.0 && *z_max > 0.0)
         }));
-        assert!(rectangles.iter().any(|rect| {
-            (rect[1] - 0.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
-        }));
-        assert!(rectangles.iter().any(|rect| {
-            (rect[0] - 64.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
-        }));
+        assert!(
+            rectangles.iter().any(|rect| {
+                (rect[1] - 0.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
+            })
+        );
+        assert!(
+            rectangles.iter().any(|rect| {
+                (rect[0] - 64.0).abs() < 1.0e-9 && rect[2] <= 0.0 && rect[3] >= 32.0
+            })
+        );
     }
 
     #[test]
@@ -771,11 +785,21 @@ mod tests {
 
         assert!(has_geometry);
         assert_eq!(positions.len(), 4);
-        assert!(positions.iter().all(|position| (position[1] + 0.0002).abs() < 1.0e-6));
+        assert!(
+            positions
+                .iter()
+                .all(|position| (position[1] + 0.0002).abs() < 1.0e-6)
+        );
         let min_x = positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-        let max_x = positions.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let max_x = positions
+            .iter()
+            .map(|p| p[0])
+            .fold(f32::NEG_INFINITY, f32::max);
         let min_z = positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
-        let max_z = positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        let max_z = positions
+            .iter()
+            .map(|p| p[2])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert_eq!(min_x, -16_000_000.0);
         assert_eq!(max_x, 16_000_032.0);
         assert_eq!(min_z, -16_000_000.0);
