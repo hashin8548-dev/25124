@@ -90,7 +90,7 @@ mod tests {
         let initial_wind = WindField {
             prevailing_direction: Vec3::X,
             mean_speed_m_s: 10.0,
-            ..default()
+            ..WindField::default()
         };
         weather.advance_cloud_advection(&initial_wind, 2.0);
 
