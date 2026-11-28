@@ -7,7 +7,7 @@ use crate::config::RuntimeConfig;
 pub(super) struct CelestialKeyLight;
 
 #[derive(Component)]
-struct MoonVisual;
+pub(super) struct MoonVisual;
 
 pub(super) fn spawn_moon_visual(
     mut commands: Commands,

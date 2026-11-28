@@ -7,11 +7,9 @@ mod wind;
 
 use bevy::prelude::*;
 
-pub use clock::{DAY_CYCLE_SECONDS, EnvironmentClock};
-pub use clouds::sample_cloud_density;
-
-pub use weather::WeatherState;
-pub use wind::{WindField, WindSample, aerodynamic_drag_force};
+pub(crate) use clock::EnvironmentClock;
+pub(crate) use weather::WeatherState;
+pub(crate) use wind::{WindField, aerodynamic_drag_force};
 
 /// Owns the deterministic environment simulation shared by rendering and gameplay.
 pub struct EnvironmentPlugin;
@@ -43,7 +41,7 @@ impl Plugin for EnvironmentPlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_CYCLE_SECONDS, EnvironmentClock};
+    use super::{EnvironmentClock, clock::DAY_CYCLE_SECONDS};
 
     #[test]
     fn full_cycle_is_two_real_hours() {
