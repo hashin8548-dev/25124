@@ -173,7 +173,9 @@ pub(super) fn apply_human_balance(
         // Apply virtual reactions at the foot contact points. The moment arm approximates
         // the ankle link that cannot yet be represented by this rig's missing foot bodies.
         for (entity, body_center, contact_point, normal) in supports {
-            let normal_load = (-gravity.0).dot(normal).max(0.0) * total_mass / support_count;
+            let normal_y = normal.dot(Vec3::Y).max(settings.balance.minimum_ground_normal_y);
+            let normal_load =
+                (-gravity.0).length() * total_mass / (support_count * normal_y);
             let mut tangential_force = horizontal_correction / support_count;
             tangential_force -= normal * tangential_force.dot(normal);
             tangential_force =
@@ -216,6 +218,16 @@ mod tests {
     use crate::human::{HumanBalanceSettings, HumanPhysicsSettings, HumanRig};
     use bevy::prelude::{Quat, Transform, Vec3};
     use std::path::Path;
+
+    #[test]
+    fn balance_system_initializes_without_query_conflicts() {
+        use bevy::ecs::system::{IntoSystem, System};
+        use bevy::prelude::World;
+
+        let mut world = World::new();
+        let mut system = IntoSystem::into_system(super::apply_human_balance);
+        system.initialize(&mut world);
+    }
 
     #[test]
     fn configured_foot_patch_offsets_are_validated() {
