@@ -1,4 +1,4 @@
-use avian3d::prelude::{Forces, LinearVelocity};
+use avian3d::prelude::{Forces, LinearVelocity, WriteRigidBodyForces};
 use bevy::prelude::*;
 
 use crate::config::ColliderShape;
@@ -131,9 +131,9 @@ pub(super) fn apply_wind_drag(
         // Exponential scale-height atmosphere, adjusted by the evolving near-surface temperature.
         let altitude_m = absolute_position.y.max(0.0);
         let air_density =
-            (sea_level_density * (-altitude_m / 8_500.0).exp()).clamp(0.0, 1.5) as f32;
+            (f64::from(sea_level_density) * (-altitude_m / 8_500.0).exp()).clamp(0.0, 1.5) as f32;
         let exposed_area =
-            aerodynamics.projected_area_m2(relative_air_velocity, transform.rotation());
+            aerodynamics.projected_area_m2(relative_air_velocity, transform.rotation);
         let drag = aerodynamic_drag_force(
             relative_air_velocity,
             air_density,
@@ -150,7 +150,6 @@ pub(super) fn apply_wind_drag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::prelude::*;
 
     #[test]
     fn cuboid_projected_area_tracks_current_orientation() {
