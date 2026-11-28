@@ -28,12 +28,31 @@ pub struct WindSample {
 
 impl WindField {
     pub fn sample(&self, world_position_m: Vec3, simulation_seconds: f64) -> WindSample {
-        let t = simulation_seconds.rem_euclid(3_600.0) as f32;
+        if !world_position_m.is_finite()
+            || !self.prevailing_direction.is_finite()
+            || !self.mean_speed_m_s.is_finite()
+            || !self.gust_amplitude_m_s.is_finite()
+            || !self.turbulence_amplitude_m_s.is_finite()
+            || !self.vertical_draft_amplitude_m_s.is_finite()
+        {
+            return WindSample {
+                velocity_m_s: Vec3::ZERO,
+            };
+        }
+
+        // Keep temporal phase in f64. Wrapping this to an arbitrary one-hour period
+        // caused a discontinuity because the component frequencies were not periodic
+        // at that boundary.
+        let time = if simulation_seconds.is_finite() {
+            simulation_seconds
+        } else {
+            0.0
+        };
         let p = world_position_m * 0.001;
-        let gust = (t * 0.17 + p.x * 0.7 + p.z * 0.4).sin();
-        let turbulence_x = (t * 1.31 + p.z * 3.7).sin();
-        let turbulence_z = (t * 1.07 + p.x * 4.1).cos();
-        let vertical = (t * 0.31 + p.x * 0.9 - p.z * 0.6).sin();
+        let gust = temporal_sine(time, 0.17, p.x * 0.7 + p.z * 0.4);
+        let turbulence_x = temporal_sine(time, 1.31, p.z * 3.7);
+        let turbulence_z = temporal_cosine(time, 1.07, p.x * 4.1);
+        let vertical = temporal_sine(time, 0.31, p.x * 0.9 - p.z * 0.6);
 
         let horizontal_speed =
             (self.mean_speed_m_s + gust * self.gust_amplitude_m_s).max(0.0);
@@ -41,11 +60,24 @@ impl WindField {
         let turbulence =
             Vec3::new(turbulence_x, 0.0, turbulence_z) * self.turbulence_amplitude_m_s;
         let draft = Vec3::Y * vertical * self.vertical_draft_amplitude_m_s;
+        let velocity_m_s = horizontal + turbulence + draft;
 
         WindSample {
-            velocity_m_s: horizontal + turbulence + draft,
+            velocity_m_s: if velocity_m_s.is_finite() {
+                velocity_m_s
+            } else {
+                Vec3::ZERO
+            },
         }
     }
+}
+
+fn temporal_sine(time: f64, frequency: f64, spatial_phase: f32) -> f32 {
+    time.mul_add(frequency, f64::from(spatial_phase)).sin() as f32
+}
+
+fn temporal_cosine(time: f64, frequency: f64, spatial_phase: f32) -> f32 {
+    time.mul_add(frequency, f64::from(spatial_phase)).cos() as f32
 }
 
 /// Aerodynamic drag force for a body moving through a sampled air velocity field.
@@ -92,9 +124,34 @@ mod tests {
     fn wind_samples_are_finite_and_spatially_varying() {
         let field = WindField::default();
         let a = field.sample(Vec3::ZERO, 12.0).velocity_m_s;
-        let b = field.sample(Vec3::new(500.0, 0.0, 250.0), 12.0).velocity_m_s;
+        let b = field
+            .sample(Vec3::new(500.0, 0.0, 250.0), 12.0)
+            .velocity_m_s;
         assert!(a.is_finite() && b.is_finite());
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn wind_is_continuous_across_the_old_hour_boundary() {
+        let field = WindField::default();
+        let before = field.sample(Vec3::new(120.0, 40.0, -80.0), 3_599.999);
+        let after = field.sample(Vec3::new(120.0, 40.0, -80.0), 3_600.001);
+        assert!((before.velocity_m_s - after.velocity_m_s).length() < 0.01);
+    }
+
+    #[test]
+    fn invalid_wind_inputs_return_a_finite_zero_sample() {
+        let field = WindField::default();
+        assert_eq!(
+            field
+                .sample(Vec3::splat(f32::NAN), 0.0)
+                .velocity_m_s,
+            Vec3::ZERO
+        );
+        assert_eq!(
+            field.sample(Vec3::ZERO, f64::INFINITY).velocity_m_s,
+            field.sample(Vec3::ZERO, 0.0).velocity_m_s
+        );
     }
 
     #[test]

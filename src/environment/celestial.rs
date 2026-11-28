@@ -47,7 +47,10 @@ pub(super) fn spawn_celestial_light(mut commands: Commands, config: Res<RuntimeC
 pub(super) fn update_celestial_light(
     clock: Res<EnvironmentClock>,
     config: Res<RuntimeConfig>,
-    mut lights: Query<(&mut DirectionalLight, &mut Transform, &mut SunDisk), With<CelestialKeyLight>>,
+    mut lights: Query<
+        (&mut DirectionalLight, &mut Transform, &mut SunDisk),
+        With<CelestialKeyLight>,
+    >,
     cameras: Query<&Transform, (With<Camera3d>, Without<MoonVisual>)>,
     mut moons: Query<&mut Transform, With<MoonVisual>>,
 ) {

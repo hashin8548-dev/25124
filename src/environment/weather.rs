@@ -30,10 +30,12 @@ pub(super) fn evolve_weather(
     mut weather: ResMut<WeatherState>,
     mut wind: ResMut<WindField>,
 ) {
-    let t = clock.elapsed_seconds() as f32;
-    let slow_front = (t * 0.000_19).sin() * 0.5 + 0.5;
-    let secondary_front = (t * 0.000_071 + 2.1).sin() * 0.5 + 0.5;
-    let diurnal = (clock.phase() as f32 * std::f32::consts::TAU).sin();
+    // Weather fronts evolve on monotonic time, independently of sunrise resets.
+    // Keep phase evaluation in f64 to avoid long-session precision loss.
+    let t = clock.elapsed_seconds();
+    let slow_front = ((t * 0.000_19).sin() * 0.5 + 0.5) as f32;
+    let secondary_front = ((t * 0.000_071 + 2.1).sin() * 0.5 + 0.5) as f32;
+    let diurnal = (clock.phase() * std::f64::consts::TAU).sin() as f32;
 
     weather.humidity = (0.34 + slow_front * 0.48 + secondary_front * 0.12).clamp(0.0, 1.0);
     weather.cloud_coverage =

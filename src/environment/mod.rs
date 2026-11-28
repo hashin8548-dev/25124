@@ -5,8 +5,8 @@ mod clouds;
 mod weather;
 mod wind;
 
-pub use clouds::sample_cloud_density;
 pub use clock::{DAY_CYCLE_SECONDS, EnvironmentClock};
+pub use clouds::sample_cloud_density;
 use bevy::prelude::*;
 
 pub use weather::WeatherState;
@@ -20,11 +20,14 @@ impl Plugin for EnvironmentPlugin {
         app.init_resource::<EnvironmentClock>()
             .init_resource::<WeatherState>()
             .init_resource::<WindField>()
-            .add_systems(Startup, (
+            .add_systems(
+                Startup,
+                (
                     atmosphere::spawn_earth_atmosphere,
                     celestial::spawn_celestial_light,
                     celestial::spawn_moon_visual,
-                ))
+                ),
+            )
             .add_systems(
                 Update,
                 (

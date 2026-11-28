@@ -1,4 +1,7 @@
-use bevy::{light::{Atmosphere, atmosphere::ScatteringMedium}, prelude::*};
+use bevy::{
+    light::{Atmosphere, atmosphere::ScatteringMedium},
+    prelude::*,
+};
 
 /// Install Bevy's physically based Earth atmosphere. The default atmosphere transform
 /// places the planet center one Earth radius below the world origin, aligning the surface

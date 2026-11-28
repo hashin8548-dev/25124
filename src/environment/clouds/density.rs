@@ -11,7 +11,9 @@ pub fn sample_cloud_density(
     weather: &WeatherState,
     wind: &WindField,
 ) -> f32 {
-    let wind_velocity = wind.sample(world_position_m, simulation_seconds).velocity_m_s;
+    let wind_velocity = wind
+        .sample(world_position_m, simulation_seconds)
+        .velocity_m_s;
     let advection_seconds = simulation_seconds.rem_euclid(3_600.0) as f32;
     let advected = world_position_m - wind_velocity * advection_seconds * 0.08;
     let altitude = advected.y;

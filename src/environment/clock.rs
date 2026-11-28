@@ -10,7 +10,9 @@ pub struct EnvironmentClock {
 
 impl Default for EnvironmentClock {
     fn default() -> Self {
-        Self { elapsed_seconds: 0.0 }
+        Self {
+            elapsed_seconds: 0.0,
+        }
     }
 }
 
@@ -18,7 +20,10 @@ impl EnvironmentClock {
     /// Advance monotonic environment time. Invalid or negative deltas are ignored.
     pub fn advance(&mut self, real_delta_seconds: f64) {
         if real_delta_seconds.is_finite() && real_delta_seconds > 0.0 {
-            self.elapsed_seconds += real_delta_seconds;
+            let next = self.elapsed_seconds + real_delta_seconds;
+            if next.is_finite() {
+                self.elapsed_seconds = next;
+            }
         }
     }
 

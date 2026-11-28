@@ -3,9 +3,9 @@ use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
     light::AtmosphereEnvironmentMapLight,
+    math::DVec3,
     pbr::AtmosphereSettings,
     post_process::bloom::Bloom,
-    math::DVec3,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
