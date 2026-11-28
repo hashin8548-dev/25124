@@ -1,11 +1,11 @@
 use avian3d::prelude::{LinearVelocity, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
+use super::balance::probe_foot_support;
 use super::{
     HumanActionState, HumanBodyPart, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
     HumanPlayerRoot, HumanRig,
 };
-use super::balance::probe_foot_support;
 
 const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;

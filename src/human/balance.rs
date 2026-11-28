@@ -64,13 +64,8 @@ pub(super) fn probe_foot_support(
     let mut hit_count = 0_u32;
     for offset in offsets {
         let origin = ankle + offset + Vec3::Y * origin_height;
-        let Some(hit) = spatial_query.cast_ray(
-            origin,
-            Dir3::NEG_Y,
-            probe_distance,
-            true,
-            filter,
-        ) else {
+        let Some(hit) = spatial_query.cast_ray(origin, Dir3::NEG_Y, probe_distance, true, filter)
+        else {
             continue;
         };
         if hit.normal.dot(Vec3::Y) < settings.minimum_ground_normal_y {
@@ -109,13 +104,8 @@ pub(super) fn apply_human_balance(
     player: Option<Res<HumanPlayer>>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (
-        Some(mut action_state),
-        Some(motions),
-        Some(rig),
-        Some(settings),
-        Some(player),
-    ) = (action_state, motions, rig, settings, player)
+    let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
+        (action_state, motions, rig, settings, player)
     else {
         return;
     };
@@ -173,11 +163,8 @@ pub(super) fn apply_human_balance(
         let center_of_mass = weighted_com / total_mass;
         let center_of_mass_velocity = weighted_velocity / total_mass;
         let support_count = supports.len() as f32;
-        let support_center = supports
-            .iter()
-            .map(|(_, _, point, _)| *point)
-            .sum::<Vec3>()
-            / support_count;
+        let support_center =
+            supports.iter().map(|(_, _, point, _)| *point).sum::<Vec3>() / support_count;
         let horizontal_correction = (((support_center - center_of_mass).with_y(0.0)
             * settings.balance.com_stiffness_n_per_m)
             - center_of_mass_velocity.with_y(0.0) * settings.balance.com_damping_n_s_per_m)
@@ -214,13 +201,8 @@ pub(super) fn apply_human_balance(
         }
         let (axis, angle) = error.to_axis_angle();
         if angle.is_finite() && axis.is_finite() {
-            let torque = (axis
-                * settings.balance.upright_stiffness_nm_per_rad
-                * strength
-                * angle
-                - root_angular_velocity
-                    * settings.balance.upright_damping_nm_s_per_rad
-                    * strength)
+            let torque = (axis * settings.balance.upright_stiffness_nm_per_rad * strength * angle
+                - root_angular_velocity * settings.balance.upright_damping_nm_s_per_rad * strength)
                 .clamp_length_max(settings.balance.max_upright_torque_nm * strength);
             if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
                 root_forces.apply_torque(torque);

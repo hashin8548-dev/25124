@@ -337,18 +337,35 @@ mod tests {
         ] {
             assert!(library.action(name).is_some(), "{name}");
         }
-        assert_eq!(library.action("idle").unwrap().balance_mode, HumanBalanceMode::Grounded);
-        assert_eq!(library.action("walk").unwrap().balance_mode, HumanBalanceMode::Grounded);
-        assert_eq!(library.action("jump").unwrap().balance_mode, HumanBalanceMode::Airborne);
-        assert_eq!(library.action("fall").unwrap().balance_mode, HumanBalanceMode::Airborne);
-        assert_eq!(library.action("climb").unwrap().balance_mode, HumanBalanceMode::Climbing);
+        assert_eq!(
+            library.action("idle").unwrap().balance_mode,
+            HumanBalanceMode::Grounded
+        );
+        assert_eq!(
+            library.action("walk").unwrap().balance_mode,
+            HumanBalanceMode::Grounded
+        );
+        assert_eq!(
+            library.action("jump").unwrap().balance_mode,
+            HumanBalanceMode::Airborne
+        );
+        assert_eq!(
+            library.action("fall").unwrap().balance_mode,
+            HumanBalanceMode::Airborne
+        );
+        assert_eq!(
+            library.action("climb").unwrap().balance_mode,
+            HumanBalanceMode::Climbing
+        );
     }
 
     #[test]
     fn every_supplied_action_has_valid_body_tracks() {
         for (name, source) in ACTIONS {
             let document: super::ActionDocument = serde_json::from_str(source).unwrap();
-            let action = HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded).unwrap();
+            let action =
+                HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded)
+                    .unwrap();
             assert_eq!(action.tracks.len(), 20, "{name}");
             assert!(action.track("Root").is_some(), "{name}");
             assert!(action.duration_seconds > 0.0, "{name}");
@@ -361,7 +378,9 @@ mod tests {
         // Preserve this distinction: horizontal locomotion must emerge from physical contact.
         for (name, source) in ACTIONS {
             let document: super::ActionDocument = serde_json::from_str(source).unwrap();
-            let action = HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded).unwrap();
+            let action =
+                HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded)
+                    .unwrap();
             let root = action.track("Root").unwrap();
             let first = &root.transform[0];
             let first_x = first[3];
@@ -387,7 +406,9 @@ mod tests {
             ("jump", ACTIONS[6].1, 0.25_f32, 0.31_f32),
         ] {
             let document: super::ActionDocument = serde_json::from_str(source).unwrap();
-            let action = HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded).unwrap();
+            let action =
+                HumanAction::from_document(name, document, true, HumanBalanceMode::Grounded)
+                    .unwrap();
             let root = action.track("Root").unwrap();
             let initial_z = root.transform[0][11];
             let maximum_vertical_delta = root
@@ -405,7 +426,8 @@ mod tests {
     #[test]
     fn tracks_keep_independent_timestamps() {
         let document: super::ActionDocument = serde_json::from_str(ACTIONS[0].1).unwrap();
-        let action = HumanAction::from_document("walk", document, true, HumanBalanceMode::Grounded).unwrap();
+        let action =
+            HumanAction::from_document("walk", document, true, HumanBalanceMode::Grounded).unwrap();
         assert_ne!(
             action.track("Shoulder_R").unwrap().time.len(),
             action.track("Root").unwrap().time.len()
@@ -448,7 +470,9 @@ mod tests {
     #[test]
     fn non_looping_samples_clamp_to_track_end() {
         let document: super::ActionDocument = serde_json::from_str(ACTIONS[0].1).unwrap();
-        let action = HumanAction::from_document("walk", document, false, HumanBalanceMode::Grounded).unwrap();
+        let action =
+            HumanAction::from_document("walk", document, false, HumanBalanceMode::Grounded)
+                .unwrap();
         let root = action.track("Root").unwrap();
         assert_eq!(
             root.sample_matrix(10_000.0, false, false),
@@ -459,7 +483,8 @@ mod tests {
     #[test]
     fn sampled_matrices_remain_finite_and_rotation_is_normalized() {
         let document: super::ActionDocument = serde_json::from_str(ACTIONS[0].1).unwrap();
-        let action = HumanAction::from_document("walk", document, true, HumanBalanceMode::Grounded).unwrap();
+        let action =
+            HumanAction::from_document("walk", document, true, HumanBalanceMode::Grounded).unwrap();
         for track in action.tracks.values() {
             let matrix = track.sample_matrix(0.25, true, false);
             assert!(matrix.to_cols_array().iter().all(|value| value.is_finite()));

@@ -10,8 +10,7 @@ pub use actuation::HumanActionState;
 pub use motion::{HumanAction, HumanBalanceMode, HumanMotionLibrary};
 pub use ragdoll::{
     HumanBalanceSettings, HumanBodyPart, HumanLocomotionSettings, HumanPhysicsSettings,
-    HumanPlayer, HumanPlayerRoot,
-    HumanSkinnedSceneRoot,
+    HumanPlayer, HumanPlayerRoot, HumanSkinnedSceneRoot,
 };
 pub use rig::HumanRig;
 
