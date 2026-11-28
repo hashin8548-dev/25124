@@ -9,8 +9,7 @@ const WALL_PROBE_DISTANCE_M: f32 = 1.0;
 const GROUND_PROBE_DISTANCE_M: f32 = 1.4;
 const DESCENDING_THRESHOLD_M_S: f32 = 0.25;
 
-/// Selects source motion targets from player input and physical environment probes.
-/// The only launch force pulse is the explicit, removable assist in human.json.
+/// Selects source pose targets from player input and physical environment probes.
 pub fn update_human_controls(
     keys: Res<ButtonInput<KeyCode>>,
     spatial_query: SpatialQuery,
@@ -73,7 +72,7 @@ pub fn update_human_controls(
     let wall_ahead = wall_hit.is_some();
     let was_climbing = action_state.action_name == settings.controls.climb;
 
-    let (selected, launch_jump, apply_wall_grip) = if crouching {
+    let (selected, apply_wall_grip) = if crouching {
         if horizontal_input {
             (
                 Some((
@@ -81,37 +80,20 @@ pub fn update_human_controls(
                     backwards && settings.controls.crouch_backwards_reverse,
                 )),
                 false,
-                false,
             )
         } else {
-            (
-                Some((settings.controls.crouched_idle.as_str(), false)),
-                false,
-                false,
-            )
+            (Some((settings.controls.crouched_idle.as_str(), false)), false)
         }
-    } else if action_state.has_pending_jump_launch_for(&settings.controls.jump) {
-        // Keep the jump selected while its force pulse is pending or active.
-        // Update can run on render frames that contain no fixed physics tick.
-        (Some((settings.controls.jump.as_str(), false)), false, false)
     } else if was_climbing && wall_ahead && (jump_held || horizontal_input) {
-        (
-            Some((settings.controls.climb.as_str(), backwards)),
-            false,
-            true,
-        )
+        (Some((settings.controls.climb.as_str(), backwards)), true)
     } else if jump_pressed && wall_ahead {
-        (Some((settings.controls.climb.as_str(), false)), false, true)
+        (Some((settings.controls.climb.as_str(), false)), true)
     } else if !grounded && (descending || was_climbing) {
-        (Some((settings.controls.fall.as_str(), false)), false, false)
+        (Some((settings.controls.fall.as_str(), false)), false)
     } else if jump_pressed && grounded {
-        (
-            Some((settings.controls.jump.as_str(), false)),
-            settings.temporary_assists.jump_launch.enabled,
-            false,
-        )
+        (Some((settings.controls.jump.as_str(), false)), false)
     } else if shift && run_input && !key_s {
-        (Some((settings.controls.run.as_str(), false)), false, false)
+        (Some((settings.controls.run.as_str(), false)), false)
     } else if horizontal_input {
         (
             Some((
@@ -119,15 +101,13 @@ pub fn update_human_controls(
                 backwards && settings.controls.walk_backwards_reverse,
             )),
             false,
-            false,
         )
     } else if !grounded && action_state.action_name == settings.controls.jump {
-        (Some((settings.controls.jump.as_str(), false)), false, false)
+        (Some((settings.controls.jump.as_str(), false)), false)
     } else {
-        (Some((settings.controls.idle.as_str(), false)), false, false)
+        (Some((settings.controls.idle.as_str(), false)), false)
     };
 
-    let mut launch_jump_available = false;
     if let Some((action, reverse)) = selected {
         let available_action = if motions.action(action).is_some() {
             action
@@ -135,17 +115,6 @@ pub fn update_human_controls(
             settings.controls.idle.as_str()
         };
         action_state.select(available_action, available_action == action && reverse);
-        launch_jump_available = launch_jump && available_action == action;
-    }
-
-    // A new grounded jump is a new action instance, even if the previous jump
-    // has not yet transitioned through idle. Restart its non-looping pose timeline
-    // and recapture the Root reference before the next fixed physics tick.
-    if launch_jump_available {
-        action_state.elapsed_seconds = 0.0;
-        action_state.root_motion_origin_world = None;
-        action_state.root_motion_reference_center_engine = None;
-        action_state.jump_launch_pending = true;
     }
     action_state.wall_grip_active = apply_wall_grip && wall_ahead;
     action_state.wall_grip_normal = wall_hit.map_or(Vec3::ZERO, |hit| hit.normal);
