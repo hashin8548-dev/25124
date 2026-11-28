@@ -87,13 +87,18 @@ mod tests {
     #[test]
     fn cloud_advection_integrates_each_wind_interval() {
         let mut weather = WeatherState::default();
-        let mut wind = WindField::default();
-        wind.prevailing_direction = Vec3::X;
-        wind.mean_speed_m_s = 10.0;
-        weather.advance_cloud_advection(&wind, 2.0);
+        let initial_wind = WindField {
+            prevailing_direction: Vec3::X,
+            mean_speed_m_s: 10.0,
+            ..default()
+        };
+        weather.advance_cloud_advection(&initial_wind, 2.0);
 
-        wind.mean_speed_m_s = 20.0;
-        weather.advance_cloud_advection(&wind, 2.0);
+        let stronger_wind = WindField {
+            mean_speed_m_s: 20.0,
+            ..initial_wind
+        };
+        weather.advance_cloud_advection(&stronger_wind, 2.0);
 
         // 0.08 advection scale * (10 m/s * 2 s + 20 m/s * 2 s).
         assert!((weather.cloud_advection_offset_m.x - 4.8).abs() < 1.0e-9);
