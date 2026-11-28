@@ -116,8 +116,8 @@ fn joint_relative_pd_torque(
         return Vec3::ZERO;
     }
 
-    let relative_angular_velocity = parent.rotation.inverse()
-        * (child.angular_velocity - parent.angular_velocity);
+    let relative_angular_velocity =
+        parent.rotation.inverse() * (child.angular_velocity - parent.angular_velocity);
     let torque_parent_local =
         axis * (tuning.stiffness * angle) - relative_angular_velocity * tuning.damping;
     (parent.rotation * torque_parent_local).clamp_length_max(tuning.max_torque.max(0.0))
@@ -325,8 +325,7 @@ pub fn drive_human_action_pose(
                 max_torque,
             },
         );
-        let torque =
-            project_joint_motor_torque(child_name, parent_state.rotation, torque);
+        let torque = project_joint_motor_torque(child_name, parent_state.rotation, torque);
 
         if let Ok((_, _, _, mut child_forces)) = bodies.get_mut(*child_entity) {
             child_forces.apply_torque(torque);
@@ -340,7 +339,7 @@ pub fn drive_human_action_pose(
 #[cfg(test)]
 mod tests {
     use super::{
-        BodyAngularState, HumanActionState, JointMotorTuning, HumanLocomotionSettings,
+        BodyAngularState, HumanActionState, HumanLocomotionSettings, JointMotorTuning,
         joint_relative_pd_torque, project_joint_motor_torque,
     };
     use bevy::prelude::{Quat, Vec3};
