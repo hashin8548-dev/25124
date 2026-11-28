@@ -391,10 +391,22 @@ impl HumanPhysicsSettings {
         ensure!(
             manifest.temporary_assists.jump_launch.strength.is_finite()
                 && manifest.temporary_assists.jump_launch.strength >= 0.0
-                && manifest.temporary_assists.rotational_assistance.strength.is_finite()
+                && manifest
+                    .temporary_assists
+                    .rotational_assistance
+                    .strength
+                    .is_finite()
                 && manifest.temporary_assists.rotational_assistance.strength >= 0.0
-                && manifest.temporary_assists.rotational_assistance.max_torque_nm.is_finite()
-                && manifest.temporary_assists.rotational_assistance.max_torque_nm >= 0.0,
+                && manifest
+                    .temporary_assists
+                    .rotational_assistance
+                    .max_torque_nm
+                    .is_finite()
+                && manifest
+                    .temporary_assists
+                    .rotational_assistance
+                    .max_torque_nm
+                    >= 0.0,
             "human temporary-assist settings are invalid"
         );
         ensure!(
@@ -609,7 +621,8 @@ impl HumanPhysicsSettings {
     }
 
     pub fn body_mass_kg_for_frame(&self, body_name: &str, frame: f32) -> Option<f32> {
-        self.body_mass_kg(body_name).map(|mass| mass * frame.powi(3))
+        self.body_mass_kg(body_name)
+            .map(|mass| mass * frame.powi(3))
     }
 }
 
@@ -813,13 +826,14 @@ pub fn spawn_human_player(
             return;
         }
     };
-    let target_pose = match rig.sample_engine_body_pose_scaled(idle, 0.0, false, settings.stats.frame) {
-        Ok(pose) => pose,
-        Err(error) => {
-            error!("Human idle body pose could not be constructed: {error:#}");
-            return;
-        }
-    };
+    let target_pose =
+        match rig.sample_engine_body_pose_scaled(idle, 0.0, false, settings.stats.frame) {
+            Ok(pose) => pose,
+            Err(error) => {
+                error!("Human idle body pose could not be constructed: {error:#}");
+                return;
+            }
+        };
 
     let rig_body_names: BTreeSet<_> = rig.body_names().map(str::to_owned).collect();
     let configured_body_names: BTreeSet<_> = settings.body_mass_fractions.keys().cloned().collect();
@@ -908,8 +922,12 @@ pub fn spawn_human_player(
     let root_entity = bodies["Root"];
     for (name, entity) in &bodies {
         let pose = &target_pose[name];
-        let base_mass = settings.body_mass_kg(name).expect("validated segment mass exists");
-        let base_length = (pose.collision.radius_m
+        let base_mass = settings
+            .body_mass_kg(name)
+            .expect("validated segment mass exists");
+        let base_length = (pose
+            .collision
+            .radius_m
             .max(pose.collision.capsule_segment_length_m * 0.5)
             / settings.stats.frame)
             .max(0.1);
@@ -1135,7 +1153,11 @@ mod tests {
             climb_capacity_n >= body_weight_n * super::MIN_CLIMB_SUPPORT_FACTOR,
             "climb friction capacity {climb_capacity_n:.1} N is below body weight {body_weight_n:.1} N"
         );
-        assert_eq!(settings.temporary_assists.jump_launch.kind, "force_pulse");
+        assert_eq!(
+            settings.temporary_assists.jump_launch.kind,
+            "pose_driven_leg_extension"
+        );
+        assert_eq!(settings.temporary_assists.jump_launch.strength, 2.0);
         assert_eq!(
             settings.temporary_assists.rotational_assistance.kind,
             "bounded_torque_pd"

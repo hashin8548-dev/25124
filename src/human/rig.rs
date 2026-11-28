@@ -540,11 +540,23 @@ mod tests {
         let actions = HumanMotionLibrary::load(std::path::Path::new("data")).unwrap();
         let idle = actions.action("idle").unwrap();
         let base = rig.sample_engine_body_pose(idle, 0.0, false).unwrap();
-        let doubled = rig.sample_engine_body_pose_scaled(idle, 0.0, false, 2.0).unwrap();
+        let doubled = rig
+            .sample_engine_body_pose_scaled(idle, 0.0, false, 2.0)
+            .unwrap();
         for name in rig.body_names() {
-            assert!((doubled[name].center_engine - base[name].center_engine * 2.0).length() < 1.0e-5);
-            assert!((doubled[name].collision.radius_m - base[name].collision.radius_m * 2.0).abs() < 1.0e-5);
-            assert!((doubled[name].collision.capsule_segment_length_m - base[name].collision.capsule_segment_length_m * 2.0).abs() < 1.0e-5);
+            assert!(
+                (doubled[name].center_engine - base[name].center_engine * 2.0).length() < 1.0e-5
+            );
+            assert!(
+                (doubled[name].collision.radius_m - base[name].collision.radius_m * 2.0).abs()
+                    < 1.0e-5
+            );
+            assert!(
+                (doubled[name].collision.capsule_segment_length_m
+                    - base[name].collision.capsule_segment_length_m * 2.0)
+                    .abs()
+                    < 1.0e-5
+            );
         }
     }
 }

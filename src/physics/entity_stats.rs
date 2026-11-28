@@ -132,11 +132,7 @@ pub fn update_physical_entity_posture(
     time: Res<Time<Fixed>>,
     gravity: Res<Gravity>,
     mut assemblies: Query<(Entity, &PhysicalEntityStats, &mut PhysicalEntityPosture)>,
-    mut parts: Query<(
-        &mut PhysicalEntityPart,
-        &LinearVelocity,
-        &AngularVelocity,
-    )>,
+    mut parts: Query<(&mut PhysicalEntityPart, &LinearVelocity, &AngularVelocity)>,
 ) {
     let frame_scales: HashMap<Entity, f32> = assemblies
         .iter()
@@ -188,13 +184,10 @@ pub fn update_physical_entity_posture(
         let load_ratio = load / capacity.max(1.0);
         if load_ratio > 1.0 {
             // Severe impacts and large inertial loads recover more slowly.
-            let recovery = (0.18 + (load_ratio - 1.0) * 0.18)
-                .clamp(0.12, MAX_RECOVERY_SECONDS);
-            posture.recovery_seconds_remaining =
-                posture.recovery_seconds_remaining.max(recovery);
+            let recovery = (0.18 + (load_ratio - 1.0) * 0.18).clamp(0.12, MAX_RECOVERY_SECONDS);
+            posture.recovery_seconds_remaining = posture.recovery_seconds_remaining.max(recovery);
         } else {
-            posture.recovery_seconds_remaining =
-                (posture.recovery_seconds_remaining - dt).max(0.0);
+            posture.recovery_seconds_remaining = (posture.recovery_seconds_remaining - dt).max(0.0);
         }
     }
 }
@@ -215,25 +208,56 @@ mod tests {
 
     #[test]
     fn frame_scales_mass_and_inertia_cubically_and_to_the_fifth_power() {
-        let stats = PhysicalEntityStats { frame: 2.0, ..Default::default() };
+        let stats = PhysicalEntityStats {
+            frame: 2.0,
+            ..Default::default()
+        };
         assert_eq!(stats.mass_multiplier(), 8.0);
         assert_eq!(stats.inertia_multiplier(), 32.0);
     }
 
     #[test]
     fn invalid_stats_are_rejected_before_spawning_physics() {
-        assert!(!PhysicalEntityStats { frame: 0.0, ..Default::default() }.is_valid());
-        assert!(!PhysicalEntityStats { strength: f32::INFINITY, ..Default::default() }.is_valid());
-        assert!(!PhysicalEntityStats { posture: -1.0, ..Default::default() }.is_valid());
+        assert!(
+            !PhysicalEntityStats {
+                frame: 0.0,
+                ..Default::default()
+            }
+            .is_valid()
+        );
+        assert!(
+            !PhysicalEntityStats {
+                strength: f32::INFINITY,
+                ..Default::default()
+            }
+            .is_valid()
+        );
+        assert!(
+            !PhysicalEntityStats {
+                posture: -1.0,
+                ..Default::default()
+            }
+            .is_valid()
+        );
     }
 
     #[test]
     fn posture_capacity_is_absolute_and_does_not_grow_with_frame_mass() {
         let baseline = PhysicalEntityStats::default().posture_capacity_newtons(9.81);
-        let large = PhysicalEntityStats { frame: 2.0, ..Default::default() }
-            .posture_capacity_newtons(9.81);
+        let large = PhysicalEntityStats {
+            frame: 2.0,
+            ..Default::default()
+        }
+        .posture_capacity_newtons(9.81);
         assert_eq!(baseline, large);
-        assert_eq!(PhysicalEntityStats { frame: 2.0, ..Default::default() }.mass_multiplier(), 8.0);
+        assert_eq!(
+            PhysicalEntityStats {
+                frame: 2.0,
+                ..Default::default()
+            }
+            .mass_multiplier(),
+            8.0
+        );
     }
 
     #[test]

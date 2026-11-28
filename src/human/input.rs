@@ -82,7 +82,10 @@ pub fn update_human_controls(
                 false,
             )
         } else {
-            (Some((settings.controls.crouched_idle.as_str(), false)), false)
+            (
+                Some((settings.controls.crouched_idle.as_str(), false)),
+                false,
+            )
         }
     } else if was_climbing && wall_ahead && (jump_held || horizontal_input) {
         (Some((settings.controls.climb.as_str(), backwards)), true)

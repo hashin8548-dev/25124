@@ -155,8 +155,7 @@ pub fn drive_human_action_pose(
         let Some(target) = sampled.get(&part.bone_name) else {
             continue;
         };
-        let root_relative_rotation =
-            root_target.rotation_engine.inverse() * target.rotation_engine;
+        let root_relative_rotation = root_target.rotation_engine.inverse() * target.rotation_engine;
         let desired_rotation = heading * root_relative_rotation;
 
         let mut rotation_error = (desired_rotation * transform.rotation.inverse()).normalize();
@@ -180,14 +179,10 @@ pub fn drive_human_action_pose(
         } else {
             1.0
         };
-        let stiffness = settings.pose_stiffness_nm_per_rad
-            * assist_scale
-            * strength_scale
-            * inertia_scale;
-        let damping = settings.pose_damping_nm_s_per_rad
-            * assist_scale
-            * strength_scale
-            * inertia_scale;
+        let stiffness =
+            settings.pose_stiffness_nm_per_rad * assist_scale * strength_scale * inertia_scale;
+        let damping =
+            settings.pose_damping_nm_s_per_rad * assist_scale * strength_scale * inertia_scale;
         let max_torque = (if leg_assist {
             rotational_assist.max_torque_nm
         } else {
@@ -198,14 +193,12 @@ pub fn drive_human_action_pose(
         // Segment translation remains a force-driven pose target relative to the live root.
         // There is no world-space pelvis tether and no transform/velocity correction.
         if part.bone_name != "Root" {
-            let root_relative_position =
-                root_target.rotation_engine.inverse()
-                    * (target.center_engine - root_target.center_engine);
+            let root_relative_position = root_target.rotation_engine.inverse()
+                * (target.center_engine - root_target.center_engine);
             let desired_center = root_transform.translation + heading * root_relative_position;
             let force = ((desired_center - transform.translation)
                 * (settings.pose_position_stiffness_n_per_m * stats.frame.powi(2))
-                - linear_velocity
-                    * (settings.pose_position_damping_n_s_per_m * mass_scale))
+                - linear_velocity * (settings.pose_position_damping_n_s_per_m * mass_scale))
                 .clamp_length_max(settings.max_pose_force_n * strength_scale * mass_scale);
             forces.apply_force(force);
         }

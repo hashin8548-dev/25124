@@ -12,16 +12,15 @@ pub use bonds::{VoxelBond, VoxelBondSpec, spawn_voxel_bond};
 pub use contacts::ContactLedger;
 pub use destructibility::{DestructibleBody, DestructibleBodySpec, DestructionJournal};
 pub use entity_stats::{
-    PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats,
-    update_physical_entity_posture,
+    PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats, update_physical_entity_posture,
 };
 pub use rolling::RollingResistance;
 
 use avian3d::{
     dynamics::solver::schedule::SolverSystems,
     prelude::{PhysicsSchedule, PhysicsStepSystems},
+    schedule::PhysicsSystems,
 };
-use avian3d::schedule::PhysicsSystems;
 use bevy::prelude::*;
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
