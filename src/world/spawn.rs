@@ -910,7 +910,10 @@ fn spawn_body(
         ) {
             entity.insert(rolling);
         }
-        if let Some(aerodynamics) = AerodynamicProperties::from_collider(&definition.collider, definition.aerodynamics.as_ref()) {
+        if let Some(aerodynamics) = AerodynamicProperties::from_collider(
+            &definition.collider,
+            definition.aerodynamics.as_ref(),
+        ) {
             entity.insert(aerodynamics);
         }
     }

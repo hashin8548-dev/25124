@@ -185,7 +185,8 @@ mod tests {
     #[test]
     fn sphere_area_is_orientation_independent() {
         let aero =
-            AerodynamicProperties::from_collider(&ColliderShape::Sphere { radius: 0.5 }, None).unwrap();
+            AerodynamicProperties::from_collider(&ColliderShape::Sphere { radius: 0.5 }, None)
+                .unwrap();
         let expected = std::f32::consts::PI * 0.25;
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - expected).abs() < 1.0e-6);
         assert!(
