@@ -2,9 +2,7 @@ use avian3d::prelude::{Forces, LinearVelocity};
 use bevy::prelude::*;
 
 use crate::config::ColliderShape;
-use crate::environment::{
-    EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force,
-};
+use crate::environment::{EnvironmentClock, WeatherState, WindField, aerodynamic_drag_force};
 use crate::world::WorldOrigin;
 
 use super::AerodynamicProperties;
@@ -13,9 +11,16 @@ const DEFAULT_MAX_AERODYNAMIC_FORCE_N: f32 = 50_000.0;
 
 #[derive(Clone, Copy, Debug)]
 enum ProjectedShape {
-    Cuboid { half_extents_m: Vec3 },
-    Sphere { radius_m: f32 },
-    Capsule { radius_m: f32, segment_length_m: f32 },
+    Cuboid {
+        half_extents_m: Vec3,
+    },
+    Sphere {
+        radius_m: f32,
+    },
+    Capsule {
+        radius_m: f32,
+        segment_length_m: f32,
+    },
 }
 
 /// Collider-derived aerodynamic data. Per-body projected area is recalculated as the
@@ -90,9 +95,10 @@ impl AerodynamicProperties {
                 segment_length_m,
             } => {
                 let end_area = std::f32::consts::PI * radius_m * radius_m;
-                let cylinder_projection =
-                    2.0 * radius_m * segment_length_m
-                        * (1.0 - local_direction.y * local_direction.y).sqrt();
+                let cylinder_projection = 2.0
+                    * radius_m
+                    * segment_length_m
+                    * (1.0 - local_direction.y * local_direction.y).sqrt();
                 end_area + cylinder_projection
             }
         };
@@ -110,7 +116,7 @@ pub(super) fn apply_wind_drag(
     origin: Res<WorldOrigin>,
     mut bodies: Query<(
         Forces,
-        &GlobalTransform,
+        &Transform,
         &LinearVelocity,
         &AerodynamicProperties,
     )>,
@@ -120,7 +126,7 @@ pub(super) fn apply_wind_drag(
     let sea_level_density = 1.225 * (293.15 / temperature_kelvin);
 
     for (mut forces, transform, velocity, aerodynamics) in &mut bodies {
-        let absolute_position = origin.0 + transform.translation().as_dvec3();
+        let absolute_position = origin.0 + transform.translation.as_dvec3();
         let wind_velocity = wind
             .sample(absolute_position, simulation_seconds)
             .velocity_m_s;
@@ -170,6 +176,9 @@ mod tests {
             AerodynamicProperties::from_collider(&ColliderShape::Sphere { radius: 0.5 }).unwrap();
         let expected = std::f32::consts::PI * 0.25;
         assert!((aero.projected_area_m2(Vec3::X, Quat::IDENTITY) - expected).abs() < 1.0e-6);
-        assert!((aero.projected_area_m2(Vec3::X, Quat::from_rotation_y(1.2)) - expected).abs() < 1.0e-6);
+        assert!(
+            (aero.projected_area_m2(Vec3::X, Quat::from_rotation_y(1.2)) - expected).abs()
+                < 1.0e-6
+        );
     }
 }

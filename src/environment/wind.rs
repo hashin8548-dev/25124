@@ -1,7 +1,4 @@
-use bevy::{
-    math::DVec3,
-    prelude::*,
-};
+use bevy::{math::DVec3, prelude::*};
 
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct WindField {

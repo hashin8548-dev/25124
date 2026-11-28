@@ -43,6 +43,6 @@ impl EnvironmentClock {
     }
 }
 
-pub(super) fn advance_clock(time: Res<Time>, mut clock: ResMut<EnvironmentClock>) {
-    clock.advance(f64::from(time.delta_secs()));
+pub(super) fn advance_clock(time: Res<Time<Real>>, mut clock: ResMut<EnvironmentClock>) {
+    clock.advance(time.delta_secs_f64());
 }

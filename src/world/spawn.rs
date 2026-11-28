@@ -910,9 +910,7 @@ fn spawn_body(
         ) {
             entity.insert(rolling);
         }
-        if let Some(aerodynamics) =
-            AerodynamicProperties::from_collider(&definition.collider)
-        {
+        if let Some(aerodynamics) = AerodynamicProperties::from_collider(&definition.collider) {
             entity.insert(aerodynamics);
         }
     }
@@ -1058,11 +1056,9 @@ fn spawn_saved_fragment(
     ) {
         entity.insert(rolling);
     }
-        if let Some(aerodynamics) =
-            AerodynamicProperties::from_collider(&definition.collider)
-        {
-            entity.insert(aerodynamics);
-        }
+    if let Some(aerodynamics) = AerodynamicProperties::from_collider(&definition.collider) {
+        entity.insert(aerodynamics);
+    }
     let entity_id = entity.id();
     add_visual(
         &mut entity,

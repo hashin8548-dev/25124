@@ -16,13 +16,13 @@ pub fn sample_cloud_density(
         return 0.0;
     }
 
-    let wind_velocity = wind
-        .sample(world_position_m, simulation_seconds)
-        .velocity_m_s
-        .as_dvec3();
-    let advected = world_position_m - wind_velocity * simulation_seconds.max(0.0) * 0.08;
-    let altitude_profile = smoothstep(650.0, 1_200.0, advected.y)
-        * (1.0 - smoothstep(3_800.0, 5_200.0, advected.y));
+    // Cloud translation uses the integrated mean flow; gust/turbulence are local motion
+    // and are deliberately not multiplied by total elapsed time.
+    let mean_wind = wind.prevailing_direction.normalize_or_zero().as_dvec3()
+        * f64::from(wind.mean_speed_m_s.max(0.0));
+    let advected = world_position_m - mean_wind * simulation_seconds.max(0.0) * 0.08;
+    let altitude_profile =
+        smoothstep(650.0, 1_200.0, advected.y) * (1.0 - smoothstep(3_800.0, 5_200.0, advected.y));
     if altitude_profile <= 0.0 {
         return 0.0;
     }
@@ -54,8 +54,7 @@ mod tests {
         let weather = WeatherState::default();
         let wind = WindField::default();
         for y in [0.0, 700.0, 1_500.0, 3_000.0, 5_500.0] {
-            let density =
-                sample_cloud_density(DVec3::new(120.0, y, -80.0), 42.0, &weather, &wind);
+            let density = sample_cloud_density(DVec3::new(120.0, y, -80.0), 42.0, &weather, &wind);
             assert!(density.is_finite());
             assert!((0.0..=1.0).contains(&density));
         }
