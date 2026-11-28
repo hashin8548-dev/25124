@@ -36,7 +36,10 @@ pub(crate) struct CloudRenderSettings {
     pub camera_right_aspect: Vec4,
     pub camera_up_coverage: Vec4,
     pub camera_forward_near: Vec4,
+    /// XYZ: direction from cloud sample toward the dominant celestial light; W: relative intensity.
     pub sun_direction: Vec4,
+    /// X: absolute camera altitude; Y: daylight factor; Z: storm activity; W: precipitation.
+    pub environment_parameters: Vec4,
     pub cloud_world_offset_max_distance: Vec4,
 }
 
@@ -46,8 +49,7 @@ pub(in crate::environment) fn update_cloud_render_settings(
     origin: Res<WorldOrigin>,
     mut cameras: Query<(&Transform, &Projection, &mut CloudRenderSettings), With<Camera3d>>,
 ) {
-    let phase = clock.phase() * std::f64::consts::TAU;
-    let sun_direction = Vec3::new(phase.cos() as f32, phase.sin() as f32, 0.0).normalize_or_zero();
+    let (light_direction, daylight, light_intensity) = cloud_celestial_lighting(clock.phase());
 
     let stable_offset = origin.0 - weather.cloud_advection_offset_m;
     let stable_offset = DVec3::new(
@@ -72,8 +74,53 @@ pub(in crate::environment) fn update_cloud_render_settings(
         settings.camera_up_coverage = up.extend(weather.cloud_coverage.clamp(0.0, 1.0));
         settings.camera_forward_near = forward.extend(perspective.near);
         let absolute_camera_altitude = origin.0.y + f64::from(transform.translation.y);
-        settings.sun_direction = sun_direction.extend(absolute_camera_altitude as f32);
+        settings.sun_direction = light_direction.extend(light_intensity);
+        settings.environment_parameters = Vec4::new(
+            absolute_camera_altitude as f32,
+            daylight,
+            weather.storm_activity.clamp(0.0, 1.0),
+            weather.precipitation.clamp(0.0, 1.0),
+        );
         settings.cloud_world_offset_max_distance = stable_offset.extend(100_000.0);
+    }
+}
+
+fn cloud_celestial_lighting(phase: f64) -> (Vec3, f32, f32) {
+    let angle = phase.rem_euclid(1.0) * std::f64::consts::TAU;
+    let solar_direction =
+        Vec3::new(angle.cos() as f32, angle.sin() as f32, 0.0).normalize_or_zero();
+    let daylight = smoothstep(-0.12, 0.16, solar_direction.y);
+    let light_direction = if solar_direction.y >= 0.0 {
+        solar_direction
+    } else {
+        -solar_direction
+    };
+    let lunar_intensity = 0.002;
+    let light_intensity = lunar_intensity + (1.0 - lunar_intensity) * daylight;
+    (light_direction, daylight, light_intensity)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod celestial_tests {
+    use super::cloud_celestial_lighting;
+
+    #[test]
+    fn clouds_use_the_sun_during_day_and_moon_during_night() {
+        let (noon_direction, noon_daylight, noon_intensity) = cloud_celestial_lighting(0.25);
+        assert!(noon_direction.y > 0.999);
+        assert!(noon_daylight > 0.999);
+        assert!(noon_intensity > 0.999);
+
+        let (midnight_direction, midnight_daylight, midnight_intensity) =
+            cloud_celestial_lighting(0.75);
+        assert!(midnight_direction.y > 0.999);
+        assert!(midnight_daylight < 0.001);
+        assert!((midnight_intensity - 0.002).abs() < 1.0e-6);
     }
 }
 

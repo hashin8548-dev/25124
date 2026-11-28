@@ -11,6 +11,7 @@ struct CloudRenderSettings {
     camera_up_coverage: vec4<f32>,
     camera_forward_near: vec4<f32>,
     sun_direction: vec4<f32>,
+    environment_parameters: vec4<f32>,
     cloud_world_offset_max_distance: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> settings: CloudRenderSettings;
@@ -94,7 +95,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         );
     }
 
-    let absolute_camera_altitude = settings.sun_direction.w;
+    let absolute_camera_altitude = settings.environment_parameters.x;
+    let daylight = clamp(settings.environment_parameters.y, 0.0, 1.0);
+    let storm_activity = clamp(settings.environment_parameters.z, 0.0, 1.0);
     let altitude_origin = vec3<f32>(camera_position.x, absolute_camera_altitude, camera_position.z);
     let interval = cloud_layer_interval(altitude_origin, ray_direction, scene_distance);
     if interval.y <= interval.x || coverage <= 0.001 {
@@ -110,7 +113,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var transmittance = 1.0;
     var accumulated_light = vec3<f32>(0.0);
     let sun_direction = normalize(settings.sun_direction.xyz);
-    let sun_elevation = max(sun_direction.y, 0.0);
+    let light_elevation = max(sun_direction.y, 0.0);
+    let light_intensity = max(settings.sun_direction.w, 0.0);
 
     for (var i = 0u; i < 128u; i += 1u) {
         if i >= step_count || distance >= interval.y || transmittance < 0.02 {
@@ -133,9 +137,15 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
             let direct_light = exp(-shadow_depth * 0.82);
             let phase = pow(max(dot(ray_direction, sun_direction), 0.0), 5.0);
-            let ambient = vec3<f32>(0.31, 0.37, 0.48);
-            let sunlight = vec3<f32>(1.0, 0.91, 0.77) * (0.3 + 0.7 * sun_elevation);
-            let lighting = ambient + sunlight * direct_light * (0.35 + phase * 0.65);
+            let ambient_night = vec3<f32>(0.012, 0.018, 0.032);
+            let ambient_day = vec3<f32>(0.22, 0.29, 0.40);
+            let ambient = mix(ambient_night, ambient_day, daylight);
+            let storm_ambient = mix(ambient, vec3<f32>(0.085, 0.10, 0.14), storm_activity * 0.7);
+            let lunar_color = vec3<f32>(0.24, 0.31, 0.48);
+            let solar_color = vec3<f32>(1.0, 0.91, 0.77);
+            let source_color = mix(lunar_color, solar_color, daylight);
+            let sunlight = source_color * light_intensity * (0.3 + 0.7 * light_elevation);
+            let lighting = storm_ambient + sunlight * direct_light * (0.35 + phase * 0.65);
             let step_transmittance = exp(-density * step_length * 0.001_05);
             let contribution = transmittance * (1.0 - step_transmittance);
             accumulated_light += lighting * contribution;
