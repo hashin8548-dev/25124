@@ -145,8 +145,7 @@ pub(super) fn update_far_chunk_lod(
     ];
     let settings_changed = state.settings != Some(settings) || context.config.is_changed();
     let camera_cell_changed = state.last_camera_cell != Some(camera_cell);
-    let residency_changed =
-        state.last_loaded_revision != Some(context.streaming.loaded_revision());
+    let residency_changed = state.last_loaded_revision != Some(context.streaming.loaded_revision());
 
     if settings_changed || camera_cell_changed || residency_changed {
         if settings_changed {
@@ -476,7 +475,10 @@ mod tests {
     fn far_chunk_window_uses_axis_aligned_chunk_distance_not_a_circle() {
         let min = Vec3::ZERO;
         let max = Vec3::splat(32.0);
-        assert_eq!(distance_to_aabb(Vec3::new(80.0, 16.0, 80.0), min, max), 48.0);
+        assert_eq!(
+            distance_to_aabb(Vec3::new(80.0, 16.0, 80.0), min, max),
+            48.0
+        );
         assert!(far_chunk_lod_is_visible(48.0, 48.0, false, false));
     }
 }
