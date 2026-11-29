@@ -1563,7 +1563,7 @@ mod tests {
     fn repose_threshold_is_stable_for_cardinal_and_diagonal_neighbors() {
         let angle = 34.0_f32;
         let cardinal_distance = 0.25_f32;
-        let diagonal_distance = std::f32::consts::FRAC_1_SQRT_2 * cardinal_distance;
+        let diagonal_distance = std::f32::consts::SQRT_2 * cardinal_distance;
         let cardinal_drop = angle.to_radians().tan() * cardinal_distance;
         let diagonal_drop = angle.to_radians().tan() * diagonal_distance;
 
