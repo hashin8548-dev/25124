@@ -1676,9 +1676,7 @@ mod tests {
         };
         let mut world = BlockWorld::default();
 
-        let filled = world
-            .fill_rectangle((-1, 2), (1, 3), &parcel)
-            .unwrap();
+        let filled = world.fill_rectangle((-1, 2), (1, 3), &parcel).unwrap();
 
         assert_eq!(filled, 6);
         assert_eq!(world.revision(), 1);
@@ -1705,14 +1703,24 @@ mod tests {
         let mut world = BlockWorld::default();
 
         assert!(world.fill_rectangle((1, 0), (0, 0), &parcel).is_err());
-        assert!(world
-            .fill_rectangle((0, 0), (300, 300), &parcel)
-            .unwrap_err()
-            .contains("safety limit"));
-        assert!(world.fill_rectangle((0, 0), (0, 0), &BlockParcel {
-            block_id: "stone".to_owned(),
-            mass_units: f64::NAN,
-        }).is_err());
+        assert!(
+            world
+                .fill_rectangle((0, 0), (300, 300), &parcel)
+                .unwrap_err()
+                .contains("safety limit")
+        );
+        assert!(
+            world
+                .fill_rectangle(
+                    (0, 0),
+                    (0, 0),
+                    &BlockParcel {
+                        block_id: "stone".to_owned(),
+                        mass_units: f64::NAN,
+                    }
+                )
+                .is_err()
+        );
         assert_eq!(world.revision(), 0);
         assert_eq!(world.dirty_columns().count(), 0);
     }
