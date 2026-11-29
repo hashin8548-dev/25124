@@ -120,6 +120,14 @@ fn default_lod_geometry_errors_m() -> [f32; 3] {
     [0.75, 0.25, 0.05]
 }
 
+fn default_lod_max_screen_error_px() -> f32 {
+    2.0
+}
+
+fn default_lod_region_size_world_units() -> f64 {
+    32.0
+}
+
 fn default_lod_quality() -> u8 {
     1
 }
@@ -149,6 +157,12 @@ pub struct StreamingSettings {
     /// Performance, Balanced, Quality world-space surface error thresholds.
     #[serde(default = "default_lod_geometry_errors_m")]
     pub lod_geometry_errors_m: [f32; 3],
+    /// Maximum projected geometric error allowed for a selected surface LOD.
+    #[serde(default = "default_lod_max_screen_error_px")]
+    pub lod_max_screen_error_px: f32,
+    /// Coarse spatial region width used to constrain adjacent LOD transitions.
+    #[serde(default = "default_lod_region_size_world_units")]
+    pub lod_region_size_world_units: f64,
     /// Selected geometry-quality profile: 0 = Performance, 1 = Balanced, 2 = Quality.
     #[serde(default = "default_lod_quality")]
     pub lod_quality: u8,
@@ -402,6 +416,8 @@ mod tests {
         assert_eq!(settings.lod_mid_distance_chunks, 1.75);
         assert_eq!(settings.lod_visibility_distance_chunks, 512);
         assert_eq!(settings.lod_geometry_errors_m, [0.75, 0.25, 0.05]);
+        assert_eq!(settings.lod_max_screen_error_px, 2.0);
+        assert_eq!(settings.lod_region_size_world_units, 32.0);
         assert_eq!(settings.lod_quality, 1);
         assert_eq!(settings.max_far_lod_chunks, 1024);
     }
