@@ -298,7 +298,7 @@ impl BlockWorld {
             );
         }
 
-        let updated_depth = self.excavation_depth(coordinate) + depth_m;
+        let updated_depth = self.excavation_depth(coordinate.0, coordinate.1) + depth_m;
         if !updated_depth.is_finite() || updated_depth > MAX_EXCAVATION_DEPTH_M {
             return Err(
                 "terrain excavation reached the 512 m safety limit for this column".to_owned(),
@@ -966,7 +966,7 @@ fn interact_with_terrain(
                 grid.origin_absolute_world_units().x + (coordinate.0 as f64 + 0.5) * cell_size;
             let cell_z =
                 grid.origin_absolute_world_units().z + (coordinate.1 as f64 + 0.5) * cell_size;
-            let excavation_depth = world.excavation_depth(coordinate);
+            let excavation_depth = world.excavation_depth(coordinate.0, coordinate.1);
             let Some(block_id) = crate::terrain::sample_surface_block_id(
                 &config,
                 cell_x,
