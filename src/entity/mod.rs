@@ -4257,9 +4257,13 @@ fn update_player_controller(
         };
         let moving = sector.is_some();
 
-        // Flight is a toggle and remains available during a fall. Space and Ctrl
-        // become vertical ascent/descent controls while flight is enabled.
-        if key_just_pressed(&keys, &config.input.fly) {
+        // Flight remains available during normal falling, but cannot interrupt the
+        // takeoff pose: jump holds until landing or the fall animation takes over.
+        let takeoff_action_active = clock
+            .active_action
+            .as_ref()
+            .is_some_and(|active| active.name == "jump");
+        if !takeoff_action_active && key_just_pressed(&keys, &config.input.fly) {
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
