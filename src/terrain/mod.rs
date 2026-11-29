@@ -530,6 +530,14 @@ fn build_terrain_meshes(
     let chunk_origin_x = absolute_origin.x + data.start_cell[0] as f64 * cell_size_world;
     let chunk_origin_z = absolute_origin.z + data.start_cell[1] as f64 * cell_size_world;
     let base_height = parameters.base_height_m;
+    let vertex_edge = CHUNK_CELLS as usize + 1;
+    let mut vertex_frames = Vec::with_capacity(vertex_edge * vertex_edge);
+    for vertex_z in 0..vertex_edge {
+        for vertex_x in 0..vertex_edge {
+            vertex_frames.push(terrain_vertex_frame(data, vertex_x, vertex_z, cell_size));
+        }
+    }
+
     let mut groups = HashMap::<String, TerrainMeshBuffers>::new();
     let mut collider_positions = Vec::with_capacity(128 * 128 * 4);
     let mut collider_indices = Vec::with_capacity(128 * 128 * 6);
@@ -560,14 +568,14 @@ fn build_terrain_meshes(
                 terrain_vertex_position(data, x + 1, z, surface_offset, base_height, cell_size),
                 terrain_vertex_position(data, x + 1, z + 1, surface_offset, base_height, cell_size),
             ];
-            let frames = [
-                terrain_vertex_frame(data, x, z, cell_size),
-                terrain_vertex_frame(data, x, z + 1, cell_size),
-                terrain_vertex_frame(data, x + 1, z, cell_size),
-                terrain_vertex_frame(data, x + 1, z + 1, cell_size),
+            let frame_indices = [
+                z * vertex_edge + x,
+                (z + 1) * vertex_edge + x,
+                z * vertex_edge + x + 1,
+                (z + 1) * vertex_edge + x + 1,
             ];
-            let normals = frames.map(|frame| frame.0);
-            let tangents = frames.map(|frame| frame.1);
+            let normals = frame_indices.map(|index| vertex_frames[index].0);
+            let tangents = frame_indices.map(|index| vertex_frames[index].1);
             let texture_scale = block_texture_scale(config, block_id);
             let uvs = [
                 world_aligned_uv(
@@ -861,23 +869,34 @@ fn append_boundary_wall(
         let normals = [normal_array; 4];
         let tangents = [tangent_array; 4];
         let texture_scale = block_texture_scale(config, &block_id);
+        let uv_origin_y = f64::from(base_start + bottom_offset);
+        let along_length = along_end - along_start;
+        let bottom_end_y = f64::from(base_end + bottom_offset);
+        let top_start_y = f64::from(base_start + top_offset);
+        let top_end_y = f64::from(base_end + top_offset);
         let uvs = [
+            world_aligned_wall_uv(along_start, uv_origin_y, 0.0, 0.0, texture_scale),
             world_aligned_wall_uv(
                 along_start,
-                f64::from(base_start + bottom_offset),
-                texture_scale,
-            ),
-            world_aligned_wall_uv(
-                along_end,
-                f64::from(base_end + bottom_offset),
+                uv_origin_y,
+                along_length,
+                bottom_end_y - uv_origin_y,
                 texture_scale,
             ),
             world_aligned_wall_uv(
                 along_start,
-                f64::from(base_start + top_offset),
+                uv_origin_y,
+                0.0,
+                top_start_y - uv_origin_y,
                 texture_scale,
             ),
-            world_aligned_wall_uv(along_end, f64::from(base_end + top_offset), texture_scale),
+            world_aligned_wall_uv(
+                along_start,
+                uv_origin_y,
+                along_length,
+                top_end_y - uv_origin_y,
+                texture_scale,
+            ),
         ];
         groups
             .entry(block_id)
@@ -912,6 +931,7 @@ fn terrain_cell_geology(
     generation::sample_surface_geology(parameters, world_x, world_z, cell_size)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn geological_sidewall_segments(
     low_offset: f32,
     high_offset: f32,
@@ -988,15 +1008,21 @@ fn geological_sidewall_segments(
     segments
 }
 
-fn world_aligned_wall_uv(along_world: f64, world_y: f64, texture_scale_m: f32) -> [f32; 2] {
+fn world_aligned_wall_uv(
+    origin_along_world: f64,
+    origin_world_y: f64,
+    local_along_world: f64,
+    local_world_y: f64,
+    texture_scale_m: f32,
+) -> [f32; 2] {
     let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
         f64::from(texture_scale_m)
     } else {
         1.0
     };
     [
-        along_world.rem_euclid(period) as f32,
-        world_y.rem_euclid(period) as f32,
+        (origin_along_world.rem_euclid(period) + local_along_world) as f32,
+        (origin_world_y.rem_euclid(period) + local_world_y) as f32,
     ]
 }
 
@@ -1234,4 +1260,18 @@ mod tests {
         assert_eq!(QuadWinding::PositiveX.indices(), [0, 2, 1, 1, 2, 3]);
         assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
     }
+    #[test]
+    fn wall_uvs_remain_unwrapped_across_texture_repeat_boundaries() {
+        let scale = 0.8_f32;
+        let start = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.0, scale);
+        let end = world_aligned_wall_uv(0.75, -3.5, 0.25, 0.0, scale);
+        let upper = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.2, scale);
+
+        assert!((end[0] - start[0] - 0.25).abs() < 1.0e-6);
+        assert!((upper[1] - start[1] - 0.2).abs() < 1.0e-6);
+        assert!(end[0] > start[0]);
+        assert!(upper[1] > start[1]);
+    }
+
+
 }
