@@ -13,6 +13,7 @@ use avian3d::{
     },
 };
 use bevy::{
+    asset::LoadState,
     gltf::prelude::GltfAssetLabel,
     math::{DVec3, Mat4},
     prelude::*,
@@ -1394,7 +1395,7 @@ fn spawn_player(
 
     if config.model.enabled {
         let model_handle = asset_server.load::<WorldAsset>(
-            GltfAssetLabel::Scene(0).from_asset(config.model.gltf_scene_path.as_str()),
+            GltfAssetLabel::Scene(0).from_asset(config.model.gltf_scene_path.clone()),
         );
         commands.spawn((
             Name::new("Human Authored GLB"),
@@ -1714,7 +1715,7 @@ fn bind_authored_model(
         let mut found = HashMap::<String, (Entity, Transform)>::new();
         let mut pending: Vec<Entity> = Vec::new();
         if let Ok(root_children) = children.get(model_entity) {
-            pending.extend(root_children.iter().copied());
+            pending.extend_from_slice(root_children);
         }
         while let Some(entity) = pending.pop() {
             if let Ok((name, transform)) = named_nodes.get(entity) {
@@ -1725,7 +1726,7 @@ fn bind_authored_model(
                 }
             }
             if let Ok(nested) = children.get(entity) {
-                pending.extend(nested.iter().copied());
+                pending.extend_from_slice(nested);
             }
         }
 
