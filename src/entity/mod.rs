@@ -4504,10 +4504,27 @@ fn move_player_with_root_motion(
         return;
     }
 
+    let probe_distance = config.air_movement.ground_probe_distance_m.real();
+    let ground_probe = ShapeCastConfig {
+        max_distance: probe_distance,
+        target_distance: probe_distance * 0.5,
+        compute_contact_on_penetration: true,
+        ..default()
+    };
+    let max_ground_angle = config.air_movement.ground_max_angle_degrees.to_radians();
+    let up = Dir3::Y;
+
     for (entity, collider, mut transform, mut intent, mut motion) in &mut players {
-        motion.vertical_speed -= config.player.gravity_m_s2 * dt;
+        if !motion.fly_enabled {
+            if motion.grounded && motion.vertical_speed < 0.0 {
+                motion.vertical_speed = 0.0;
+            }
+            motion.vertical_speed -= config.player.gravity_m_s2 * dt;
+        }
+
         let requested_root_velocity = intent.0 / dt;
         let requested_velocity = requested_root_velocity + Vec3::Y * motion.vertical_speed;
+        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let output = move_and_slide.move_and_slide(
             collider,
             transform.translation.real(),
@@ -4515,11 +4532,29 @@ fn move_player_with_root_motion(
             requested_velocity,
             delta,
             &MoveAndSlideConfig::default(),
-            &SpatialQueryFilter::from_excluded_entities([entity]),
+            &filter,
             |_| MoveAndSlideHitResponse::Accept,
         );
         transform.translation = output.position.f32();
-        motion.vertical_speed = output.projected_velocity.y;
+
+        let ground_hit = move_and_slide.spatial_query.cast_shape(
+            collider,
+            output.position,
+            transform.rotation,
+            Dir3::NEG_Y,
+            &ground_probe,
+            &filter,
+        );
+        let grounded = ground_hit.is_some_and(|hit| {
+            (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
+        });
+
+        motion.grounded = grounded;
+        if grounded && output.projected_velocity.y <= 0.0 {
+            motion.vertical_speed = 0.0;
+        } else {
+            motion.vertical_speed = output.projected_velocity.y;
+        }
         intent.0 = Vec3::ZERO;
     }
 }
