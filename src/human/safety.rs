@@ -172,6 +172,26 @@ fn update_deviation_timer(
     }
 }
 
+fn update_deviation_timer_with_checkpoint(
+    deviation: PoseDeviation,
+    current_seconds: f32,
+    delta_seconds: f32,
+    frame: f32,
+    settings: &super::HumanActionSafetySettings,
+    checkpoint_available: bool,
+) -> (Option<HumanInterruptionReason>, f32) {
+    if !checkpoint_available {
+        return (None, 0.0);
+    }
+    update_deviation_timer(
+        deviation,
+        current_seconds,
+        delta_seconds,
+        frame,
+        settings,
+    )
+}
+
 fn measure_action_deviation(
     rig: &HumanRig,
     player: &HumanPlayer,
@@ -388,20 +408,14 @@ pub(super) fn monitor_human_action(
         &body_states,
     );
 
-    let (interruption, next_deviation_seconds) = if runtime.checkpoint.is_some() {
-        update_deviation_timer(
-            deviation,
-            runtime.deviation_seconds,
-            delta_seconds,
-            settings.stats.frame,
-            &settings.action_safety,
-        )
-    } else {
-        // The spawned assembly needs time to settle under its pose motors. Until a
-        // physically stable checkpoint exists, a large initial joint error is not
-        // recoverable and must not disable the controller that is correcting it.
-        (None, 0.0)
-    };
+    let (interruption, next_deviation_seconds) = update_deviation_timer_with_checkpoint(
+        deviation,
+        runtime.deviation_seconds,
+        delta_seconds,
+        settings.stats.frame,
+        &settings.action_safety,
+        runtime.checkpoint.is_some(),
+    );
     runtime.deviation_seconds = next_deviation_seconds;
     if let Some(reason) = interruption {
         runtime.mode = HumanControlMode::Recovering;
@@ -661,7 +675,7 @@ mod tests {
     use super::{
         HumanInterruptionReason, JointMotorTuning, PoseDeviation, quaternion_angle,
         rigid_body_state_is_finite, root_rotation_pd_torque, root_translation_pd_force,
-        update_deviation_timer,
+        update_deviation_timer, update_deviation_timer_with_checkpoint,
     };
     use crate::human::HumanActionSafetySettings;
     use bevy::prelude::{Quat, Transform, Vec3};
@@ -687,6 +701,35 @@ mod tests {
             Vec3::ZERO,
             Vec3::new(0.0, f32::INFINITY, 0.0),
         ));
+    }
+
+    #[test]
+    fn initial_deviation_is_ignored_until_a_stable_checkpoint_exists() {
+        let settings = HumanActionSafetySettings::default();
+        let deviation = PoseDeviation {
+            max_joint_angle_rad: settings.hard_joint_deviation_rad + 0.5,
+            max_relative_position_m: 0.0,
+        };
+        let (reason, timer) = update_deviation_timer_with_checkpoint(
+            deviation,
+            0.0,
+            1.0 / 60.0,
+            1.0,
+            &settings,
+            false,
+        );
+        assert_eq!(reason, None);
+        assert_eq!(timer, 0.0);
+
+        let (reason, _) = update_deviation_timer_with_checkpoint(
+            deviation,
+            0.0,
+            1.0 / 60.0,
+            1.0,
+            &settings,
+            true,
+        );
+        assert_eq!(reason, Some(HumanInterruptionReason::HardJointDeviation));
     }
 
     #[test]
