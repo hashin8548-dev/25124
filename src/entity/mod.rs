@@ -1566,7 +1566,7 @@ impl HumanSmokeMovementCase {
         .normalize_or_zero()
     }
 
-    fn expected_clip<'a>(self, config: &'a ControllerConfig) -> &'a str {
+    fn expected_clip(self, config: &ControllerConfig) -> &str {
         if self.running {
             &config.locomotion.run_clip
         } else {
