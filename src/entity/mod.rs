@@ -2694,33 +2694,52 @@ fn run_human_smoke_test(
                         track_camera_aim: false,
                     },
                 );
-                let Some((_, camera, _)) = cameras.iter().next() else {
-                    report_human_smoke_failure(
-                        "third-person camera was not present before mouse-look verification",
-                        &mut exit,
-                    );
-                    return;
-                };
-                state.mouse_aim_start = Some(Vec2::new(camera.yaw_radians, camera.pitch_radians));
-                state.mouse_aim_start_position = Some(player_transform.translation);
+                // The final locomotion clip may still be blending its root velocity into
+                // idle. Record the no-input baseline only after that intentional deceleration.
+                state.mouse_aim_start = None;
+                state.mouse_aim_start_position = None;
                 state.mouse_aim_body_yaw = clock.body_yaw;
                 state.stage = HumanSmokeStage::MouseAim;
                 state.stage_elapsed = 0.0;
-                // Send an actual Bevy MouseMotion message. The regular input accumulator and
-                // camera system must consume it on the following frame.
-                mouse_motion.write(MouseMotion {
-                    delta: Vec2::new(80.0, -40.0),
-                });
             }
         }
         HumanSmokeStage::MouseAim => {
-            let (Some(start_aim), Some(start_position), Some((camera_transform, camera, _))) = (
-                state.mouse_aim_start,
-                state.mouse_aim_start_position,
-                cameras.iter().next(),
-            ) else {
+            let Some((camera_transform, camera, _)) = cameras.iter().next() else {
                 report_human_smoke_failure(
                     "mouse-look verification lost its camera or starting state",
+                    &mut exit,
+                );
+                return;
+            };
+
+            if state.mouse_aim_start.is_none() || state.mouse_aim_start_position.is_none() {
+                let transition_active =
+                    animation_transition_is_active(&clock, config.locomotion.transition_duration_s);
+                let idle_clip_selected = clock.clip == config.locomotion.idle_clip;
+                if transition_active
+                    || !idle_clip_selected
+                    || state.stage_elapsed < config.locomotion.transition_duration_s + 0.05
+                {
+                    return;
+                }
+
+                state.mouse_aim_start = Some(Vec2::new(camera.yaw_radians, camera.pitch_radians));
+                state.mouse_aim_start_position = Some(player_transform.translation);
+                state.mouse_aim_body_yaw = clock.body_yaw;
+                state.stage_elapsed = 0.0;
+                // Send an actual Bevy MouseMotion message only after idle root-motion
+                // blending has finished; the regular input accumulator consumes it next frame.
+                mouse_motion.write(MouseMotion {
+                    delta: Vec2::new(80.0, -40.0),
+                });
+                return;
+            }
+
+            let (Some(start_aim), Some(start_position)) =
+                (state.mouse_aim_start, state.mouse_aim_start_position)
+            else {
+                report_human_smoke_failure(
+                    "mouse-look verification lost its starting state",
                     &mut exit,
                 );
                 return;
