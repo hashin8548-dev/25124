@@ -434,9 +434,6 @@ fn complete_texture_loads(
             parallax_depth_scale: definition.textures.parallax_depth_scale,
             parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 5 },
             max_parallax_layer_count: definition.textures.parallax_layers,
-            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
-                1.0 / definition.textures.texture_scale_m,
-            )),
             ..default()
         });
         output.materials.insert(id.clone(), material);
