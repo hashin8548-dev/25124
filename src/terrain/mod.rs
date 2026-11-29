@@ -184,7 +184,7 @@ fn stream_terrain_chunks(
         .saturating_sub(state.pending.len() as u32) as usize;
     for (_, coord) in candidates.into_iter().take(parallel_budget) {
         let grid = *grid;
-        let task_parameters = parameters.clone();
+        let task_parameters = parameters.owned_clone();
         let task = AsyncComputeTaskPool::get()
             .spawn(async move { generation::generate_chunk(coord, task_parameters, grid) });
         state.pending.insert(coord, task);
@@ -386,7 +386,7 @@ fn build_terrain_meshes(
     block_world: &BlockWorld,
     config: &RuntimeConfig,
     grid: GridSpec,
-    parameters: &TerrainParameters,
+    parameters: &TerrainParameters<'_>,
 ) -> (Vec<(String, Mesh)>, Mesh) {
     let cell_size = grid.cell_size_world_units() as f32;
     let mut positions = Vec::with_capacity(129 * 129);
