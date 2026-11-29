@@ -2639,6 +2639,8 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
         "generation": {
             "kind": "natural_terrain",
             "seed": timestamp as u64,
+            "surface_block_id": "dirt",
+            "rock_block_id": "stone",
             "chunk_size_cells": 128,
             "base_height_m": 24.0,
             "height_amplitude_m": 52.0,
