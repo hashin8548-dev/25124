@@ -1309,6 +1309,7 @@ impl Plugin for EntityPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_player(
     mut commands: Commands,
     config: Res<ControllerConfig>,
