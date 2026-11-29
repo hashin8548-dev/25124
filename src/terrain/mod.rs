@@ -471,7 +471,6 @@ struct TerrainMeshBuffers {
     tangents: Vec<[f32; 4]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
-    shared_top_vertex_indices: HashMap<u64, u32>,
 }
 
 impl TerrainMeshBuffers {
@@ -492,42 +491,6 @@ impl TerrainMeshBuffers {
             .extend(winding.indices().into_iter().map(|index| base + index));
     }
 
-    /// Reuse top-surface vertices only when the grid sample and per-column height offset match.
-    /// Material groups own separate buffers, so their UV scales never alias each other.
-    fn push_shared_quad(
-        &mut self,
-        positions: [[f32; 3]; 4],
-        normals: [[f32; 3]; 4],
-        tangents: [[f32; 4]; 4],
-        uvs: [[f32; 2]; 4],
-        vertex_keys: [u64; 4],
-        winding: QuadWinding,
-    ) {
-        let mut quad_indices = [0_u32; 4];
-        for index in 0..4 {
-            let vertex_index =
-                if let Some(&cached) = self.shared_top_vertex_indices.get(&vertex_keys[index]) {
-                    cached
-                } else {
-                    let vertex_index = self.positions.len() as u32;
-                    self.positions.push(positions[index]);
-                    self.normals.push(normals[index]);
-                    self.tangents.push(tangents[index]);
-                    self.uvs.push(uvs[index]);
-                    self.shared_top_vertex_indices
-                        .insert(vertex_keys[index], vertex_index);
-                    vertex_index
-                };
-            quad_indices[index] = vertex_index;
-        }
-        self.indices.extend(
-            winding
-                .indices()
-                .into_iter()
-                .map(|index| quad_indices[index as usize]),
-        );
-    }
-
     fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
@@ -537,10 +500,6 @@ impl TerrainMeshBuffers {
         mesh.insert_indices(Indices::U32(self.indices));
         mesh
     }
-}
-
-fn terrain_top_vertex_key(frame_index: usize, surface_offset: f32) -> u64 {
-    (frame_index as u64) << 32 | u64::from(surface_offset.to_bits())
 }
 
 fn append_collider_quad_shared(
@@ -648,48 +607,14 @@ fn build_terrain_meshes(
             let tangents = frame_indices.map(|index| vertex_frames[index].1);
             let vertex_keys =
                 frame_indices.map(|index| terrain_top_vertex_key(index, surface_offset));
-            let texture_scale = block_texture_scale(config, block_id);
-            let uvs = [
-                world_aligned_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    x as f64 * cell_size_world,
-                    z as f64 * cell_size_world,
-                    texture_scale,
-                ),
-                world_aligned_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    x as f64 * cell_size_world,
-                    (z + 1) as f64 * cell_size_world,
-                    texture_scale,
-                ),
-                world_aligned_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    (x + 1) as f64 * cell_size_world,
-                    z as f64 * cell_size_world,
-                    texture_scale,
-                ),
-                world_aligned_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    (x + 1) as f64 * cell_size_world,
-                    (z + 1) as f64 * cell_size_world,
-                    texture_scale,
-                ),
-            ];
+            // Every 0.25 m terrain cell receives a complete, independent texture tile.
+            // Per-cell UV resets require duplicated top-face vertices at shared grid edges.
+            let uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
             groups
                 .entry(block_id.to_owned())
                 .or_default()
-                .push_shared_quad(
-                    positions,
-                    normals,
-                    tangents,
-                    uvs,
-                    vertex_keys,
-                    QuadWinding::Up,
-                );
+                .push_quad(positions, normals, tangents, uvs, QuadWinding::Up);
+            // Physics geometry remains position-shared; it has no UV seam requirement.
             append_collider_quad_shared(
                 &mut collider_positions,
                 &mut collider_indices,
@@ -1099,30 +1024,8 @@ fn world_aligned_wall_uv(
         1.0
     };
     [
-        (origin_along_world.rem_euclid(period) + local_along_world) as f32,
-        (origin_world_y.rem_euclid(period) + local_world_y) as f32,
-    ]
-}
-
-/// Return unwrapped local UV distances in metres. Only the chunk origin is reduced modulo
-/// the texture period; per-vertex UVs then increase continuously so GPU interpolation never
-/// crosses a modulo discontinuity inside a triangle. StandardMaterial's uv_transform applies
-/// the reciprocal period and the repeating sampler supplies the wrap.
-fn world_aligned_uv(
-    chunk_origin_x: f64,
-    chunk_origin_z: f64,
-    local_x: f64,
-    local_z: f64,
-    texture_scale_m: f32,
-) -> [f32; 2] {
-    let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
-        f64::from(texture_scale_m)
-    } else {
-        1.0
-    };
-    [
-        (chunk_origin_x.rem_euclid(period) + local_x) as f32,
-        (chunk_origin_z.rem_euclid(period) + local_z) as f32,
+        ((origin_along_world.rem_euclid(period) + local_along_world) / period) as f32,
+        ((origin_world_y.rem_euclid(period) + local_world_y) / period) as f32,
     ]
 }
 
@@ -1199,49 +1102,99 @@ mod tests {
     }
 
     #[test]
-    fn world_aligned_uvs_match_on_shared_chunk_edges() {
-        let scale = 0.8_f32;
-        let left_edge = world_aligned_uv(0.0, -17.25, 32.0, 0.0, scale);
-        let right_edge = world_aligned_uv(32.0, -17.25, 0.0, 0.0, scale);
-        for axis in 0..2 {
-            let left_phase = (left_edge[axis] / scale).rem_euclid(1.0);
-            let right_phase = (right_edge[axis] / scale).rem_euclid(1.0);
-            let phase_delta = (left_phase - right_phase).abs();
-            let wrapped_delta = phase_delta.min(1.0 - phase_delta);
-            assert!(wrapped_delta < 1.0e-6);
-        }
-    }
-
-    #[test]
-    fn world_aligned_uvs_remain_continuous_across_texture_repeat_boundaries() {
-        let scale = 0.8_f32;
-        let before = world_aligned_uv(0.75, -0.25, 0.0, 0.0, scale);
-        let after = world_aligned_uv(0.75, -0.25, 0.25, 0.0, scale);
-        assert!((after[0] - before[0] - 0.25).abs() < 1.0e-6);
-        assert!(after[0] > before[0]);
-    }
-
-    #[test]
-    fn world_aligned_uvs_match_the_material_uv_transform() {
-        let scale = 0.8_f32;
-        let raw = world_aligned_uv(32.0, -17.25, 0.5, 0.25, scale);
-        let shader_uv = [raw[0] / scale, raw[1] / scale];
-        let expected = [
-            ((32.0_f64.rem_euclid(f64::from(scale)) + 0.5) / f64::from(scale)).rem_euclid(1.0)
-                as f32,
-            ((-17.25_f64.rem_euclid(f64::from(scale)) + 0.25) / f64::from(scale)).rem_euclid(1.0)
-                as f32,
+    fn each_terrain_cell_maps_the_complete_texture_independently() {
+        let normals = [[0.0, 1.0, 0.0]; 4];
+        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
+        let left_positions = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.25],
+            [0.25, 0.0, 0.0],
+            [0.25, 0.0, 0.25],
         ];
-        assert!((shader_uv[0].rem_euclid(1.0) - expected[0]).abs() < 1.0e-6);
-        assert!((shader_uv[1].rem_euclid(1.0) - expected[1]).abs() < 1.0e-6);
+        let right_positions = [
+            [0.25, 0.0, 0.0],
+            [0.25, 0.0, 0.25],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.25],
+        ];
+        let cell_uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+        let mut buffers = TerrainMeshBuffers::default();
+        buffers.push_quad(
+            left_positions,
+            normals,
+            tangents,
+            cell_uvs,
+            QuadWinding::Up,
+        );
+        buffers.push_quad(
+            right_positions,
+            normals,
+            tangents,
+            cell_uvs,
+            QuadWinding::Up,
+        );
+
+        // The shared geometric edge has duplicated vertices so its UV can reset from 1 to 0.
+        assert_eq!(buffers.positions.len(), 8);
+        assert_eq!(buffers.positions[2], buffers.positions[4]);
+        assert_eq!(buffers.uvs[2], [1.0, 0.0]);
+        assert_eq!(buffers.uvs[4], [0.0, 0.0]);
+        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
     }
 
     #[test]
-    fn world_aligned_uvs_repeat_consistently_at_negative_coordinates() {
-        let a = world_aligned_uv(-0.25, -1.0, 0.0, 0.0, 0.8);
-        let b = world_aligned_uv(0.55, -0.2, 0.0, 0.0, 0.8);
-        assert!((a[0] / 0.8 - b[0] / 0.8).rem_euclid(1.0).abs() < 1.0e-6);
-        assert!((a[1] / 0.8 - b[1] / 0.8).rem_euclid(1.0).abs() < 1.0e-6);
+    fn collision_top_vertices_stay_shared_but_height_steps_do_not_weld() {
+        let left_positions = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.25],
+            [0.25, 0.0, 0.0],
+            [0.25, 0.0, 0.25],
+        ];
+        let right_positions = [
+            [0.25, 0.0, 0.0],
+            [0.25, 0.0, 0.25],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.25],
+        ];
+        let left_keys = [0, 129, 1, 130].map(|index| terrain_top_vertex_key(index, 0.0));
+        let right_keys = [1, 130, 2, 131].map(|index| terrain_top_vertex_key(index, 0.0));
+        let elevated_keys = [1, 130, 2, 131].map(|index| terrain_top_vertex_key(index, 0.25));
+
+        let mut collider_positions = Vec::new();
+        let mut collider_indices = Vec::new();
+        let mut shared_vertex_indices = HashMap::new();
+        append_collider_quad_shared(
+            &mut collider_positions,
+            &mut collider_indices,
+            &mut shared_vertex_indices,
+            left_positions,
+            left_keys,
+            QuadWinding::Up,
+        );
+        append_collider_quad_shared(
+            &mut collider_positions,
+            &mut collider_indices,
+            &mut shared_vertex_indices,
+            right_positions,
+            right_keys,
+            QuadWinding::Up,
+        );
+        assert_eq!(collider_positions.len(), 6);
+
+        let elevated_positions = right_positions.map(|mut position| {
+            position[1] += 0.25;
+            position
+        });
+        append_collider_quad_shared(
+            &mut collider_positions,
+            &mut collider_indices,
+            &mut shared_vertex_indices,
+            elevated_positions,
+            elevated_keys,
+            QuadWinding::Up,
+        );
+        assert_eq!(collider_positions.len(), 10);
+        assert_eq!(collider_indices.len(), 18);
     }
 
     #[test]
@@ -1339,109 +1292,14 @@ mod tests {
         assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
     }
     #[test]
-    fn matching_terrain_top_vertices_are_shared_but_height_steps_remain_disconnected() {
-        let normals = [[0.0, 1.0, 0.0]; 4];
-        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
-        let left_positions = [
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-        ];
-        let right_positions = [
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-            [2.0, 0.0, 0.0],
-            [2.0, 0.0, 1.0],
-        ];
-        let left_uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-        let right_uvs = [[1.0, 0.0], [1.0, 1.0], [2.0, 0.0], [2.0, 1.0]];
-        let left_keys = [
-            terrain_top_vertex_key(0, 0.0),
-            terrain_top_vertex_key(129, 0.0),
-            terrain_top_vertex_key(1, 0.0),
-            terrain_top_vertex_key(130, 0.0),
-        ];
-        let right_keys = [
-            terrain_top_vertex_key(1, 0.0),
-            terrain_top_vertex_key(130, 0.0),
-            terrain_top_vertex_key(2, 0.0),
-            terrain_top_vertex_key(131, 0.0),
-        ];
-
-        let mut buffers = TerrainMeshBuffers::default();
-        buffers.push_shared_quad(
-            left_positions,
-            normals,
-            tangents,
-            left_uvs,
-            left_keys,
-            QuadWinding::Up,
-        );
-        buffers.push_shared_quad(
-            right_positions,
-            normals,
-            tangents,
-            right_uvs,
-            right_keys,
-            QuadWinding::Up,
-        );
-
-        assert_eq!(buffers.positions.len(), 6);
-        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
-
-        let elevated_positions = right_positions.map(|mut position| {
-            position[1] += 0.25;
-            position
-        });
-        let elevated_keys = [
-            terrain_top_vertex_key(1, 0.25),
-            terrain_top_vertex_key(130, 0.25),
-            terrain_top_vertex_key(2, 0.25),
-            terrain_top_vertex_key(131, 0.25),
-        ];
-        buffers.push_shared_quad(
-            elevated_positions,
-            normals,
-            tangents,
-            right_uvs,
-            elevated_keys,
-            QuadWinding::Up,
-        );
-        assert_eq!(buffers.positions.len(), 10);
-
-        let mut collider_positions = Vec::new();
-        let mut collider_indices = Vec::new();
-        let mut collider_top_vertex_indices = HashMap::new();
-        append_collider_quad_shared(
-            &mut collider_positions,
-            &mut collider_indices,
-            &mut collider_top_vertex_indices,
-            left_positions,
-            left_keys,
-            QuadWinding::Up,
-        );
-        append_collider_quad_shared(
-            &mut collider_positions,
-            &mut collider_indices,
-            &mut collider_top_vertex_indices,
-            right_positions,
-            right_keys,
-            QuadWinding::Up,
-        );
-        assert_eq!(collider_positions.len(), 6);
-        assert_eq!(collider_indices.len(), 12);
-    }
-
-    #[test]
-    fn wall_uvs_remain_unwrapped_across_texture_repeat_boundaries() {
+    fn wall_uvs_remain_world_aligned_and_repeat_by_texture_period() {
         let scale = 0.8_f32;
         let start = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.0, scale);
         let end = world_aligned_wall_uv(0.75, -3.5, 0.25, 0.0, scale);
         let upper = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.2, scale);
 
-        assert!((end[0] - start[0] - 0.25).abs() < 1.0e-6);
-        assert!((upper[1] - start[1] - 0.2).abs() < 1.0e-6);
+        assert!((end[0] - start[0] - 0.25 / scale).abs() < 1.0e-6);
+        assert!((upper[1] - start[1] - 0.2 / scale).abs() < 1.0e-6);
         assert!(end[0] > start[0]);
         assert!(upper[1] > start[1]);
     }
