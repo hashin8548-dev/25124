@@ -575,12 +575,7 @@ mod tests {
         let scale = 73.0;
         for z in -4_i64..=4 {
             for x in -4_i64..=4 {
-                let sampled = value_noise(
-                    seed,
-                    x as f64 * scale,
-                    z as f64 * scale,
-                    scale,
-                );
+                let sampled = value_noise(seed, x as f64 * scale, z as f64 * scale, scale);
                 assert_eq!(sampled, hash_value(seed, x, z));
             }
         }
