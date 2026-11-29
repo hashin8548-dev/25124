@@ -8,6 +8,16 @@ use crate::config::{ChunkFile, ChunkLayer, ChunkSource, WorldGeneration};
 const CHUNK_EDGE: i64 = 32;
 const CHUNK_HEIGHT: u32 = 8;
 const PLATFORM_COMPONENT: &str = "block.bedrock";
+/// Generated platform cells are one metre tall; the walkable surface is the top of layer zero.
+pub(crate) const PLATFORM_VOXEL_SIZE_M: f32 = 1.0;
+
+/// Returns the walkable spawn elevation for the active world generator.
+pub(crate) fn human_spawn_surface_height_m(generation: Option<&WorldGeneration>) -> f32 {
+    match generation {
+        Some(WorldGeneration::FlatPlatform { .. }) => PLATFORM_VOXEL_SIZE_M,
+        None => 0.0,
+    }
+}
 
 /// Absolute world-space origin used to keep Bevy's f32 transforms close to the camera.
 #[derive(Resource, Clone, Copy, Debug, Default)]
@@ -117,7 +127,7 @@ pub(crate) fn platform_sources_near(
                     region_coordinate: [0, 0],
                     coordinate: [x, 0, z],
                     dimensions: [32, CHUNK_HEIGHT, 32],
-                    voxel_size_m: 1.0,
+                    voxel_size_m: PLATFORM_VOXEL_SIZE_M,
                     path: PathBuf::new(),
                     generated: true,
                 });
@@ -256,6 +266,24 @@ mod tests {
                 .iter()
                 .any(|source| source.coordinate[0] > 3_900_000)
         );
+    }
+
+    #[test]
+    fn flat_platform_spawn_height_matches_the_top_of_the_interior_floor_cell() {
+        use super::human_spawn_surface_height_m;
+
+        let recipe = generation(256);
+        assert_eq!(human_spawn_surface_height_m(Some(&recipe)), 1.0);
+        assert_eq!(human_spawn_surface_height_m(None), 0.0);
+
+        let sources = platform_sources_near(DVec3::new(0.0, 0.0, 0.0), &recipe, 0);
+        let center = sources
+            .iter()
+            .find(|source| source.coordinate == [0, 0, 0])
+            .unwrap();
+        let chunk = generate_platform_chunk(center, &recipe).unwrap();
+        assert_eq!(chunk.layers[0].y, 0);
+        assert_eq!(chunk.voxel_size_m, human_spawn_surface_height_m(Some(&recipe)));
     }
 
     #[test]
