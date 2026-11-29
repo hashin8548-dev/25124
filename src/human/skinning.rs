@@ -21,13 +21,17 @@ type NamedHumanNodeQuery<'world, 'state> = Query<
 /// action targets relative to their current physical parent.
 pub fn sync_human_skinned_mesh(
     actions: Res<HumanMotionLibrary>,
-    action_state: Res<HumanActionState>,
+    action_state: Option<Res<HumanActionState>>,
     rig: Res<HumanRig>,
     scene_roots: Query<&Children, With<HumanSkinnedSceneRoot>>,
     children: Query<&Children>,
     mut named_nodes: NamedHumanNodeQuery,
     global_transforms: Query<&GlobalTransform>,
 ) {
+    let Some(action_state) = action_state else {
+        // The streamed floor may not be ready yet, so the ragdoll has not spawned.
+        return;
+    };
     let Some(action) = actions.action(&action_state.action_name) else {
         return;
     };
@@ -166,5 +170,26 @@ pub fn sync_human_skinned_mesh(
         if let Ok((_, _, mut transform, _, _)) = named_nodes.get_mut(entity) {
             *transform = Transform::from_matrix(local);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::sync_human_skinned_mesh;
+    use crate::human::{HumanMotionLibrary, HumanRig};
+    use bevy::prelude::*;
+    use std::path::Path;
+
+    #[test]
+    fn skinning_sync_waits_until_the_ragdoll_has_spawned() {
+        let mut app = App::new();
+        app.insert_resource(HumanMotionLibrary::load(Path::new("data")).unwrap());
+        app.insert_resource(HumanRig::load(Path::new("data")).unwrap());
+        app.add_systems(Update, sync_human_skinned_mesh);
+
+        // HumanActionState is inserted only after the streamed ground is available
+        // and the physical ragdoll has been created.
+        app.update();
     }
 }
