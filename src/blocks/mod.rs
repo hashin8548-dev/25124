@@ -730,8 +730,7 @@ fn settle_granular_blocks(
 
         // BTreeMap ordering is lexicographic by absolute X then Z. Restrict the scan
         // to active X stripes before filtering Z so distant saved columns aren't visited.
-        for (&from, parcels) in
-            snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
+        for (&from, parcels) in snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
         {
             if from.1.abs_diff(camera_cell.z) > active_radius_cells_u64 {
                 continue;
@@ -1374,8 +1373,10 @@ mod tests {
     fn physical_material_catalog_separates_density_and_hardness_from_block_mass() {
         let materials: crate::config::schema::MaterialCatalog =
             serde_json::from_str(include_str!("../../data/materials.json")).unwrap();
-        assert!(materials.materials["dirt"].hardness_index
-            < materials.materials["stone"].hardness_index);
+        assert!(
+            materials.materials["dirt"].hardness_index
+                < materials.materials["stone"].hardness_index
+        );
         assert_eq!(materials.materials["dirt"].density_kg_m3, 1600.0);
         assert_eq!(materials.materials["stone"].density_kg_m3, 2700.0);
         assert!((0.0..=1.0).contains(&materials.materials["dirt"].hardness_index));
