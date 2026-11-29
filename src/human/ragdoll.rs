@@ -195,6 +195,8 @@ pub struct HumanLocomotionSettings {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HumanBalanceSettings {
+    /// Enables center-of-mass translation corrections independently of upright torque.
+    pub com_correction_enabled: bool,
     pub enabled: bool,
     pub foot_forward_offset_m: f32,
     pub foot_backward_offset_m: f32,
