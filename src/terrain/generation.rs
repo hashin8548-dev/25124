@@ -747,12 +747,8 @@ mod tests {
 
     #[test]
     fn generated_chunk_stores_bounded_soil_depth_for_every_face() {
-        let data = generate_chunk(
-            [0, 0],
-            params(),
-            GridSpec::new(0.25, DVec3::ZERO).unwrap(),
-        )
-        .unwrap();
+        let data =
+            generate_chunk([0, 0], params(), GridSpec::new(0.25, DVec3::ZERO).unwrap()).unwrap();
 
         assert_eq!(data.soil_depths_m.len(), FACE_EDGE * FACE_EDGE);
         assert!(
