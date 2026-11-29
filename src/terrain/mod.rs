@@ -115,9 +115,11 @@ fn stream_terrain_chunks(
     // are valid only for the exact world-generation recipe and absolute grid they sampled.
     // Compare against an owned snapshot without cloning the recipe on every Update; clone only
     // when a changed configuration requires invalidation.
-    if state.fingerprint.as_ref().is_none_or(|current| {
-        !current.matches(&config.world.id, generation, *grid)
-    }) {
+    if state
+        .fingerprint
+        .as_ref()
+        .is_none_or(|current| !current.matches(&config.world.id, generation, *grid))
+    {
         clear_terrain(&mut state, &mut commands, &roots);
         state.fingerprint = Some(TerrainConfigFingerprint::new(
             &config.world.id,
