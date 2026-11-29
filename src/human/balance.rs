@@ -134,7 +134,7 @@ pub(super) fn apply_human_balance(
         Some(rig),
         Some(settings),
         Some(player),
-    ) = (action_state, runtime, motions, rig, settings, player)
+    ) = (action_state, motions, rig, settings, player)
     else {
         return;
     };
