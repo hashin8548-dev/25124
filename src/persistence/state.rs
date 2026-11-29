@@ -29,6 +29,9 @@ pub struct WorldStateFile {
     /// Grid-addressed terrain placements. Older save versions deserialize this as empty.
     #[serde(default)]
     pub block_cells: Vec<PersistedBlockCell>,
+    /// Material returned by player removals and available for later placement.
+    #[serde(default)]
+    pub block_inventory: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -73,6 +76,7 @@ impl WorldStateFile {
             damaged_bonds: BTreeMap::new(),
             fragments: BTreeMap::new(),
             block_cells: Vec::new(),
+            block_inventory: BTreeMap::new(),
         }
     }
 
@@ -246,6 +250,17 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         for component in &mut fragment.rotation_xyzw {
             *component *= inverse_norm;
         }
+    }
+
+    for (block_id, mass_units) in &state.block_inventory {
+        ensure!(
+            !block_id.trim().is_empty(),
+            "save contains an empty block id in the material inventory"
+        );
+        ensure!(
+            mass_units.is_finite() && *mass_units > 0.0,
+            "save contains invalid material inventory mass for '{block_id}'"
+        );
     }
 
     for (index, block) in state.block_cells.iter().enumerate() {
