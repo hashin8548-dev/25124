@@ -4712,9 +4712,8 @@ fn move_player_with_root_motion(
                 &ground_probe,
                 &filter,
             );
-            motion.grounded = ground_hit.is_some_and(|hit| {
-                hit.normal1.dot(Vec3::Y) >= min_ground_dot
-            });
+            motion.grounded =
+                ground_hit.is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
             intent.0 = Vec3::ZERO;
             continue;
         }
@@ -4737,9 +4736,8 @@ fn move_player_with_root_motion(
             &ground_probe,
             &filter,
         );
-        let ground_contact = ground_hit.is_some_and(|hit| {
-            hit.normal1.dot(Vec3::Y) >= min_ground_dot
-        });
+        let ground_contact =
+            ground_hit.is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
         let grounded = ground_probe_confirms_ground(ground_contact, linear_velocity.y);
         motion.grounded = grounded;
         motion.vertical_speed = linear_velocity.y;
