@@ -997,9 +997,9 @@ impl ControllerConfig {
         ];
         let mut unique_air_clip_names = HashSet::new();
         ensure!(
-            air_clip_names.iter().all(|name| {
-                !name.trim().is_empty() && unique_air_clip_names.insert(*name)
-            })
+            air_clip_names
+                .iter()
+                .all(|name| { !name.trim().is_empty() && unique_air_clip_names.insert(*name) })
                 && self.air_movement.fall_start_delay_s.is_finite()
                 && self.air_movement.fall_start_delay_s > 0.0
                 && self.air_movement.landing_min_fall_animation_s.is_finite()
@@ -1024,7 +1024,8 @@ impl ControllerConfig {
                     self.locomotion.run_clip.as_str(),
                     self.locomotion.sneak_idle_clip.as_str(),
                     self.locomotion.sneak_clip.as_str(),
-                ].contains(name)
+                ]
+                .contains(name)
             }),
             "air movement clips must be distinct from locomotion clips"
         );
@@ -3841,11 +3842,7 @@ fn start_animation_action(
     interrupted
 }
 
-fn advance_stationary_transition(
-    clock: &mut AnimationClock,
-    dt: f32,
-    transition_duration_s: f32,
-) {
+fn advance_stationary_transition(clock: &mut AnimationClock, dt: f32, transition_duration_s: f32) {
     if dt <= 0.0 {
         return;
     }
@@ -4087,8 +4084,7 @@ fn update_player_controller(
             } else {
                 0.0
             };
-            motion.vertical_speed =
-                (ascend - descend) * config.air_movement.fly_vertical_speed_m_s;
+            motion.vertical_speed = (ascend - descend) * config.air_movement.fly_vertical_speed_m_s;
 
             let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
             let target_rotation = Quat::from_rotation_y(camera_yaw);
@@ -4105,11 +4101,7 @@ fn update_player_controller(
             clock.root_motion_enabled = false;
             clock.last_root_velocity_local = Vec3::ZERO;
             intent.0 = horizontal_velocity * dt;
-            advance_stationary_transition(
-                &mut clock,
-                dt,
-                config.locomotion.transition_duration_s,
-            );
+            advance_stationary_transition(&mut clock, dt, config.locomotion.transition_duration_s);
             update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
             continue;
         }
@@ -4276,11 +4268,7 @@ fn update_player_controller(
         }
 
         // Jump is an internally-triggered one-shot. It can only begin from ground.
-        if motion.grounded
-            && !sneaking
-            && key_just_pressed(&keys, &config.input.jump)
-            && !falling
-        {
+        if motion.grounded && !sneaking && key_just_pressed(&keys, &config.input.jump) && !falling {
             let jump = internal_animation_action("jump", &config.air_movement.jump_clip, 200);
             let may_start = clock
                 .active_action
@@ -4422,11 +4410,7 @@ fn update_player_controller(
             intent.0 = Vec3::ZERO;
             clock.last_root_velocity_local = Vec3::ZERO;
             clock.track_camera_aim = true;
-            advance_stationary_transition(
-                &mut clock,
-                dt,
-                config.locomotion.transition_duration_s,
-            );
+            advance_stationary_transition(&mut clock, dt, config.locomotion.transition_duration_s);
             update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
             continue;
         }
@@ -4440,10 +4424,7 @@ fn update_player_controller(
             continue;
         };
 
-        if clock.clip != selected_clip
-            || clock.reverse != rule.reverse_playback
-            || !clock.looping
-        {
+        if clock.clip != selected_clip || clock.reverse != rule.reverse_playback || !clock.looping {
             begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
@@ -4873,14 +4854,26 @@ mod tests {
         for sector in ["forward", "forward_right", "forward_left", "right", "left"] {
             let rule = sneak.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} sneak should play forward");
-            assert!(!rule.face_opposite_travel, "{sector} sneak should face travel");
-            assert!(rule.track_camera_aim, "{sector} sneak should follow camera aim");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} sneak should face travel"
+            );
+            assert!(
+                rule.track_camera_aim,
+                "{sector} sneak should follow camera aim
+            );
         }
         for sector in ["backward", "backward_right", "backward_left"] {
             let rule = sneak.get(sector).unwrap();
             assert!(rule.reverse_playback, "{sector} sneak should reverse");
-            assert!(rule.face_opposite_travel, "{sector} sneak should face backward");
-            assert!(rule.track_camera_aim, "{sector} sneak should follow camera aim");
+            assert!(
+                rule.face_opposite_travel,
+                "{sector} sneak should face backward"
+            );
+            assert!(
+                rule.track_camera_aim,
+                "{sector} sneak should follow camera aim"
+            );
         }
 
         for sector in ["forward", "forward_right", "forward_left"] {
