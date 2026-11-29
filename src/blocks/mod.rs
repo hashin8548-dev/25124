@@ -674,9 +674,6 @@ fn complete_texture_loads(
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
-            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
-                1.0 / definition.textures.texture_scale_m,
-            )),
             normal_map_texture: Some(normal_map),
             flip_normal_map_y: definition.textures.normal_map_y_flip,
             metallic_roughness_texture: Some(metallic_roughness_map),
@@ -689,8 +686,8 @@ fn complete_texture_loads(
             depth_map: Some(depth_map),
             parallax_depth_scale: definition.textures.parallax_depth_scale,
             parallax_mapping_method: ParallaxMappingMethod::Relief {
-                max_steps: definition.textures.parallax_relief_steps,
-            },
+            max_steps: definition.textures.parallax_relief_steps,
+        },
             max_parallax_layer_count: definition.textures.parallax_layers,
             ..default()
         });
