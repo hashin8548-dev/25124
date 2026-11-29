@@ -555,9 +555,8 @@ impl HumanPhysicsSettings {
         );
         ensure!(
             manifest.temporary_assists.jump_launch.strength.is_finite()
-                && manifest.temporary_assists.jump_launch.strength >= 0.0
-                ,
-            "human temporary-assist settings are invalid"
+                && manifest.temporary_assists.jump_launch.strength >= 0.0,
+            "human jump-assist settings are invalid"
         );
         ensure!(
             source.climb_contact_push_force_n.is_finite()
