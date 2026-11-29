@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: human-model-export-clippy-final-a903
+  group: human-model-export-final-format-reset
   cancel-in-progress: false
 
 jobs:
@@ -63,13 +63,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/entity/mod.rs
+          git add -u -- src
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Rust source formatting is already current."
             exit 0
           }
           git commit -m "Format human character controller"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git reset --hard HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git fetch origin entity-foundation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
