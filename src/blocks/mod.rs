@@ -724,11 +724,7 @@ fn is_solid_overlay(
         .is_some_and(|definition| definition.behavior == BlockBehavior::Solid)
 }
 
-fn is_within_active_region(
-    coordinate: (i64, i64),
-    center: (i64, i64),
-    radius_cells: u64,
-) -> bool {
+fn is_within_active_region(coordinate: (i64, i64), center: (i64, i64), radius_cells: u64) -> bool {
     coordinate.0.abs_diff(center.0) <= radius_cells
         && coordinate.1.abs_diff(center.1) <= radius_cells
 }
@@ -739,9 +735,7 @@ fn slope_excess_height(
     angle_of_repose_degrees: f32,
     horizontal_distance: f32,
 ) -> f32 {
-    source_height
-        - target_height
-        - angle_of_repose_degrees.to_radians().tan() * horizontal_distance
+    source_height - target_height - angle_of_repose_degrees.to_radians().tan() * horizontal_distance
 }
 
 fn reserve_transfer_proposals(mut proposals: Vec<TransferProposal>) -> Vec<TransferProposal> {
@@ -840,7 +834,11 @@ fn settle_granular_blocks(
         // to active X stripes before filtering Z so distant saved columns aren't visited.
         for (&from, parcels) in snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
         {
-            if !is_within_active_region(from, (camera_cell.x, camera_cell.z), active_radius_cells_u64) {
+            if !is_within_active_region(
+                from,
+                (camera_cell.x, camera_cell.z),
+                active_radius_cells_u64,
+            ) {
                 continue;
             }
             let Some(parcel) = parcels.last() else {
@@ -1589,13 +1587,9 @@ mod tests {
         let diagonal_drop = angle.to_radians().tan() * diagonal_distance;
 
         assert!(slope_excess_height(cardinal_drop, 0.0, angle, cardinal_distance).abs() < 1.0e-6);
-        assert!(
-            slope_excess_height(diagonal_drop, 0.0, angle, diagonal_distance).abs() < 1.0e-6
-        );
+        assert!(slope_excess_height(diagonal_drop, 0.0, angle, diagonal_distance).abs() < 1.0e-6);
         assert!(slope_excess_height(cardinal_drop + 0.01, 0.0, angle, cardinal_distance) > 0.0);
-        assert!(
-            slope_excess_height(diagonal_drop + 0.01, 0.0, angle, diagonal_distance) > 0.0
-        );
+        assert!(slope_excess_height(diagonal_drop + 0.01, 0.0, angle, diagonal_distance) > 0.0);
     }
 
     #[test]
