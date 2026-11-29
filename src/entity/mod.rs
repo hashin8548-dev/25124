@@ -523,7 +523,7 @@ impl Default for RootMotionSettings {
             ]
             .into_iter()
             .collect(),
-            infer_for_clips: vec!["walk".to_owned(), "run".to_owned()],
+            infer_for_clips: vec!["walk".to_owned(), "run".to_owned(), "sneak".to_owned()],
             forward_axis: [0.0, 0.0, -1.0],
             up_axis: [0.0, 1.0, 0.0],
             synthesize_in_place: true,
@@ -880,7 +880,8 @@ impl ControllerConfig {
             );
             ensure!(
                 self.locomotion.walk_sectors.contains_key(&sector.name)
-                    && self.locomotion.run_sectors.contains_key(&sector.name),
+                    && self.locomotion.run_sectors.contains_key(&sector.name)
+                    && self.locomotion.sneak_sectors.contains_key(&sector.name),
                 "direction sector '{}' must have walk and run policies",
                 sector.name
             );
@@ -894,28 +895,54 @@ impl ControllerConfig {
                     .locomotion
                     .run_sectors
                     .keys()
+                    .all(|name| sector_names.contains(name.as_str()))
+                && self
+                    .locomotion
+                    .sneak_sectors
+                    .keys()
                     .all(|name| sector_names.contains(name.as_str())),
-            "walk_sectors and run_sectors cannot define policies for unknown direction sectors"
+            "walk_sectors, run_sectors, and sneak_sectors cannot define policies for unknown direction sectors"
         );
         ensure!(
             !self.input.forward.trim().is_empty()
                 && !self.input.backward.trim().is_empty()
                 && !self.input.left.trim().is_empty()
                 && !self.input.right.trim().is_empty()
-                && !self.input.run.trim().is_empty(),
+                && !self.input.run.trim().is_empty()
+                && !self.input.jump.trim().is_empty()
+                && !self.input.sneak.trim().is_empty()
+                && !self.input.fly.trim().is_empty(),
             "input key bindings cannot be empty"
         );
 
-        let movement_keys = [
+        let movement_key_names = [
             &self.input.forward,
             &self.input.backward,
             &self.input.left,
             &self.input.right,
             &self.input.run,
-        ]
-        .into_iter()
-        .flat_map(|key| movement_key_codes(key))
-        .collect::<HashSet<_>>();
+            &self.input.jump,
+            &self.input.sneak,
+            &self.input.fly,
+        ];
+        ensure!(
+            movement_key_names
+                .iter()
+                .all(|key| !movement_key_codes(key).is_empty()),
+            "input key bindings contain an unsupported key"
+        );
+        let movement_key_count = movement_key_names
+            .iter()
+            .map(|key| movement_key_codes(key).len())
+            .sum::<usize>();
+        let movement_keys = movement_key_names
+            .iter()
+            .flat_map(|key| movement_key_codes(key))
+            .collect::<HashSet<_>>();
+        ensure!(
+            movement_keys.len() == movement_key_count,
+            "input key bindings must not share keys"
+        );
         let mut action_names = HashSet::new();
         let mut action_keys = HashSet::new();
         for action in &self.action_bindings {
@@ -928,7 +955,9 @@ impl ControllerConfig {
                 !action.clip.trim().is_empty()
                     && action.clip != self.locomotion.idle_clip
                     && action.clip != self.locomotion.walk_clip
-                    && action.clip != self.locomotion.run_clip,
+                    && action.clip != self.locomotion.run_clip
+                    && action.clip != self.locomotion.sneak_idle_clip
+                    && action.clip != self.locomotion.sneak_clip,
                 "animation action '{}' must reference a non-locomotion clip",
                 action.name
             );
@@ -953,8 +982,51 @@ impl ControllerConfig {
         ensure!(
             !self.locomotion.idle_clip.trim().is_empty()
                 && !self.locomotion.walk_clip.trim().is_empty()
-                && !self.locomotion.run_clip.trim().is_empty(),
+                && !self.locomotion.run_clip.trim().is_empty()
+                && !self.locomotion.sneak_idle_clip.trim().is_empty()
+                && !self.locomotion.sneak_clip.trim().is_empty(),
             "locomotion clip names cannot be empty"
+        );
+        let air_clip_names = [
+            self.air_movement.jump_clip.as_str(),
+            self.air_movement.fall_clip.as_str(),
+            self.air_movement.landing_clip.as_str(),
+            self.air_movement.fly_idle_clip.as_str(),
+            self.air_movement.fly_forward_clip.as_str(),
+            self.air_movement.fly_backward_clip.as_str(),
+        ];
+        let mut unique_air_clip_names = HashSet::new();
+        ensure!(
+            air_clip_names.iter().all(|name| {
+                !name.trim().is_empty() && unique_air_clip_names.insert(*name)
+            })
+                && self.air_movement.fall_start_delay_s.is_finite()
+                && self.air_movement.fall_start_delay_s > 0.0
+                && self.air_movement.landing_min_fall_animation_s.is_finite()
+                && self.air_movement.landing_min_fall_animation_s > 0.0
+                && self.air_movement.jump_impulse_m_s.is_finite()
+                && self.air_movement.jump_impulse_m_s > 0.0
+                && self.air_movement.fly_horizontal_speed_m_s.is_finite()
+                && self.air_movement.fly_horizontal_speed_m_s > 0.0
+                && self.air_movement.fly_vertical_speed_m_s.is_finite()
+                && self.air_movement.fly_vertical_speed_m_s > 0.0
+                && self.air_movement.ground_probe_distance_m.is_finite()
+                && (0.01..=0.5).contains(&self.air_movement.ground_probe_distance_m)
+                && self.air_movement.ground_max_angle_degrees.is_finite()
+                && (1.0..=89.0).contains(&self.air_movement.ground_max_angle_degrees),
+            "air movement clips, thresholds, speeds and ground probe settings are invalid"
+        );
+        ensure!(
+            air_clip_names.iter().all(|name| {
+                ![
+                    self.locomotion.idle_clip.as_str(),
+                    self.locomotion.walk_clip.as_str(),
+                    self.locomotion.run_clip.as_str(),
+                    self.locomotion.sneak_idle_clip.as_str(),
+                    self.locomotion.sneak_clip.as_str(),
+                ].contains(name)
+            }),
+            "air movement clips must be distinct from locomotion clips"
         );
         ensure!(
             self.head_aim.max_yaw_degrees.is_finite()
@@ -1412,6 +1484,25 @@ impl AnimationLibrary {
 }
 
 fn validate_action_assets(config: &ControllerConfig, library: &AnimationLibrary) -> Result<()> {
+    for required_clip in [
+        &config.locomotion.idle_clip,
+        &config.locomotion.walk_clip,
+        &config.locomotion.run_clip,
+        &config.locomotion.sneak_idle_clip,
+        &config.locomotion.sneak_clip,
+        &config.air_movement.jump_clip,
+        &config.air_movement.fall_clip,
+        &config.air_movement.landing_clip,
+        &config.air_movement.fly_idle_clip,
+        &config.air_movement.fly_forward_clip,
+        &config.air_movement.fly_backward_clip,
+    ] {
+        ensure!(
+            library.clips.contains_key(required_clip),
+            "required human movement clip '{}' was not loaded",
+            required_clip
+        );
+    }
     for action in &config.action_bindings {
         let clip = library.clips.get(&action.clip).ok_or_else(|| {
             anyhow::anyhow!(
@@ -3159,6 +3250,14 @@ fn spawn_player(
         &config.locomotion.idle_clip,
         &config.locomotion.walk_clip,
         &config.locomotion.run_clip,
+        &config.locomotion.sneak_idle_clip,
+        &config.locomotion.sneak_clip,
+        &config.air_movement.jump_clip,
+        &config.air_movement.fall_clip,
+        &config.air_movement.landing_clip,
+        &config.air_movement.fly_idle_clip,
+        &config.air_movement.fly_forward_clip,
+        &config.air_movement.fly_backward_clip,
     ] {
         if !animations.clips.contains_key(required_clip) {
             error!(
@@ -3378,16 +3477,15 @@ fn spawn_crosshair(mut commands: Commands, config: Res<ControllerConfig>) {
 }
 
 fn key_pressed(keys: &ButtonInput<KeyCode>, configured_key: &str) -> bool {
-    match configured_key.to_ascii_lowercase().as_str() {
-        "w" | "key_w" => keys.pressed(KeyCode::KeyW),
-        "a" | "key_a" => keys.pressed(KeyCode::KeyA),
-        "s" | "key_s" => keys.pressed(KeyCode::KeyS),
-        "d" | "key_d" => keys.pressed(KeyCode::KeyD),
-        "shift_left" => keys.pressed(KeyCode::ShiftLeft),
-        "shift_right" => keys.pressed(KeyCode::ShiftRight),
-        "shift" => keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
-        _ => false,
-    }
+    movement_key_codes(configured_key)
+        .into_iter()
+        .any(|key| keys.pressed(key))
+}
+
+fn key_just_pressed(keys: &ButtonInput<KeyCode>, configured_key: &str) -> bool {
+    movement_key_codes(configured_key)
+        .into_iter()
+        .any(|key| keys.just_pressed(key))
 }
 
 fn action_key_code(configured_key: &str) -> Option<KeyCode> {
@@ -3453,6 +3551,9 @@ fn movement_key_codes(configured_key: &str) -> Vec<KeyCode> {
         "shift" => vec![KeyCode::ShiftLeft, KeyCode::ShiftRight],
         "shift_left" => vec![KeyCode::ShiftLeft],
         "shift_right" => vec![KeyCode::ShiftRight],
+        "control" | "ctrl" => vec![KeyCode::ControlLeft, KeyCode::ControlRight],
+        "control_left" | "ctrl_left" => vec![KeyCode::ControlLeft],
+        "control_right" | "ctrl_right" => vec![KeyCode::ControlRight],
         _ => action_key_code(configured_key).into_iter().collect(),
     }
 }
