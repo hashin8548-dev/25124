@@ -4567,24 +4567,23 @@ fn update_player_controller(
                 .active_action
                 .as_ref()
                 .is_some_and(|active| active.name == "jump")
+            && let Some(jump_action) = clock.active_action.take()
         {
-            if let Some(jump_action) = clock.active_action.take() {
-                let status = if animations
-                    .clips
-                    .get(&jump_action.clip)
-                    .is_some_and(|clip| one_shot_is_finished(clock.phase, clip.duration))
-                {
-                    AnimationActionEventStatus::Completed
-                } else {
-                    AnimationActionEventStatus::Interrupted
-                };
-                action_events.write(AnimationActionEvent {
-                    player: player_entity,
-                    action: jump_action.name,
-                    clip: jump_action.clip,
-                    status,
-                });
-            }
+            let status = if animations
+                .clips
+                .get(&jump_action.clip)
+                .is_some_and(|clip| one_shot_is_finished(clock.phase, clip.duration))
+            {
+                AnimationActionEventStatus::Completed
+            } else {
+                AnimationActionEventStatus::Interrupted
+            };
+            action_events.write(AnimationActionEvent {
+                player: player_entity,
+                action: jump_action.name,
+                clip: jump_action.clip,
+                status,
+            });
         }
 
         // Complete ordinary one-shots after their final sample has been rendered.
