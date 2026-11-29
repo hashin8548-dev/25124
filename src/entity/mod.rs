@@ -3184,13 +3184,7 @@ fn begin_animation_transition(
             if bone.player == player_entity {
                 snapshot.insert(
                     bone.name.clone(),
-                    remove_head_aim_from_pose(
-                        config,
-                        clock,
-                        motion,
-                        &bone.name,
-                        *bone_transform,
-                    ),
+                    remove_head_aim_from_pose(config, clock, motion, &bone.name, *bone_transform),
                 );
             }
         }
@@ -3227,12 +3221,15 @@ fn root_motion_delta_with_transition(
     dt: f32,
     transition_duration_s: f32,
 ) -> Vec3 {
-    let transition_was_active =
-        animation_transition_is_active(clock, transition_duration_s);
+    let transition_was_active = animation_transition_is_active(clock, transition_duration_s);
     let previous_transition_phase = clock.transition_from_phase;
     if dt > 0.0 {
         if clock.transition_from_clip.is_some() && clock.transition_from_looping {
-            clock.transition_from_phase += if clock.transition_from_reverse { -dt } else { dt };
+            clock.transition_from_phase += if clock.transition_from_reverse {
+                -dt
+            } else {
+                dt
+            };
         }
         if transition_was_active {
             clock.transition_elapsed_s += dt;
@@ -3307,9 +3304,7 @@ fn requested_animation_action<'a>(
 ) -> Option<&'a AnimationActionBinding> {
     bindings
         .iter()
-        .filter(|binding| {
-            action_key_code(&binding.key).is_some_and(|key| keys.just_pressed(key))
-        })
+        .filter(|binding| action_key_code(&binding.key).is_some_and(|key| keys.just_pressed(key)))
         .min_by(|a, b| {
             b.priority
                 .cmp(&a.priority)
@@ -3485,13 +3480,7 @@ fn update_player_controller(
                 .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
                 .map(|_| active.clone())
         }) {
-            begin_animation_transition(
-                player_entity,
-                &mut clock,
-                &config,
-                &motion,
-                &bones,
-            );
+            begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.active_action = None;
             action_events.write(AnimationActionEvent {
                 player: player_entity,
@@ -3520,13 +3509,7 @@ fn update_player_controller(
                 .as_ref()
                 .is_none_or(|active| animation_action_can_interrupt(active, requested));
             if may_start {
-                begin_animation_transition(
-                    player_entity,
-                    &mut clock,
-                    &config,
-                    &motion,
-                    &bones,
-                );
+                begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
                 if let Some(interrupted) = clock.active_action.take() {
                     action_events.write(AnimationActionEvent {
                         player: player_entity,
@@ -3603,13 +3586,7 @@ fn update_player_controller(
         };
 
         if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
-            begin_animation_transition(
-                player_entity,
-                &mut clock,
-                &config,
-                &motion,
-                &bones,
-            );
+            begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
             clock.phase = if rule.reverse_playback {
@@ -4667,9 +4644,18 @@ mod tests {
             track_camera_aim: true,
         };
         let active = binding("active", 10, true);
-        assert!(animation_action_can_interrupt(&active, &binding("higher", 11, true)));
-        assert!(!animation_action_can_interrupt(&active, &binding("equal", 10, true)));
-        assert!(!animation_action_can_interrupt(&active, &binding("lower", 9, true)));
+        assert!(animation_action_can_interrupt(
+            &active,
+            &binding("higher", 11, true)
+        ));
+        assert!(!animation_action_can_interrupt(
+            &active,
+            &binding("equal", 10, true)
+        ));
+        assert!(!animation_action_can_interrupt(
+            &active,
+            &binding("lower", 9, true)
+        ));
         assert!(!animation_action_can_interrupt(
             &binding("locked", 1, false),
             &binding("higher", u8::MAX, true)
@@ -4775,7 +4761,6 @@ mod tests {
         let selected = requested_animation_action(&keys, &bindings).unwrap();
         assert_eq!(selected.name, "alpha");
     }
-
 
     #[test]
     fn action_matrices_are_read_as_row_major_transforms() {
