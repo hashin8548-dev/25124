@@ -63,6 +63,10 @@ jobs:
           }
           git commit -m "Format human character controller"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git fetch origin entity-foundation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git rebase origin/entity-foundation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git push origin HEAD:entity-foundation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
