@@ -145,20 +145,6 @@ type PlayerMovementQuery<'w, 's> = Query<
     With<PlayerPhysicsController>,
 >;
 
-type HumanSmokePlayerQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Transform,
-        &'static AnimationClock,
-        &'static PlayerMotion,
-        &'static Collider,
-        &'static LinearVelocity,
-    ),
-    With<PlayerCharacter>,
->;
-
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AnimationActionEvent {
     pub(crate) player: Entity,
@@ -2438,8 +2424,10 @@ fn run_human_smoke_test(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
-    spatial_query: SpatialQuery,
-    players: HumanSmokePlayerQuery<'_, '_>,
+    players: Query<
+        (Entity, &Transform, &AnimationClock, &PlayerMotion),
+        With<PlayerCharacter>,
+    >,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
@@ -2464,9 +2452,7 @@ fn run_human_smoke_test(
         return;
     }
 
-    let Some((player_entity, player_transform, clock, motion, collider, linear_velocity)) =
-        players.iter().next()
-    else {
+    let Some((player_entity, player_transform, clock, motion)) = players.iter().next() else {
         if state.stage_elapsed > 15.0 {
             report_human_smoke_failure("player character was not spawned", &mut exit);
         }
@@ -2543,37 +2529,7 @@ fn run_human_smoke_test(
             // is a gameplay failure rather than horizontal movement to be ignored.
             if state.movement_start.is_none() {
                 if !motion.grounded {
-                    if state.stage_elapsed >= 5.0 {
-                        let probe_distance = config.air_movement.ground_probe_distance_m.real();
-                        let probe = ShapeCastConfig {
-                            max_distance: probe_distance,
-                            target_distance: probe_distance * 0.5,
-                            compute_contact_on_penetration: true,
-                            ..default()
-                        };
-                        let filter = SpatialQueryFilter::from_excluded_entities([player_entity]);
-                        let hit = spatial_query.cast_shape(
-                            collider,
-                            player_transform.translation,
-                            player_transform.rotation,
-                            Dir3::NEG_Y,
-                            &probe,
-                            &filter,
-                        );
-                        let hit_state = hit.map(|hit| {
-                            (
-                                hit.entity,
-                                hit.distance,
-                                hit.normal1.dot(Vec3::Y),
-                                hit.normal2.dot(Vec3::Y),
-                            )
-                        });
-                        info!(
-                            "HUMAN_SMOKE_GROUND_WAIT player_y={:.3} vertical_velocity={:.4} probe_distance_m={:.3} probe_hit={hit_state:?}",
-                            player_transform.translation.y, linear_velocity.y, probe_distance,
-                        );
-                        state.stage_elapsed = 0.0;
-                    }
+                    state.stage_elapsed = 0.0;
                     return;
                 }
                 state.movement_start = Some(player_transform.translation);
@@ -2582,48 +2538,6 @@ fn run_human_smoke_test(
             }
             if !motion.grounded {
                 let movement = HUMAN_SMOKE_MOVEMENT_CASES[state.movement_case_index];
-                let probe_distance = config.air_movement.ground_probe_distance_m.real();
-                let probe = ShapeCastConfig {
-                    max_distance: probe_distance,
-                    target_distance: probe_distance * 0.5,
-                    compute_contact_on_penetration: true,
-                    ..default()
-                };
-                let filter = SpatialQueryFilter::from_excluded_entities([player_entity]);
-                let hit = spatial_query.cast_shape(
-                    collider,
-                    player_transform.translation,
-                    player_transform.rotation,
-                    Dir3::NEG_Y,
-                    &probe,
-                    &filter,
-                );
-                let min_ground_dot = config
-                    .air_movement
-                    .ground_max_angle_degrees
-                    .to_radians()
-                    .cos();
-                let ground_contact = hit
-                    .as_ref()
-                    .is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
-                let hit_state = hit.map(|hit| {
-                    (
-                        hit.entity,
-                        hit.distance,
-                        hit.normal1.dot(Vec3::Y),
-                        hit.normal2.dot(Vec3::Y),
-                    )
-                });
-                info!(
-                    "HUMAN_SMOKE_GROUND_LOST player_y={:.6} vertical_velocity={:+.9e} vertical_gate={} motion_grounded={} ground_contact={} movement_start_y={:.6} probe_distance_m={:.3} probe_hit={hit_state:?}",
-                    player_transform.translation.y,
-                    linear_velocity.y,
-                    linear_velocity.y <= 0.0,
-                    motion.grounded,
-                    ground_contact,
-                    state.movement_start.unwrap_or_default().y,
-                    probe_distance,
-                );
                 report_human_smoke_failure(
                     &format!(
                         "{} lost ground support during its root-motion interval (vertical_speed={:.3} m/s)",
@@ -4797,7 +4711,9 @@ fn move_player_with_root_motion(
 
     let probe_distance = config.air_movement.ground_probe_distance_m.real();
     let ground_probe = ShapeCastConfig {
-        max_distance: probe_distance,
+        // Lift the cast origin to avoid starting in shallow contact penetration
+        // after Avian's positional correction; compensate travel to preserve reach.
+        max_distance: probe_distance * 2.0,
         target_distance: probe_distance * 0.5,
         compute_contact_on_penetration: true,
         ..default()
@@ -4828,7 +4744,7 @@ fn move_player_with_root_motion(
             motion.vertical_speed = output.projected_velocity.y;
             let ground_hit = spatial_query.cast_shape(
                 collider,
-                output.position,
+                output.position + Vec3::Y * probe_distance,
                 transform.rotation,
                 Dir3::NEG_Y,
                 &ground_probe,
@@ -4852,7 +4768,7 @@ fn move_player_with_root_motion(
         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let ground_hit = spatial_query.cast_shape(
             collider,
-            transform.translation,
+            transform.translation + Vec3::Y * probe_distance,
             transform.rotation,
             Dir3::NEG_Y,
             &ground_probe,
