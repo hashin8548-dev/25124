@@ -298,6 +298,7 @@ fn refresh_terrain_surfaces(
 
     let revision = block_world.revision();
     let dirty_columns = block_world.dirty_columns().collect::<Vec<_>>();
+    let mut refresh_failed = false;
     for (entity, mut root) in &mut roots {
         if root.block_revision == revision {
             continue;
@@ -320,6 +321,7 @@ fn refresh_terrain_surfaces(
         let (surfaces, collider_mesh) =
             build_terrain_meshes(&root.data, &block_world, &config, *grid, &parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
+            refresh_failed = true;
             continue;
         };
 
@@ -348,7 +350,11 @@ fn refresh_terrain_surfaces(
         commands.entity(entity).insert(collider);
         root.block_revision = revision;
     }
-    block_world.clear_dirty_columns();
+    // Keep dirty coordinates until every intersecting resident chunk has rebuilt. A
+    // transient collider failure must not make an edit disappear from the next refresh pass.
+    if !refresh_failed {
+        block_world.clear_dirty_columns();
+    }
 }
 
 fn clear_terrain(
@@ -465,13 +471,20 @@ fn build_terrain_meshes(
             .map_or(1.0, |definition| definition.textures.texture_scale_m);
         let mut uvs = Vec::with_capacity(129 * 129);
         let absolute_origin = grid.origin_absolute_world_units();
+        let cell_size = grid.cell_size_world_units();
+        let chunk_origin_x =
+            absolute_origin.x + data.start_cell[0] as f64 * cell_size;
+        let chunk_origin_z =
+            absolute_origin.z + data.start_cell[1] as f64 * cell_size;
         for z in 0..=128 {
             for x in 0..=128 {
-                let world_x = absolute_origin.x
-                    + (data.start_cell[0] + x as i64) as f64 * grid.cell_size_world_units();
-                let world_z = absolute_origin.z
-                    + (data.start_cell[1] + z as i64) as f64 * grid.cell_size_world_units();
-                uvs.push(world_aligned_uv(world_x, world_z, texture_scale_m));
+                uvs.push(world_aligned_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    x as f64 * cell_size,
+                    z as f64 * cell_size,
+                    texture_scale_m,
+                ));
             }
         }
 
@@ -487,15 +500,25 @@ fn build_terrain_meshes(
     (surface_meshes, collider)
 }
 
-fn world_aligned_uv(world_x: f64, world_z: f64, texture_scale_m: f32) -> [f32; 2] {
+/// Return unwrapped local UV distances in metres. Only the chunk origin is reduced modulo
+/// the texture period; per-vertex UVs then increase continuously so GPU interpolation never
+/// crosses a modulo discontinuity inside a triangle. StandardMaterial's uv_transform applies
+/// the reciprocal period and the repeating sampler supplies the wrap.
+fn world_aligned_uv(
+    chunk_origin_x: f64,
+    chunk_origin_z: f64,
+    local_x: f64,
+    local_z: f64,
+    texture_scale_m: f32,
+) -> [f32; 2] {
     let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
         f64::from(texture_scale_m)
     } else {
         1.0
     };
     [
-        world_x.rem_euclid(period) as f32,
-        world_z.rem_euclid(period) as f32,
+        (chunk_origin_x.rem_euclid(period) + local_x) as f32,
+        (chunk_origin_z.rem_euclid(period) + local_z) as f32,
     ]
 }
 
@@ -533,31 +556,48 @@ mod tests {
 
     #[test]
     fn world_aligned_uvs_match_on_shared_chunk_edges() {
-        let scale = 0.8;
-        let left_edge = world_aligned_uv(32.0, -17.25, scale);
-        let right_edge = world_aligned_uv(32.0, -17.25, scale);
-        assert_eq!(left_edge, right_edge);
+        let scale = 0.8_f32;
+        let left_edge = world_aligned_uv(0.0, -17.25, 32.0, 0.0, scale);
+        let right_edge = world_aligned_uv(32.0, -17.25, 0.0, 0.0, scale);
+        for axis in 0..2 {
+            let left_phase = (left_edge[axis] / scale).rem_euclid(1.0);
+            let right_phase = (right_edge[axis] / scale).rem_euclid(1.0);
+            assert!((left_phase - right_phase).abs() < 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn world_aligned_uvs_remain_continuous_across_texture_repeat_boundaries() {
+        let scale = 0.8_f32;
+        let before = world_aligned_uv(0.75, -0.25, 0.0, 0.0, scale);
+        let after = world_aligned_uv(0.75, -0.25, 0.25, 0.0, scale);
+        assert!((after[0] - before[0] - 0.25).abs() < 1.0e-6);
+        assert!(after[0] > before[0]);
     }
 
     #[test]
     fn world_aligned_uvs_match_the_material_uv_transform() {
         let scale = 0.8_f32;
-        let raw = world_aligned_uv(32.0, -17.25, scale);
+        let raw = world_aligned_uv(32.0, -17.25, 0.5, 0.25, scale);
         let shader_uv = [raw[0] / scale, raw[1] / scale];
         let expected = [
-            (32.0_f64 / f64::from(scale)).rem_euclid(1.0) as f32,
-            (-17.25_f64 / f64::from(scale)).rem_euclid(1.0) as f32,
+            ((32.0_f64.rem_euclid(f64::from(scale)) + 0.5)
+                / f64::from(scale))
+                .rem_euclid(1.0) as f32,
+            ((-17.25_f64.rem_euclid(f64::from(scale)) + 0.25)
+                / f64::from(scale))
+                .rem_euclid(1.0) as f32,
         ];
-        assert!((shader_uv[0] - expected[0]).abs() < 1.0e-6);
-        assert!((shader_uv[1] - expected[1]).abs() < 1.0e-6);
+        assert!((shader_uv[0].rem_euclid(1.0) - expected[0]).abs() < 1.0e-6);
+        assert!((shader_uv[1].rem_euclid(1.0) - expected[1]).abs() < 1.0e-6);
     }
 
     #[test]
     fn world_aligned_uvs_repeat_consistently_at_negative_coordinates() {
-        let a = world_aligned_uv(-0.25, -1.0, 0.8);
-        let b = world_aligned_uv(0.55, -0.2, 0.8);
-        assert!((a[0] - b[0]).abs() < 1.0e-6);
-        assert!((a[1] - b[1]).abs() < 1.0e-6);
+        let a = world_aligned_uv(-0.25, -1.0, 0.0, 0.0, 0.8);
+        let b = world_aligned_uv(0.55, -0.2, 0.0, 0.0, 0.8);
+        assert!((a[0] / 0.8 - b[0] / 0.8).rem_euclid(1.0).abs() < 1.0e-6);
+        assert!((a[1] / 0.8 - b[1] / 0.8).rem_euclid(1.0).abs() < 1.0e-6);
     }
 
     #[test]
