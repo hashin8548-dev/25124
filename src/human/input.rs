@@ -56,10 +56,7 @@ pub fn update_human_controls(
     else {
         return;
     };
-    if matches!(
-        runtime.mode,
-        HumanControlMode::Recovering | HumanControlMode::Ragdoll
-    ) {
+    if runtime.mode == HumanControlMode::Recovering {
         return;
     }
     let Ok((root_transform, root_velocity)) = root.single() else {
@@ -134,7 +131,21 @@ pub fn update_human_controls(
         .action(settings.controls.jump.as_str())
         .map_or(0.0, |action| action.duration_seconds);
 
-    let (selected, apply_wall_grip) = if crouching {
+    let (selected, apply_wall_grip) = if runtime.mode == HumanControlMode::Ragdoll {
+        if crouching {
+            if horizontal_input {
+                (Some((settings.controls.crouch.as_str(), backwards && settings.controls.crouch_backwards_reverse)), false)
+            } else {
+                (Some((settings.controls.crouched_idle.as_str(), false)), false)
+            }
+        } else if shift && run_input && !key_s {
+            (Some((settings.controls.run.as_str(), false)), false)
+        } else if horizontal_input {
+            (Some((settings.controls.walk.as_str(), backwards && settings.controls.walk_backwards_reverse)), false)
+        } else {
+            (Some((settings.controls.idle.as_str(), false)), false)
+        }
+    } else if crouching {
         if horizontal_input {
             (
                 Some((
@@ -205,7 +216,15 @@ pub fn update_human_controls(
                     runtime.interruption_reason = None;
                 }
             }
-            HumanControlMode::Recovering | HumanControlMode::Ragdoll => {}
+            HumanControlMode::Recovering => {}
+            HumanControlMode::Ragdoll => {
+                if horizontal_input || crouching || jump_pressed {
+                    action_state.select(available_action, available_action == action && reverse);
+                    runtime.mode = HumanControlMode::Tracking;
+                    runtime.interrupted_action = None;
+                    runtime.interruption_reason = None;
+                }
+            }
         }
     }
     action_state.wall_grip_active = apply_wall_grip && wall_ahead;
