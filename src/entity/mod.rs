@@ -4609,7 +4609,6 @@ mod tests {
     }
 
     #[test]
-    fn action_matrices_are_read_as_row_major_transforms() {    #[test]
     fn one_shot_track_sampling_clamps_at_the_authored_endpoint() {
         let matrix = |translation: Vec3| {
             Mat4::from_translation(translation)
@@ -4778,6 +4777,8 @@ mod tests {
     }
 
 
+    #[test]
+    fn action_matrices_are_read_as_row_major_transforms() {
         let matrix = [
             1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 1.0,
         ];
