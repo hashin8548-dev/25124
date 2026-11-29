@@ -3317,6 +3317,8 @@ fn spawn_player(
                 transition_elapsed_s: 0.0,
                 transition_from_root_velocity_local: Vec3::ZERO,
                 last_root_velocity_local: Vec3::ZERO,
+                looping: true,
+                root_motion_enabled: true,
                 active_action: None,
             },
         ))
@@ -3617,11 +3619,8 @@ fn begin_animation_transition(
         return;
     }
 
-    let source_is_looping = clock.active_action.is_none();
-    let source_root_motion_enabled = clock
-        .active_action
-        .as_ref()
-        .is_none_or(|action| action.apply_root_motion);
+    let source_is_looping = clock.looping;
+    let source_root_motion_enabled = clock.root_motion_enabled;
     let was_transitioning =
         animation_transition_is_active(clock, config.locomotion.transition_duration_s);
     if was_transitioning {
@@ -3756,6 +3755,129 @@ fn requested_animation_action<'a>(
                 .cmp(&a.priority)
                 .then_with(|| a.name.cmp(&b.name))
         })
+}
+
+fn reset_fall_timers(motion: &mut PlayerMotion) {
+    motion.fall_elapsed_s = 0.0;
+    motion.fall_animation_elapsed_s = 0.0;
+    motion.fall_animation_started = false;
+}
+
+fn advance_fall_animation_state(
+    motion: &mut PlayerMotion,
+    dt: f32,
+    fall_start_delay_s: f32,
+    landing_min_fall_animation_s: f32,
+) -> FallAnimationTransition {
+    if motion.fly_enabled {
+        reset_fall_timers(motion);
+        return FallAnimationTransition::None;
+    }
+    if motion.grounded {
+        let should_land = motion.fall_animation_started
+            && motion.fall_animation_elapsed_s > landing_min_fall_animation_s;
+        reset_fall_timers(motion);
+        return if should_land {
+            FallAnimationTransition::Landed
+        } else {
+            FallAnimationTransition::None
+        };
+    }
+    if motion.vertical_speed >= 0.0 {
+        reset_fall_timers(motion);
+        return FallAnimationTransition::None;
+    }
+    if motion.fall_animation_started {
+        motion.fall_animation_elapsed_s += dt.max(0.0);
+        FallAnimationTransition::None
+    } else {
+        motion.fall_elapsed_s += dt.max(0.0);
+        if motion.fall_elapsed_s > fall_start_delay_s {
+            motion.fall_animation_started = true;
+            motion.fall_animation_elapsed_s = 0.0;
+            FallAnimationTransition::Started
+        } else {
+            FallAnimationTransition::None
+        }
+    }
+}
+
+fn internal_animation_action(name: &str, clip: &str, priority: u8) -> AnimationActionBinding {
+    AnimationActionBinding {
+        name: name.to_owned(),
+        clip: clip.to_owned(),
+        key: String::new(),
+        priority,
+        interruptible: true,
+        apply_root_motion: false,
+        track_camera_aim: true,
+    }
+}
+
+fn start_animation_action(
+    player_entity: Entity,
+    clock: &mut AnimationClock,
+    config: &ControllerConfig,
+    motion: &PlayerMotion,
+    bones: &Query<(&RigBone, &Transform), Without<PlayerCharacter>>,
+    action: AnimationActionBinding,
+) -> Option<AnimationActionBinding> {
+    begin_animation_transition(player_entity, clock, config, motion, bones);
+    let interrupted = clock.active_action.take();
+    clock.active_action = Some(action.clone());
+    clock.clip = action.clip;
+    clock.phase = 0.0;
+    clock.reverse = false;
+    clock.looping = false;
+    clock.root_motion_enabled = action.apply_root_motion;
+    clock.track_camera_aim = action.track_camera_aim;
+    interrupted
+}
+
+fn advance_stationary_transition(
+    clock: &mut AnimationClock,
+    dt: f32,
+    transition_duration_s: f32,
+) {
+    if dt <= 0.0 {
+        return;
+    }
+    if clock.transition_from_clip.is_some() && clock.transition_from_looping {
+        clock.transition_from_phase += if clock.transition_from_reverse {
+            -dt
+        } else {
+            dt
+        };
+    }
+    if animation_transition_is_active(clock, transition_duration_s) {
+        clock.transition_elapsed_s += dt;
+    }
+}
+
+fn update_head_aim(
+    config: &ControllerConfig,
+    clock: &AnimationClock,
+    motion: &mut PlayerMotion,
+    camera_yaw: f32,
+    camera_pitch: f32,
+    dt: f32,
+) {
+    let target_aim = if clock.track_camera_aim {
+        Vec2::new(
+            shortest_angle(clock.body_yaw, camera_yaw).clamp(
+                -config.head_aim.max_yaw_degrees.to_radians(),
+                config.head_aim.max_yaw_degrees.to_radians(),
+            ),
+            camera_pitch.clamp(
+                -config.head_aim.max_pitch_down_degrees.to_radians(),
+                config.head_aim.max_pitch_up_degrees.to_radians(),
+            ),
+        )
+    } else {
+        Vec2::ZERO
+    };
+    let aim_alpha = 1.0 - (-config.head_aim.smoothing * dt).exp();
+    motion.aim_angles = motion.aim_angles.lerp(target_aim, aim_alpha);
 }
 
 fn blend_animation_pose(from: Transform, to: Transform, weight: f32) -> Transform {
@@ -4265,11 +4387,8 @@ fn animate_bones(
             &bone.name,
             bone.rest_transform,
             clock.phase,
-            clock.active_action.is_none(),
-            clock
-                .active_action
-                .as_ref()
-                .is_none_or(|action| action.apply_root_motion),
+            clock.looping,
+            clock.root_motion_enabled,
         );
         let pose = if animation_transition_is_active(clock, config.locomotion.transition_duration_s)
         {
@@ -4924,11 +5043,14 @@ mod tests {
             transition_elapsed_s: 0.0,
             transition_from_root_velocity_local: Vec3::ZERO,
             last_root_velocity_local: Vec3::ZERO,
+            looping: true,
+            root_motion_enabled: true,
             active_action: None,
         };
         let motion = PlayerMotion {
             vertical_speed: 0.0,
             aim_angles: Vec2::new(0.35, -0.2),
+            ..default()
         };
         let base_rotation = Quat::from_rotation_y(0.4);
         let head_weight = config
