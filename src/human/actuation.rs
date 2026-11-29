@@ -426,9 +426,9 @@ pub fn drive_human_action_pose(
 mod tests {
     use super::{
         BodyAngularState, HumanActionState, HumanLocomotionSettings, JointMotorTuning,
-        joint_relative_pd_torque, project_joint_motor_torque,
+        joint_relative_pd_torque, project_joint_motor_torque, root_motion_pd_force,
     };
-    use bevy::prelude::{Quat, Vec3};
+    use bevy::{math::DVec3, prelude::{Quat, Vec3}};
 
     #[test]
     fn root_motion_servo_tracks_authored_vertical_displacement_with_a_finite_force_cap() {
