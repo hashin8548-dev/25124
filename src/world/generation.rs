@@ -283,7 +283,10 @@ mod tests {
             .unwrap();
         let chunk = generate_platform_chunk(center, &recipe).unwrap();
         assert_eq!(chunk.layers[0].y, 0);
-        assert_eq!(chunk.voxel_size_m, human_spawn_surface_height_m(Some(&recipe)));
+        assert_eq!(
+            chunk.voxel_size_m,
+            human_spawn_surface_height_m(Some(&recipe))
+        );
     }
 
     #[test]
