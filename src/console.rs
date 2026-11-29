@@ -144,9 +144,7 @@ fn handle_console_keyboard(
     mut block_world: ResMut<BlockWorld>,
 ) {
     for event in keyboard.read() {
-        if event.state != ButtonState::Pressed
-            || *mode.get() != AppMode::Simulation
-            || menu.visible
+        if event.state != ButtonState::Pressed || *mode.get() != AppMode::Simulation || menu.visible
         {
             continue;
         }
@@ -250,13 +248,8 @@ fn execute_time_command<'a>(
 }
 
 fn format_world_time(clock: &EnvironmentClock) -> String {
-    let total_minutes =
-        ((clock.local_hour() + 6.0).rem_euclid(24.0) * 60.0).round() as u32;
-    format!(
-        "{:02}:{:02}",
-        (total_minutes / 60) % 24,
-        total_minutes % 60
-    )
+    let total_minutes = ((clock.local_hour() + 6.0).rem_euclid(24.0) * 60.0).round() as u32;
+    format!("{:02}:{:02}", (total_minutes / 60) % 24, total_minutes % 60)
 }
 
 fn execute_tickrate_command<'a>(
@@ -333,14 +326,20 @@ fn execute_fill_command<'a>(
     let max_x = x1.max(x2);
     let min_z = z1.min(z2);
     let max_z = z1.max(z2);
-    let Ok((min_cell_x, max_cell_x)) =
-        world_metre_range_to_cells(min_x, max_x, grid.origin_absolute_world_units().x, grid.cell_size_world_units())
-    else {
+    let Ok((min_cell_x, max_cell_x)) = world_metre_range_to_cells(
+        min_x,
+        max_x,
+        grid.origin_absolute_world_units().x,
+        grid.cell_size_world_units(),
+    ) else {
         return "Fill X coordinates are outside the supported world-grid range.".to_owned();
     };
-    let Ok((min_cell_z, max_cell_z)) =
-        world_metre_range_to_cells(min_z, max_z, grid.origin_absolute_world_units().z, grid.cell_size_world_units())
-    else {
+    let Ok((min_cell_z, max_cell_z)) = world_metre_range_to_cells(
+        min_z,
+        max_z,
+        grid.origin_absolute_world_units().z,
+        grid.cell_size_world_units(),
+    ) else {
         return "Fill Z coordinates are outside the supported world-grid range.".to_owned();
     };
 
@@ -349,14 +348,10 @@ fn execute_fill_command<'a>(
         block_id: block_id.clone(),
         mass_units,
     };
-    match block_world.fill_rectangle(
-        (min_cell_x, min_cell_z),
-        (max_cell_x, max_cell_z),
-        &parcel,
-    ) {
-        Ok(columns) => format!(
-            "Filled {columns} surface columns with {block_id} ({layers} layer(s) each)."
-        ),
+    match block_world.fill_rectangle((min_cell_x, min_cell_z), (max_cell_x, max_cell_z), &parcel) {
+        Ok(columns) => {
+            format!("Filled {columns} surface columns with {block_id} ({layers} layer(s) each).")
+        }
         Err(error) => format!("Fill failed: {error}"),
     }
 }
@@ -378,13 +373,11 @@ fn world_metre_range_to_cells(
     }
 
     let minimum_cell = ((minimum_m as f64 - origin_m) / cell_size_m).floor();
-    let maximum_exclusive_cell =
-        (((maximum_m as f64 + 1.0) - origin_m) / cell_size_m).ceil();
+    let maximum_exclusive_cell = (((maximum_m as f64 + 1.0) - origin_m) / cell_size_m).ceil();
     let maximum_cell = maximum_exclusive_cell - 1.0;
     const I64_MAX_EXCLUSIVE_AS_F64: f64 = 9_223_372_036_854_775_808.0;
     let valid_cell = |value: f64| {
-        value.is_finite()
-            && (i64::MIN as f64..I64_MAX_EXCLUSIVE_AS_F64).contains(&value)
+        value.is_finite() && (i64::MIN as f64..I64_MAX_EXCLUSIVE_AS_F64).contains(&value)
     };
     if !valid_cell(minimum_cell) || !valid_cell(maximum_cell) {
         return Err("world-metre range exceeds grid-coordinate precision".to_owned());
