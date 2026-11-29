@@ -169,8 +169,14 @@ mod tests {
     #[test]
     fn region_coordinates_have_checked_integer_neighbour_arithmetic() {
         let region = GridRegionCoord::new(-1, 2, 3);
-        assert_eq!(region.checked_add([1, -1, 0]), Some(GridRegionCoord::new(0, 1, 3)));
-        assert_eq!(GridRegionCoord::new(i64::MAX, 0, 0).checked_add([1, 0, 0]), None);
+        assert_eq!(
+            region.checked_add([1, -1, 0]),
+            Some(GridRegionCoord::new(0, 1, 3))
+        );
+        assert_eq!(
+            GridRegionCoord::new(i64::MAX, 0, 0).checked_add([1, 0, 0]),
+            None
+        );
     }
 
     #[test]
