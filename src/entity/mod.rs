@@ -4280,7 +4280,9 @@ fn update_player_controller(
 
         // Manual actions are suppressed during descent. The F flight toggle above
         // remains available and switches immediately to the flight controller.
-        if !falling && let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+        if !falling
+            && let Some(requested) = requested_animation_action(&keys, &config.action_bindings)
+        {
             let may_start = clock
                 .active_action
                 .as_ref()
