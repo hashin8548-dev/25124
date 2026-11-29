@@ -442,7 +442,7 @@ fn complete_texture_loads(
         output.materials.insert(id.clone(), material);
     }
 
-    for id in config.blocks.blocks.keys() {
+    for (id, definition) in &config.blocks.blocks {
         if output.materials.contains_key(id) {
             continue;
         }
