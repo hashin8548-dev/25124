@@ -201,6 +201,8 @@ pub struct HumanBalanceSettings {
     pub foot_forward_offset_m: f32,
     pub foot_backward_offset_m: f32,
     pub foot_half_width_m: f32,
+    /// Vertical thickness of the massless sole collider attached to each lower leg.
+    pub foot_collider_thickness_m: f32,
     pub probe_origin_height_m: f32,
     pub probe_distance_m: f32,
     pub contact_slop_m: f32,
@@ -506,6 +508,8 @@ impl HumanPhysicsSettings {
                 && source.balance.foot_backward_offset_m >= 0.0
                 && source.balance.foot_half_width_m.is_finite()
                 && source.balance.foot_half_width_m > 0.0
+                && source.balance.foot_collider_thickness_m.is_finite()
+                && (0.02..=0.12).contains(&source.balance.foot_collider_thickness_m)
                 && source.balance.probe_origin_height_m.is_finite()
                 && source.balance.probe_origin_height_m > 0.0
                 && source.balance.probe_distance_m.is_finite()
@@ -837,6 +841,26 @@ fn segment_segment_distance(
     first_point.distance(second_point)
 }
 
+
+/// Computes a lower-leg-local sole-pad transform. The pad bottom aligns with the
+/// lower-leg capsule's distal extent, and its footprint matches the ground-probe patch.
+fn foot_support_pad_local_translation(
+    bone_length_m: f32,
+    center_offset_bone_m: Vec3,
+    collider_radius_m: f32,
+    settings: &HumanBalanceSettings,
+    frame: f32,
+) -> Vec3 {
+    let ankle_local = -center_offset_bone_m * frame + Vec3::Y * bone_length_m * frame;
+    let half_thickness = settings.foot_collider_thickness_m * frame * 0.5;
+    Vec3::new(
+        ankle_local.x,
+        collider_radius_m - half_thickness,
+        ankle_local.z
+            - (settings.foot_forward_offset_m - settings.foot_backward_offset_m) * frame * 0.5,
+    )
+}
+
 fn body_collision_layers(
     rig: &HumanRig,
     poses: &BTreeMap<String, super::rig::HumanBonePose>,
@@ -1043,6 +1067,42 @@ pub fn spawn_human_player(
                 ..default()
             },
         ));
+        if name == "Leg_L" || name == "Leg_R" {
+            let bone = rig.bone(name).expect("validated leg body track exists");
+            let geometry = bone
+                .collision_geometry
+                .as_ref()
+                .expect("validated leg collision geometry exists");
+            let frame = settings.stats.frame;
+            let foot_width = settings.balance.foot_half_width_m * 2.0 * frame;
+            let foot_depth = (settings.balance.foot_forward_offset_m
+                + settings.balance.foot_backward_offset_m)
+                * frame;
+            let foot_thickness = settings.balance.foot_collider_thickness_m * frame;
+            let foot_local_translation = foot_support_pad_local_translation(
+                bone.length_m,
+                Vec3::from_array(geometry.center_offset_bone_m),
+                pose.collision.radius_m,
+                &settings.balance,
+                frame,
+            );
+
+            // The lower-leg body remains the only rigid body. This massless child
+            // collider supplies a broad physical sole using the same footprint as
+            // the virtual support probes; it does not add a new articulated foot joint.
+            body_commands.with_children(|children| {
+                children.spawn((
+                    Name::new(format!("Human::{name}::FootSupport")),
+                    Collider::cuboid(foot_width, foot_thickness, foot_depth),
+                    ColliderDensity::ZERO,
+                    collision_layers[name].clone(),
+                    Friction::new(settings.dynamic_friction)
+                        .with_static_coefficient(settings.static_friction),
+                    Restitution::new(settings.restitution),
+                    Transform::from_translation(foot_local_translation),
+                ));
+            });
+        }
         if name == "Root" {
             // Keep the physics root valid as a Bevy transform-hierarchy parent for the
             // skinned scene attached below it.
@@ -1314,6 +1374,46 @@ mod tests {
             "pose_driven_leg_extension"
         );
         assert_eq!(settings.temporary_assists.jump_launch.strength, 2.0);
+    }
+
+    #[test]
+    fn foot_support_pad_matches_the_probe_footprint_and_leg_sole() {
+        let rig = HumanRig::load(Path::new("data")).unwrap();
+        let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
+        let bone = rig.bone("Leg_L").unwrap();
+        let geometry = bone.collision_geometry.as_ref().unwrap();
+        let frame = settings.stats.frame;
+        let radius = geometry.radius_m * frame;
+        let center = super::foot_support_pad_local_translation(
+            bone.length_m,
+            Vec3::from_array(geometry.center_offset_bone_m),
+            radius,
+            &settings.balance,
+            frame,
+        );
+        let half_thickness = settings.balance.foot_collider_thickness_m * frame * 0.5;
+        assert!((center.y + half_thickness - radius).abs() < 1.0e-6);
+
+        let ankle = -Vec3::from_array(geometry.center_offset_bone_m) * frame
+            + Vec3::Y * (bone.length_m * frame);
+        let half_depth = (settings.balance.foot_forward_offset_m
+            + settings.balance.foot_backward_offset_m)
+            * frame
+            * 0.5;
+        let front_edge = center.z - half_depth;
+        let rear_edge = center.z + half_depth;
+        assert!(
+            (front_edge
+                - (ankle.z - settings.balance.foot_forward_offset_m * frame))
+                .abs()
+                < 1.0e-6
+        );
+        assert!(
+            (rear_edge
+                - (ankle.z + settings.balance.foot_backward_offset_m * frame))
+                .abs()
+                < 1.0e-6
+        );
     }
 
     #[test]
