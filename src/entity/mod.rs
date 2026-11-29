@@ -9,7 +9,7 @@ use avian3d::{
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
         Collider, CustomPositionIntegration, MoveAndSlide, MoveAndSlideConfig,
-        MoveAndSlideHitResponse, RigidBody, SpatialQueryFilter,
+        MoveAndSlideHitResponse, RigidBody, ShapeCastConfig, SpatialQueryFilter,
     },
 };
 use bevy::{
@@ -85,6 +85,8 @@ struct AnimationClock {
     transition_elapsed_s: f32,
     transition_from_root_velocity_local: Vec3,
     last_root_velocity_local: Vec3,
+    looping: bool,
+    root_motion_enabled: bool,
     active_action: Option<AnimationActionBinding>,
 }
 
@@ -92,6 +94,18 @@ struct AnimationClock {
 struct PlayerMotion {
     vertical_speed: f32,
     aim_angles: Vec2,
+    grounded: bool,
+    fly_enabled: bool,
+    fall_elapsed_s: f32,
+    fall_animation_elapsed_s: f32,
+    fall_animation_started: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallAnimationTransition {
+    None,
+    Started,
+    Landed,
 }
 
 #[derive(Component)]
@@ -121,6 +135,7 @@ struct ControllerConfig {
     model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
+    air_movement: AirMovementSettings,
     action_bindings: Vec<AnimationActionBinding>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
@@ -138,6 +153,7 @@ struct ControllerFile {
     model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
+    air_movement: AirMovementSettings,
     action_bindings: Vec<AnimationActionBinding>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
@@ -156,6 +172,7 @@ impl Default for ControllerFile {
             model: defaults.model,
             input: defaults.input,
             locomotion: defaults.locomotion,
+            air_movement: defaults.air_movement,
             action_bindings: defaults.action_bindings,
             root_motion: defaults.root_motion,
             head_aim: defaults.head_aim,
@@ -178,7 +195,7 @@ struct PlayerSettings {
 impl Default for PlayerSettings {
     fn default() -> Self {
         Self {
-            spawn_position_m: [0.0, 0.0, 0.0],
+            spawn_position_m: [0.0, 2.5, 0.0],
             capsule_radius_m: 0.32,
             capsule_height_m: 2.0,
             gravity_m_s2: 9.81,
@@ -253,6 +270,9 @@ struct InputSettings {
     left: String,
     right: String,
     run: String,
+    jump: String,
+    sneak: String,
+    fly: String,
 }
 
 impl Default for InputSettings {
@@ -263,6 +283,9 @@ impl Default for InputSettings {
             left: "a".to_owned(),
             right: "d".to_owned(),
             run: "shift".to_owned(),
+            jump: "space".to_owned(),
+            sneak: "control".to_owned(),
+            fly: "f".to_owned(),
         }
     }
 }
@@ -273,12 +296,15 @@ struct LocomotionSettings {
     idle_clip: String,
     walk_clip: String,
     run_clip: String,
+    sneak_idle_clip: String,
+    sneak_clip: String,
     idle_tracks_camera_aim: bool,
     transition_duration_s: f32,
     direction_deadzone: f32,
     sectors: Vec<DirectionSectorDefinition>,
     walk_sectors: BTreeMap<String, MovementRule>,
     run_sectors: BTreeMap<String, MovementRule>,
+    sneak_sectors: BTreeMap<String, MovementRule>,
 }
 
 impl Default for LocomotionSettings {
@@ -287,12 +313,53 @@ impl Default for LocomotionSettings {
             idle_clip: "idle".to_owned(),
             walk_clip: "walk".to_owned(),
             run_clip: "run".to_owned(),
+            sneak_idle_clip: "kneel".to_owned(),
+            sneak_clip: "sneak".to_owned(),
             idle_tracks_camera_aim: true,
             transition_duration_s: 0.18,
             direction_deadzone: 0.15,
             sectors: default_direction_sectors(),
             walk_sectors: default_walk_rules(),
             run_sectors: default_run_rules(),
+            sneak_sectors: default_sneak_rules(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AirMovementSettings {
+    jump_clip: String,
+    fall_clip: String,
+    landing_clip: String,
+    fly_idle_clip: String,
+    fly_forward_clip: String,
+    fly_backward_clip: String,
+    fall_start_delay_s: f32,
+    landing_min_fall_animation_s: f32,
+    jump_impulse_m_s: f32,
+    fly_horizontal_speed_m_s: f32,
+    fly_vertical_speed_m_s: f32,
+    ground_probe_distance_m: f32,
+    ground_max_angle_degrees: f32,
+}
+
+impl Default for AirMovementSettings {
+    fn default() -> Self {
+        Self {
+            jump_clip: "jump".to_owned(),
+            fall_clip: "fall".to_owned(),
+            landing_clip: "landing".to_owned(),
+            fly_idle_clip: "fly".to_owned(),
+            fly_forward_clip: "creative_fly_forward".to_owned(),
+            fly_backward_clip: "creative_fly_backward".to_owned(),
+            fall_start_delay_s: 1.0,
+            landing_min_fall_animation_s: 1.0,
+            jump_impulse_m_s: 6.5,
+            fly_horizontal_speed_m_s: 6.0,
+            fly_vertical_speed_m_s: 4.0,
+            ground_probe_distance_m: 0.08,
+            ground_max_angle_degrees: 48.0,
         }
     }
 }
@@ -370,6 +437,27 @@ fn default_walk_rules() -> BTreeMap<String, MovementRule> {
         ("backward_left", rule(true, true, true)),
         ("left", rule(false, false, false)),
         ("forward_left", rule(false, false, true)),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
+}
+
+fn default_sneak_rules() -> BTreeMap<String, MovementRule> {
+    let rule = |reverse_playback, face_opposite_travel| MovementRule {
+        reverse_playback,
+        face_opposite_travel,
+        track_camera_aim: true,
+    };
+    [
+        ("forward", rule(false, false)),
+        ("forward_right", rule(false, false)),
+        ("right", rule(false, false)),
+        ("backward_right", rule(true, true)),
+        ("backward", rule(true, true)),
+        ("backward_left", rule(true, true)),
+        ("left", rule(false, false)),
+        ("forward_left", rule(false, false)),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -654,6 +742,7 @@ impl Default for ControllerConfig {
             model: ModelSettings::default(),
             input: InputSettings::default(),
             locomotion: LocomotionSettings::default(),
+            air_movement: AirMovementSettings::default(),
             action_bindings: Vec::new(),
             root_motion: RootMotionSettings::default(),
             head_aim: HeadAimSettings::default(),
@@ -706,6 +795,7 @@ impl ControllerConfig {
             model: file.model,
             input: file.input,
             locomotion: file.locomotion,
+            air_movement: file.air_movement,
             action_bindings: file.action_bindings,
             root_motion: file.root_motion,
             head_aim: file.head_aim,
