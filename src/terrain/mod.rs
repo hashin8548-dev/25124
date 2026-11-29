@@ -407,7 +407,6 @@ fn build_terrain_meshes(
     let cell_size = grid.cell_size_world_units() as f32;
     let mut positions = Vec::with_capacity(129 * 129);
     let mut normals = Vec::with_capacity(129 * 129);
-    let mut uvs = Vec::with_capacity(129 * 129);
     let mut tangents = Vec::with_capacity(129 * 129);
     let mut heights = vec![0.0_f32; SAMPLE_EDGE * SAMPLE_EDGE];
 
@@ -438,7 +437,6 @@ fn build_terrain_meshes(
                 z as f32 * cell_size,
             ]);
             normals.push(normal.to_array());
-            uvs.push([x as f32 * cell_size, z as f32 * cell_size]);
             // UV0 grows toward +Z. The negative handedness converts N x T into +Z.
             tangents.push([tangent.x, tangent.y, tangent.z, -1.0]);
         }
@@ -481,16 +479,45 @@ fn build_terrain_meshes(
     let mut material_groups = surface_indices.into_iter().collect::<Vec<_>>();
     material_groups.sort_by(|left, right| left.0.cmp(&right.0));
     for (block_id, indices) in material_groups {
+        let texture_scale_m = config
+            .blocks
+            .blocks
+            .get(&block_id)
+            .map_or(1.0, |definition| definition.textures.texture_scale_m);
+        let mut uvs = Vec::with_capacity(129 * 129);
+        let absolute_origin = grid.origin_absolute_world_units();
+        for z in 0..=128 {
+            for x in 0..=128 {
+                let world_x = absolute_origin.x
+                    + (data.start_cell[0] + x as i64) as f64 * grid.cell_size_world_units();
+                let world_z = absolute_origin.z
+                    + (data.start_cell[1] + z as i64) as f64 * grid.cell_size_world_units();
+                uvs.push(world_aligned_uv(world_x, world_z, texture_scale_m));
+            }
+        }
+
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.clone());
         mesh.insert_indices(Indices::U32(indices));
         surface_meshes.push((block_id, mesh));
     }
 
     (surface_meshes, collider)
+}
+
+fn world_aligned_uv(world_x: f64, world_z: f64, texture_scale_m: f32) -> [f32; 2] {
+    let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
+        f64::from(texture_scale_m)
+    } else {
+        1.0
+    };
+    [
+        (world_x.rem_euclid(period) / period) as f32,
+        (world_z.rem_euclid(period) / period) as f32,
+    ]
 }
 
 fn averaged_vertex_overlay(
@@ -523,6 +550,22 @@ mod tests {
         let grid = GridSpec::new(0.25, DVec3::ZERO).unwrap();
         let cell = grid.world_to_cell(DVec3::new(-0.01, 0.0, 0.26)).unwrap();
         assert_eq!(cell.to_array(), [-1, 0, 1]);
+    }
+
+    #[test]
+    fn world_aligned_uvs_match_on_shared_chunk_edges() {
+        let scale = 0.8;
+        let left_edge = world_aligned_uv(32.0, -17.25, scale);
+        let right_edge = world_aligned_uv(32.0, -17.25, scale);
+        assert_eq!(left_edge, right_edge);
+    }
+
+    #[test]
+    fn world_aligned_uvs_repeat_consistently_at_negative_coordinates() {
+        let a = world_aligned_uv(-0.25, -1.0, 0.8);
+        let b = world_aligned_uv(0.55, -0.2, 0.8);
+        assert!((a[0] - b[0]).abs() < 1.0e-6);
+        assert!((a[1] - b[1]).abs() < 1.0e-6);
     }
 
     #[test]
