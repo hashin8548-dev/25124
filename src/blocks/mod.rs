@@ -773,9 +773,6 @@ fn procedural_fallback_material(
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
-        uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
-            1.0 / definition.textures.texture_scale_m,
-        )),
         normal_map_texture: Some(normal),
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         depth_map: Some(depth),
