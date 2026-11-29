@@ -14,7 +14,7 @@ use bevy::{
 use crate::{
     blocks::{BlockMaterials, BlockWorld},
     camera::FreeFlyCamera,
-    config::RuntimeConfig,
+    config::{RuntimeConfig, WorldGeneration},
     engine::AppMode,
     grid::GridSpec,
     world::WorldOrigin,
@@ -30,9 +30,30 @@ struct TerrainChunkRoot {
     block_revision: u64,
 }
 
+#[derive(Clone, Debug)]
+struct TerrainConfigFingerprint {
+    world_id: String,
+    generation: WorldGeneration,
+    grid: GridSpec,
+}
+
+impl TerrainConfigFingerprint {
+    fn new(world_id: &str, generation: &WorldGeneration, grid: GridSpec) -> Self {
+        Self {
+            world_id: world_id.to_owned(),
+            generation: generation.clone(),
+            grid,
+        }
+    }
+
+    fn matches(&self, world_id: &str, generation: &WorldGeneration, grid: GridSpec) -> bool {
+        self.world_id == world_id && self.generation.eq(generation) && self.grid == grid
+    }
+}
+
 #[derive(Resource, Default)]
 struct TerrainStreamingState {
-    world_id: String,
+    fingerprint: Option<TerrainConfigFingerprint>,
     pending: HashMap<[i64; 2], Task<Result<TerrainChunkData, String>>>,
     ready: VecDeque<TerrainChunkData>,
     loaded: HashMap<[i64; 2], Entity>,
@@ -90,9 +111,19 @@ fn stream_terrain_chunks(
         return;
     };
 
-    if state.world_id != config.world.id {
+    // Generated meshes, queued results, worker tasks, and failed-coordinate cache entries
+    // are valid only for the exact world-generation recipe and absolute grid they sampled.
+    // Compare against an owned snapshot without cloning the recipe on every Update; clone only
+    // when a changed configuration requires invalidation.
+    if state.fingerprint.as_ref().is_none_or(|current| {
+        !current.matches(&config.world.id, generation, *grid)
+    }) {
         clear_terrain(&mut state, &mut commands, &roots);
-        state.world_id.clone_from(&config.world.id);
+        state.fingerprint = Some(TerrainConfigFingerprint::new(
+            &config.world.id,
+            generation,
+            *grid,
+        ));
     }
 
     let camera_local = camera.iter().next().map_or_else(
@@ -369,7 +400,7 @@ fn clear_terrain(
     state.ready.clear();
     state.loaded.clear();
     state.failed.clear();
-    state.world_id.clear();
+    state.fingerprint = None;
 }
 
 fn horizontal_distance_to_chunk(x: f64, z: f64, coord: [i64; 2], grid: GridSpec) -> f64 {
@@ -544,6 +575,66 @@ fn averaged_vertex_overlay(
 mod tests {
     use super::*;
     use bevy::math::DVec3;
+
+    fn test_natural_generation() -> WorldGeneration {
+        WorldGeneration::NaturalTerrain {
+            seed: 25_124,
+            biomes: vec![crate::config::TerrainBiomeDefinition {
+                id: "test".to_owned(),
+                priority: 1,
+                temperature_range: [-1.0, 1.0],
+                moisture_range: [-1.0, 1.0],
+                relief_scale: 1.0,
+                erosion_scale: 1.0,
+                cliff_scale: 1.0,
+                soil_depth_m: 2.0,
+                surface_block_id: "dirt".to_owned(),
+                rock_block_id: "stone".to_owned(),
+            }],
+            chunk_size_cells: 128,
+            base_height_m: 24.0,
+            height_amplitude_m: 52.0,
+            cliff_strength: 1.0,
+            erosion_strength: 1.0,
+        }
+    }
+
+    #[test]
+    fn terrain_config_fingerprint_detects_generation_and_grid_changes() {
+        let grid = GridSpec::new(0.25, DVec3::ZERO).unwrap();
+        let generation = test_natural_generation();
+        let fingerprint = TerrainConfigFingerprint::new("test-world", &generation, grid);
+
+        assert!(fingerprint.matches("test-world", &generation, grid));
+        assert!(!fingerprint.matches("different-world", &generation, grid));
+
+        let mut changed_seed = generation.clone();
+        let WorldGeneration::NaturalTerrain { seed, .. } = &mut changed_seed else {
+            unreachable!();
+        };
+        *seed += 1;
+        assert!(!fingerprint.matches("test-world", &changed_seed, grid));
+
+        let mut changed_biome = generation.clone();
+        let WorldGeneration::NaturalTerrain { biomes, .. } = &mut changed_biome else {
+            unreachable!();
+        };
+        biomes[0].soil_depth_m += 0.5;
+        assert!(!fingerprint.matches("test-world", &changed_biome, grid));
+
+        let mut removed_biome = generation.clone();
+        let WorldGeneration::NaturalTerrain { biomes, .. } = &mut removed_biome else {
+            unreachable!();
+        };
+        biomes.clear();
+        assert!(!fingerprint.matches("test-world", &removed_biome, grid));
+
+        let changed_cell_size = GridSpec::new(0.5, DVec3::ZERO).unwrap();
+        assert!(!fingerprint.matches("test-world", &generation, changed_cell_size));
+
+        let changed_origin = GridSpec::new(0.25, DVec3::new(32.0, 0.0, -16.0)).unwrap();
+        assert!(!fingerprint.matches("test-world", &generation, changed_origin));
+    }
 
     #[test]
     fn terrain_grid_uses_the_configured_quarter_unit_lattice() {

@@ -388,7 +388,7 @@ pub struct BlockTextureDefinition {
 }
 
 /// Climate and landform profile selected by absolute-world temperature and moisture fields.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainBiomeDefinition {
     pub id: String,
@@ -408,7 +408,7 @@ pub struct TerrainBiomeDefinition {
 
 /// Declarative world-generation parameters. Generated terrain is materialized only for
 /// chunks requested by the streaming scheduler.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorldGeneration {
     FlatPlatform {
