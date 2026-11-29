@@ -187,12 +187,13 @@ impl BlockWorld {
 
     fn deposit(&mut self, coordinate: (i64, i64), definition: &BlockDefinition, block_id: &str) {
         let placement_mass = f64::from(definition.mass_per_placement);
-        if let Some(available) = self.inventory.get_mut(block_id) {
-            let consumed = available.min(placement_mass);
-            *available -= consumed;
-            if *available <= 1.0e-12 {
-                self.inventory.remove(block_id);
-            }
+        let available_mass = self.inventory.get(block_id).copied().unwrap_or(0.0);
+        let remaining_inventory = (available_mass - placement_mass).max(0.0);
+        if remaining_inventory <= 1.0e-12 {
+            self.inventory.remove(block_id);
+        } else if available_mass > 0.0 {
+            self.inventory
+                .insert(block_id.to_owned(), remaining_inventory);
         }
         self.push_parcel(
             coordinate,
