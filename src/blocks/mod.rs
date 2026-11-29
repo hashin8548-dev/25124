@@ -1547,7 +1547,7 @@ mod tests {
 
         assert!(world.column(-7, 11).is_none());
         assert!((world.inventory["dirt"] - 0.4).abs() < 1.0e-12);
-        assert_eq!(world.remove_top((-7, 11), &catalog.blocks), None);
+        assert!(world.remove_top((-7, 11), &catalog.blocks).is_none());
     }
 
     #[test]
