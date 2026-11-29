@@ -4,8 +4,8 @@ use avian3d::prelude::{
 use bevy::prelude::*;
 
 use super::motion::HumanBalanceMode;
-use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::rig::RigBone;
+use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::{
     HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
     HumanPhysicsSettings, HumanPlayer, HumanRig,
@@ -201,9 +201,7 @@ pub(super) fn apply_human_balance(
     let recovering = runtime
         .as_ref()
         .is_some_and(|runtime| runtime.mode == HumanControlMode::Recovering);
-    if !recovering
-        && let Some(root_rotation) = root_rotation
-    {
+    if !recovering && let Some(root_rotation) = root_rotation {
         let heading_yaw = if action_state.heading_yaw_radians.is_finite() {
             action_state.heading_yaw_radians
         } else {
@@ -230,9 +228,7 @@ pub(super) fn apply_human_balance(
             })
             .and_then(|pose| pose.get("Root").copied())
             .map(|root_target| {
-                (heading
-                    * player.idle_root_rotation_engine.inverse()
-                    * root_target.rotation_engine)
+                (heading * player.idle_root_rotation_engine.inverse() * root_target.rotation_engine)
                     .normalize()
             })
             .unwrap_or_else(|| Quat::from_rotation_y(heading_yaw));
