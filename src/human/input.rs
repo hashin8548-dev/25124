@@ -134,14 +134,29 @@ pub fn update_human_controls(
     let (selected, apply_wall_grip) = if runtime.mode == HumanControlMode::Ragdoll {
         if crouching {
             if horizontal_input {
-                (Some((settings.controls.crouch.as_str(), backwards && settings.controls.crouch_backwards_reverse)), false)
+                (
+                    Some((
+                        settings.controls.crouch.as_str(),
+                        backwards && settings.controls.crouch_backwards_reverse,
+                    )),
+                    false,
+                )
             } else {
-                (Some((settings.controls.crouched_idle.as_str(), false)), false)
+                (
+                    Some((settings.controls.crouched_idle.as_str(), false)),
+                    false,
+                )
             }
         } else if shift && run_input && !key_s {
             (Some((settings.controls.run.as_str(), false)), false)
         } else if horizontal_input {
-            (Some((settings.controls.walk.as_str(), backwards && settings.controls.walk_backwards_reverse)), false)
+            (
+                Some((
+                    settings.controls.walk.as_str(),
+                    backwards && settings.controls.walk_backwards_reverse,
+                )),
+                false,
+            )
         } else {
             (Some((settings.controls.idle.as_str(), false)), false)
         }
