@@ -122,6 +122,7 @@ fn save_world_on_f5(
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
     snapshot.block_cells = block_world.to_persisted_cells();
+    snapshot.block_inventory = block_world.to_persisted_inventory();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
