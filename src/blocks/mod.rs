@@ -782,7 +782,7 @@ fn procedural_fallback_material_with_albedo(
     standard_materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
     let material = procedural_fallback_material(id, definition, image_assets, standard_materials);
-    if let Some(material_asset) = standard_materials.get_mut(&material) {
+    if let Some(mut material_asset) = standard_materials.get_mut(&material) {
         material_asset.base_color_texture = Some(authored_albedo);
     }
     material
