@@ -3957,21 +3957,41 @@ fn can_start_ground_jump(grounded: bool, flying: bool, vertical_velocity: f32) -
         && vertical_velocity.abs() <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
 
+fn can_request_ground_jump(
+    jump_pressed: bool,
+    flight_toggle_pressed: bool,
+    camera_available: bool,
+    grounded: bool,
+    flying: bool,
+    vertical_velocity: f32,
+) -> bool {
+    jump_pressed
+        && !flight_toggle_pressed
+        && camera_available
+        && can_start_ground_jump(grounded, flying, vertical_velocity)
+}
+
 fn apply_player_jump_impulse(
     keys: Res<ButtonInput<KeyCode>>,
     menu: Res<MenuState>,
     config: Res<ControllerConfig>,
+    cameras: Query<(), With<FreeFlyCamera>>,
     mut players: Query<(&mut PlayerMotion, Forces), With<PlayerCharacter>>,
 ) {
     let jump_pressed = key_just_pressed(&keys, &config.input.jump);
+    let flight_toggle_pressed = key_just_pressed(&keys, &config.input.fly);
+    let camera_available = !cameras.is_empty();
 
     for (mut motion, mut forces) in &mut players {
         motion.jump_requested = false;
-        if menu.visible || !jump_pressed {
+        if menu.visible {
             continue;
         }
 
-        if !can_start_ground_jump(
+        if !can_request_ground_jump(
+            jump_pressed,
+            flight_toggle_pressed,
+            camera_available,
             motion.grounded,
             motion.fly_enabled,
             forces.linear_velocity().y,
@@ -4565,13 +4585,18 @@ fn update_player_controller(
         // Complete ordinary one-shots after their final sample has been rendered.
         // The jump action is intentionally exempt: it holds its terminal pose until
         // landing or the fall-animation handoff.
-        if let Some(completed_action) = clock.active_action.as_ref().filter(|active| active.name != "jump").and_then(|active| {
-            animations
-                .clips
-                .get(&active.clip)
-                .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
-                .map(|_| active.clone())
-        }) {
+        if let Some(completed_action) = clock
+            .active_action
+            .as_ref()
+            .filter(|active| active.name != "jump")
+            .and_then(|active| {
+                animations
+                    .clips
+                    .get(&active.clip)
+                    .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
+                    .map(|_| active.clone())
+            })
+        {
             begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.active_action = None;
             clock.root_motion_enabled = false;
@@ -6239,6 +6264,11 @@ mod tests {
         assert!(!can_start_ground_jump(true, true, 0.0));
         assert!(!can_start_ground_jump(true, false, -0.1));
         assert!(!can_start_ground_jump(true, false, 0.1));
+
+        assert!(can_request_ground_jump(true, false, true, true, false, 0.0));
+        assert!(!can_request_ground_jump(true, true, true, true, false, 0.0));
+        assert!(!can_request_ground_jump(true, false, false, true, false, 0.0));
+        assert!(!can_request_ground_jump(false, false, true, true, false, 0.0));
     }
 
     #[test]
