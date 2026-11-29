@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn bicubic_noise_is_continuous_across_lattice_boundaries() {
-        let seed = 0xC0FF_EE_u64;
+        let seed = 0x00C0_FFEE_u64;
         let scale = 128.0;
         let epsilon = scale * 1.0e-6;
         for boundary in -8_i64..=8 {
