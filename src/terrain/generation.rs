@@ -333,10 +333,7 @@ fn interval_distance(value: f32, interval: [f32; 2]) -> f32 {
 }
 
 /// Smoothly blend landform controls across climate-profile boundaries.
-fn blended_biome_parameters(
-    biomes: &[TerrainBiomeDefinition],
-    climate: (f32, f32),
-) -> [f32; 4] {
+fn blended_biome_parameters(biomes: &[TerrainBiomeDefinition], climate: (f32, f32)) -> [f32; 4] {
     if biomes.is_empty() {
         return [1.0, 1.0, 1.0, 1.5];
     }
