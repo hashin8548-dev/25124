@@ -1,6 +1,6 @@
 mod generation;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use avian3d::prelude::{Collider, RigidBody};
 use bevy::{
@@ -543,13 +543,12 @@ fn build_terrain_meshes(
             let overlay_height = block_world.column_height(cell_x, cell_z, config);
             let surface_offset = -excavation + overlay_height;
             let biome = &parameters.biomes[data.biome_sample(x, z)];
-            let generated_block_id = if data.material_sample(x, z) == 1
-                || excavation >= data.soil_depth_sample(x, z)
-            {
-                biome.rock_block_id.as_str()
-            } else {
-                biome.surface_block_id.as_str()
-            };
+            let generated_block_id =
+                if data.material_sample(x, z) == 1 || excavation >= data.soil_depth_sample(x, z) {
+                    biome.rock_block_id.as_str()
+                } else {
+                    biome.surface_block_id.as_str()
+                };
             let block_id = block_world
                 .top_block_id(cell_x, cell_z)
                 .filter(|id| config.blocks.blocks.contains_key(*id))
@@ -571,10 +570,34 @@ fn build_terrain_meshes(
             let tangents = frames.map(|frame| frame.1);
             let texture_scale = block_texture_scale(config, block_id);
             let uvs = [
-                world_aligned_uv(chunk_origin_x, chunk_origin_z, x as f64 * cell_size_world, z as f64 * cell_size_world, texture_scale),
-                world_aligned_uv(chunk_origin_x, chunk_origin_z, x as f64 * cell_size_world, (z + 1) as f64 * cell_size_world, texture_scale),
-                world_aligned_uv(chunk_origin_x, chunk_origin_z, (x + 1) as f64 * cell_size_world, z as f64 * cell_size_world, texture_scale),
-                world_aligned_uv(chunk_origin_x, chunk_origin_z, (x + 1) as f64 * cell_size_world, (z + 1) as f64 * cell_size_world, texture_scale),
+                world_aligned_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    x as f64 * cell_size_world,
+                    z as f64 * cell_size_world,
+                    texture_scale,
+                ),
+                world_aligned_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    x as f64 * cell_size_world,
+                    (z + 1) as f64 * cell_size_world,
+                    texture_scale,
+                ),
+                world_aligned_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    (x + 1) as f64 * cell_size_world,
+                    z as f64 * cell_size_world,
+                    texture_scale,
+                ),
+                world_aligned_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    (x + 1) as f64 * cell_size_world,
+                    (z + 1) as f64 * cell_size_world,
+                    texture_scale,
+                ),
             ];
             groups.entry(block_id.to_owned()).or_default().push_quad(
                 positions,
@@ -687,10 +710,7 @@ fn terrain_vertex_frame(
     let dhdz = (front - back) / (2.0 * cell_size);
     let normal = Vec3::new(-dhdx, 1.0, -dhdz).normalize_or_zero();
     let tangent = Vec3::new(1.0, dhdx, 0.0).normalize_or_zero();
-    (
-        normal.to_array(),
-        [tangent.x, tangent.y, tangent.z, -1.0],
-    )
+    (normal.to_array(), [tangent.x, tangent.y, tangent.z, -1.0])
 }
 
 fn block_texture_scale(config: &RuntimeConfig, block_id: &str) -> f32 {
@@ -745,7 +765,9 @@ fn append_boundary_wall(
 
     let geology = terrain_cell_geology(data, high_cell, grid, parameters);
     let biome = &parameters.biomes[geology.biome_index];
-    let overlay_layers = block_world.column(high_cell[0], high_cell[1]).unwrap_or(&[]);
+    let overlay_layers = block_world
+        .column(high_cell[0], high_cell[1])
+        .unwrap_or(&[]);
     let segments = geological_sidewall_segments(
         low_offset,
         high_offset,
@@ -763,8 +785,18 @@ fn append_boundary_wall(
 
     let local_x = (current_cell[0] - data.start_cell[0]) as usize;
     let local_z = (current_cell[1] - data.start_cell[1]) as usize;
-    let (start, end, base_start, base_end, along_start, along_end, normal, tangent, handedness, winding) =
-        match edge {
+    let (
+        start,
+        end,
+        base_start,
+        base_end,
+        along_start,
+        along_end,
+        normal,
+        tangent,
+        handedness,
+        winding,
+    ) = match edge {
             TerrainCellEdge::PositiveX => {
                 let start_z = local_z as f32 * grid.cell_size_world_units() as f32;
                 let end_z = (local_z + 1) as f32 * grid.cell_size_world_units() as f32;
@@ -818,21 +850,29 @@ fn append_boundary_wall(
         let tangents = [tangent_array; 4];
         let texture_scale = block_texture_scale(config, &block_id);
         let uvs = [
-            world_aligned_wall_uv(along_start, f64::from(base_start + bottom_offset), texture_scale),
-            world_aligned_wall_uv(along_end, f64::from(base_end + bottom_offset), texture_scale),
-            world_aligned_wall_uv(along_start, f64::from(base_start + top_offset), texture_scale),
+            world_aligned_wall_uv(
+                along_start,
+                f64::from(base_start + bottom_offset),
+                texture_scale,
+            ),
+            world_aligned_wall_uv(
+                along_end,
+                f64::from(base_end + bottom_offset),
+                texture_scale,
+            ),
+            world_aligned_wall_uv(
+                along_start,
+                f64::from(base_start + top_offset),
+                texture_scale,
+            ),
             world_aligned_wall_uv(along_end, f64::from(base_end + top_offset), texture_scale),
         ];
-        groups.entry(block_id).or_default().push_quad(
-            quad,
-            normals,
-            tangents,
-            uvs,
-            winding,
-        );
+        groups
+            .entry(block_id)
+            .or_default()
+            .push_quad(quad, normals, tangents, uvs, winding);
         append_collider_quad(collider_positions, collider_indices, quad, winding);
     }
-
 }
 
 fn terrain_cell_geology(
@@ -865,7 +905,7 @@ fn geological_sidewall_segments(
     high_offset: f32,
     high_excavation: f32,
     overlay_layers: &[BlockParcel],
-    block_definitions: &HashMap<String, crate::config::schema::BlockDefinition>,
+    block_definitions: &BTreeMap<String, crate::config::schema::BlockDefinition>,
     soil_depth_m: f32,
     naturally_exposed_rock: bool,
     soil_block_id: &str,
@@ -1182,6 +1222,4 @@ mod tests {
         assert_eq!(QuadWinding::PositiveX.indices(), [0, 2, 1, 1, 2, 3]);
         assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
     }
-
-
 }

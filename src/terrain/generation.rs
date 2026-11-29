@@ -129,7 +129,8 @@ pub(super) fn generate_chunk(
                 heights[(z + 2) * SAMPLE_EDGE + x + 1],
                 heights[(z + 2) * SAMPLE_EDGE + x + 2],
             ];
-            let geology = surface_geology_from_samples(&parameters, world_x, world_z, samples, cell_size);
+            let geology =
+                surface_geology_from_samples(&parameters, world_x, world_z, samples, cell_size);
             let index = z * FACE_EDGE + x;
             biome_indices[index] = geology.biome_index as u8;
             surface_materials[index] = u8::from(geology.naturally_exposed_rock);
@@ -186,14 +187,8 @@ fn surface_geology_from_samples(
     let surface_height = (h00 + h10 + h01 + h11) * 0.25;
     let climate = climate_fields(parameters, world_x, world_z, surface_height);
     let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
-    let (naturally_exposed_rock, soil_depth_m) = exposed_rock(
-        parameters,
-        world_x,
-        world_z,
-        surface_height,
-        slope,
-        climate,
-    );
+    let (naturally_exposed_rock, soil_depth_m) =
+        exposed_rock(parameters, world_x, world_z, surface_height, slope, climate);
     SurfaceGeology {
         biome_index,
         naturally_exposed_rock,
@@ -907,6 +902,4 @@ mod tests {
         );
         assert!((sampled.soil_depth_m - data.soil_depth_sample(cell_x, cell_z)).abs() < 1.0e-4);
     }
-
-
 }
