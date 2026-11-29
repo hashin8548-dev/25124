@@ -155,13 +155,44 @@ def export():
         raise RuntimeError(f"Blender glTF export did not finish successfully: {result}")
 
     gltf = read_glb_json(OUTPUT_PATH)
-    node_names = [node.get("name") for node in gltf.get("nodes", []) if node.get("name")]
+    gltf_nodes = gltf.get("nodes", [])
+    node_names = [node.get("name") for node in gltf_nodes if node.get("name")]
     node_name_counts = {name: node_names.count(name) for name in expected_bones}
     missing_nodes = sorted(name for name, count in node_name_counts.items() if count == 0)
     duplicate_nodes = sorted(name for name, count in node_name_counts.items() if count > 1)
+
+    if missing_nodes or duplicate_nodes:
+        skin_summaries = []
+        for skin in gltf.get("skins", []):
+            joint_indices = skin.get("joints", [])
+            skin_summaries.append({
+                "name": skin.get("name"),
+                "joint_count": len(joint_indices),
+                "joint_names": [
+                    gltf_nodes[index].get("name")
+                    for index in joint_indices
+                    if isinstance(index, int) and 0 <= index < len(gltf_nodes)
+                ],
+                "skeleton": skin.get("skeleton"),
+            })
+        diagnostic = {
+            "armature_object": armature.name,
+            "armature_bone_count": len(armature.data.bones),
+            "armature_selected": bool(armature.select_get()),
+            "mesh_objects": mesh_names,
+            "export_options": kwargs,
+            "gltf_node_count": len(gltf_nodes),
+            "gltf_node_names": node_names,
+            "gltf_skins": skin_summaries,
+            "scene_roots": gltf.get("scenes", []),
+        }
+        print("HUMAN_GLTF_DIAGNOSTIC=" + json.dumps(diagnostic, sort_keys=True))
+
     if missing_nodes:
         raise RuntimeError(
-            "Exported GLB is missing controller bone nodes: " + ", ".join(missing_nodes)
+            "Exported GLB is missing controller bone nodes: "
+            + ", ".join(missing_nodes)
+            + "; actual node names were printed in HUMAN_GLTF_DIAGNOSTIC"
         )
     if duplicate_nodes:
         raise RuntimeError(
