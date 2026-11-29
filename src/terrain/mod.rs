@@ -471,6 +471,7 @@ struct TerrainMeshBuffers {
     tangents: Vec<[f32; 4]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    shared_top_vertex_indices: HashMap<u64, u32>,
 }
 
 impl TerrainMeshBuffers {
@@ -491,6 +492,43 @@ impl TerrainMeshBuffers {
             .extend(winding.indices().into_iter().map(|index| base + index));
     }
 
+    /// Reuse top-surface vertices only when the grid sample and per-column height offset match.
+    /// Material groups own separate buffers, so their UV scales never alias each other.
+    fn push_shared_quad(
+        &mut self,
+        positions: [[f32; 3]; 4],
+        normals: [[f32; 3]; 4],
+        tangents: [[f32; 4]; 4],
+        uvs: [[f32; 2]; 4],
+        vertex_keys: [u64; 4],
+        winding: QuadWinding,
+    ) {
+        let mut quad_indices = [0_u32; 4];
+        for index in 0..4 {
+            let vertex_index = if let Some(&cached) =
+                self.shared_top_vertex_indices.get(&vertex_keys[index])
+            {
+                cached
+            } else {
+                let vertex_index = self.positions.len() as u32;
+                self.positions.push(positions[index]);
+                self.normals.push(normals[index]);
+                self.tangents.push(tangents[index]);
+                self.uvs.push(uvs[index]);
+                self.shared_top_vertex_indices
+                    .insert(vertex_keys[index], vertex_index);
+                vertex_index
+            };
+            quad_indices[index] = vertex_index;
+        }
+        self.indices.extend(
+            winding
+                .indices()
+                .into_iter()
+                .map(|index| quad_indices[index as usize]),
+        );
+    }
+
     fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
@@ -500,6 +538,38 @@ impl TerrainMeshBuffers {
         mesh.insert_indices(Indices::U32(self.indices));
         mesh
     }
+}
+
+fn terrain_top_vertex_key(frame_index: usize, surface_offset: f32) -> u64 {
+    (frame_index as u64) << 32 | u64::from(surface_offset.to_bits())
+}
+
+fn append_collider_quad_shared(
+    positions: &mut Vec<[f32; 3]>,
+    indices: &mut Vec<u32>,
+    shared_vertex_indices: &mut HashMap<u64, u32>,
+    quad: [[f32; 3]; 4],
+    vertex_keys: [u64; 4],
+    winding: QuadWinding,
+) {
+    let mut quad_indices = [0_u32; 4];
+    for index in 0..4 {
+        let vertex_index = if let Some(&cached) = shared_vertex_indices.get(&vertex_keys[index]) {
+            cached
+        } else {
+            let vertex_index = positions.len() as u32;
+            positions.push(quad[index]);
+            shared_vertex_indices.insert(vertex_keys[index], vertex_index);
+            vertex_index
+        };
+        quad_indices[index] = vertex_index;
+    }
+    indices.extend(
+        winding
+            .indices()
+            .into_iter()
+            .map(|index| quad_indices[index as usize]),
+    );
 }
 
 fn append_collider_quad(
@@ -539,7 +609,8 @@ fn build_terrain_meshes(
     }
 
     let mut groups = HashMap::<String, TerrainMeshBuffers>::new();
-    let mut collider_positions = Vec::with_capacity(128 * 128 * 4);
+    let mut collider_positions = Vec::with_capacity(vertex_edge * vertex_edge);
+    let mut collider_top_vertex_indices = HashMap::with_capacity(vertex_edge * vertex_edge);
     let mut collider_indices = Vec::with_capacity(128 * 128 * 6);
 
     for z in 0..128_usize {
@@ -576,6 +647,8 @@ fn build_terrain_meshes(
             ];
             let normals = frame_indices.map(|index| vertex_frames[index].0);
             let tangents = frame_indices.map(|index| vertex_frames[index].1);
+            let vertex_keys = frame_indices
+                .map(|index| terrain_top_vertex_key(index, surface_offset));
             let texture_scale = block_texture_scale(config, block_id);
             let uvs = [
                 world_aligned_uv(
@@ -607,17 +680,20 @@ fn build_terrain_meshes(
                     texture_scale,
                 ),
             ];
-            groups.entry(block_id.to_owned()).or_default().push_quad(
+            groups.entry(block_id.to_owned()).or_default().push_shared_quad(
                 positions,
                 normals,
                 tangents,
                 uvs,
+                vertex_keys,
                 QuadWinding::Up,
             );
-            append_collider_quad(
+            append_collider_quad_shared(
                 &mut collider_positions,
                 &mut collider_indices,
+                &mut collider_top_vertex_indices,
                 positions,
+                vertex_keys,
                 QuadWinding::Up,
             );
 
