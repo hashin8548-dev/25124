@@ -3951,8 +3951,10 @@ fn jump_launch_impulse(body_mass: f32, current_vertical_speed: f32, target_speed
     }
 }
 
+const GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S: f32 = 1.0e-4;
+
 fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) -> bool {
-    ground_contact && vertical_velocity <= 0.0
+    ground_contact && vertical_velocity <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
 
 fn advance_fall_animation_state(
@@ -6029,6 +6031,8 @@ mod tests {
     #[test]
     fn upward_motion_cannot_be_mistaken_for_ground_contact_by_the_probe() {
         assert!(!ground_probe_confirms_ground(true, 4.3));
+        assert!(ground_probe_confirms_ground(true, 0.00005));
+        assert!(ground_probe_confirms_ground(true, 0.0001));
         assert!(!ground_probe_confirms_ground(true, 0.001));
         assert!(ground_probe_confirms_ground(true, 0.0));
         assert!(ground_probe_confirms_ground(true, -0.1));
