@@ -295,9 +295,9 @@
       "com_stiffness_n_per_m": 220,
       "com_damping_n_s_per_m": 70,
       "max_balance_force_n": 900,
-      "upright_stiffness_nm_per_rad": 520,
-      "upright_damping_nm_s_per_rad": 95,
-      "max_upright_torque_nm": 700
+      "upright_stiffness_nm_per_rad": 120,
+      "upright_damping_nm_s_per_rad": 30,
+      "max_upright_torque_nm": 100
     }
   }
 }
