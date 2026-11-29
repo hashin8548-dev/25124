@@ -4860,7 +4860,7 @@ mod tests {
             );
             assert!(
                 rule.track_camera_aim,
-                "{sector} sneak should follow camera aim
+                "{sector} sneak should follow camera aim"
             );
         }
         for sector in ["backward", "backward_right", "backward_left"] {
