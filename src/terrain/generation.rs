@@ -509,26 +509,56 @@ mod tests {
             height_amplitude_m: 52.0,
             cliff_strength: 1.0,
             erosion_strength: 1.0,
+            biomes: vec![
+                TerrainBiomeDefinition {
+                    id: "alpine".to_owned(),
+                    priority: 30,
+                    temperature_range: [-1.0, -0.55],
+                    moisture_range: [-1.0, 1.0],
+                    relief_scale: 1.2,
+                    erosion_scale: 1.25,
+                    cliff_scale: 1.35,
+                    soil_depth_m: 0.4,
+                    surface_block_id: "dirt".to_owned(),
+                    rock_block_id: "stone".to_owned(),
+                },
+                TerrainBiomeDefinition {
+                    id: "arid".to_owned(),
+                    priority: 20,
+                    temperature_range: [0.15, 1.0],
+                    moisture_range: [-1.0, -0.25],
+                    relief_scale: 1.05,
+                    erosion_scale: 0.7,
+                    cliff_scale: 1.15,
+                    soil_depth_m: 0.65,
+                    surface_block_id: "dirt".to_owned(),
+                    rock_block_id: "stone".to_owned(),
+                },
+                TerrainBiomeDefinition {
+                    id: "temperate".to_owned(),
+                    priority: 10,
+                    temperature_range: [-0.55, 1.0],
+                    moisture_range: [-0.25, 1.0],
+                    relief_scale: 1.0,
+                    erosion_scale: 1.0,
+                    cliff_scale: 1.0,
+                    soil_depth_m: 2.4,
+                    surface_block_id: "dirt".to_owned(),
+                    rock_block_id: "stone".to_owned(),
+                },
+            ],
         }
     }
 
     #[test]
     fn terrain_height_is_seeded_and_repeatable() {
         let p = params();
-        let a = terrain_height(p, -138.25, 71.5);
-        let b = terrain_height(p, -138.25, 71.5);
+        let a = terrain_height(&p, -138.25, 71.5);
+        let b = terrain_height(&p, -138.25, 71.5);
         assert_eq!(a, b);
-        assert_ne!(
-            a,
-            terrain_height(
-                TerrainParameters {
-                    seed: p.seed + 1,
-                    ..p
-                },
-                -138.25,
-                71.5
-            )
-        );
+        let mut other_seed = p.clone();
+        other_seed.seed += 1;
+        assert_ne!(a, terrain_height(&other_seed, -138.25, 71.5));
     }
 
     #[test]
@@ -547,7 +577,26 @@ mod tests {
         let a = generate_chunk([-2, -1], params(), grid).unwrap();
         let b = generate_chunk([-2, -1], params(), grid).unwrap();
         assert_eq!(a.heights, b.heights);
+        assert_eq!(a.biome_indices, b.biome_indices);
         assert_eq!(a.surface_materials, b.surface_materials);
+    }
+
+    #[test]
+    fn biome_selection_uses_climate_ranges_and_priority() {
+        let p = params();
+        assert_eq!(choose_biome_index(&p.biomes, -0.8, 0.4), 0);
+        assert_eq!(choose_biome_index(&p.biomes, 0.55, -0.65), 1);
+        assert_eq!(choose_biome_index(&p.biomes, 0.1, 0.65), 2);
+    }
+
+    #[test]
+    fn climate_fields_are_deterministic_at_negative_and_large_coordinates() {
+        let p = params();
+        let a = climate_fields(&p, -987654.25, 1234567.5, 31.0);
+        let b = climate_fields(&p, -987654.25, 1234567.5, 31.0);
+        assert_eq!(a, b);
+        assert!((-1.0..=1.0).contains(&a.0));
+        assert!((-1.0..=1.0).contains(&a.1));
     }
 
     #[test]
