@@ -4654,10 +4654,8 @@ fn move_player_with_root_motion(
         motion.grounded = grounded;
         motion.vertical_speed = linear_velocity.y;
 
-        if grounded {
-            if linear_velocity.y <= 0.0 {
-                motion.vertical_speed = 0.0;
-            }
+        if grounded && linear_velocity.y <= 0.0 {
+            motion.vertical_speed = 0.0;
         }
         intent.0 = Vec3::ZERO;
     }
