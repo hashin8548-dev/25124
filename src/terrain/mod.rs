@@ -198,8 +198,9 @@ fn stream_terrain_chunks(
         .saturating_sub(state.pending.len() as u32) as usize;
     for (_, coord) in candidates.into_iter().take(parallel_budget) {
         let grid = *grid;
+        let task_parameters = parameters.clone();
         let task = AsyncComputeTaskPool::get()
-            .spawn(async move { generation::generate_chunk(coord, parameters, grid) });
+            .spawn(async move { generation::generate_chunk(coord, task_parameters, grid) });
         state.pending.insert(coord, task);
     }
 
@@ -235,7 +236,7 @@ fn stream_terrain_chunks(
 
         let coord = data.coord;
         let (surface_meshes, collider_mesh) =
-            build_terrain_meshes(&data, &block_world, &config, *grid, parameters);
+            build_terrain_meshes(&data, &block_world, &config, *grid, &parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
             state.failed.insert(coord);
             error!(
@@ -331,7 +332,7 @@ fn refresh_terrain_surfaces(
         }
 
         let (surfaces, collider_mesh) =
-            build_terrain_meshes(&root.data, &block_world, &config, *grid, parameters);
+            build_terrain_meshes(&root.data, &block_world, &config, *grid, &parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
             continue;
         };
@@ -393,17 +394,8 @@ fn build_terrain_meshes(
     block_world: &BlockWorld,
     config: &RuntimeConfig,
     grid: GridSpec,
-    parameters: TerrainParameters,
+    parameters: &TerrainParameters,
 ) -> (Vec<(String, Mesh)>, Mesh) {
-    let Some(crate::config::WorldGeneration::NaturalTerrain {
-        surface_block_id,
-        rock_block_id,
-        ..
-    }) = config.world.generation.as_ref()
-    else {
-        unreachable!("terrain mesh generation requires a natural-terrain world");
-    };
-
     let cell_size = grid.cell_size_world_units() as f32;
     let mut positions = Vec::with_capacity(129 * 129);
     let mut normals = Vec::with_capacity(129 * 129);
@@ -448,10 +440,11 @@ fn build_terrain_meshes(
         for x in 0..128 {
             let cell_x = data.start_cell[0] + x as i64;
             let cell_z = data.start_cell[1] + z as i64;
+            let biome = &parameters.biomes[data.biome_sample(x, z)];
             let generated_block_id = if data.material_sample(x, z) == 1 {
-                rock_block_id.as_str()
+                biome.rock_block_id.as_str()
             } else {
-                surface_block_id.as_str()
+                biome.surface_block_id.as_str()
             };
             let block_id = block_world
                 .top_block_id(cell_x, cell_z)
