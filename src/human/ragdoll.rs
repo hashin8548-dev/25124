@@ -260,6 +260,8 @@ pub(super) struct HumanJointConstraint;
 pub struct HumanPlayer {
     pub root: Entity,
     pub bodies: BTreeMap<String, Entity>,
+    /// Idle Root orientation used to map every action track into the world heading frame.
+    pub idle_root_rotation_engine: Quat,
 }
 
 fn input_binding_name<'a>(controls: &'a serde_json::Value, name: &str) -> Result<&'a str> {
@@ -1305,6 +1307,7 @@ pub fn spawn_human_player(
     commands.insert_resource(HumanPlayer {
         root: bodies["Root"],
         bodies: bodies.clone(),
+        idle_root_rotation_engine: root_pose.rotation_engine,
     });
     info!(
         "Spawned physics-driven human ragdoll with {} dynamic bodies and {} joints",
