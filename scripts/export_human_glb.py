@@ -44,6 +44,7 @@ def expose_collection_path(layer_collection, target_collection):
         layer_collection.exclude = False
         layer_collection.hide_viewport = False
         target_collection.hide_viewport = False
+        target_collection.hide_select = False
         return True
 
     for child in layer_collection.children:
@@ -51,6 +52,7 @@ def expose_collection_path(layer_collection, target_collection):
             layer_collection.exclude = False
             layer_collection.hide_viewport = False
             layer_collection.collection.hide_viewport = False
+            layer_collection.collection.hide_select = False
             return True
     return False
 
@@ -152,6 +154,7 @@ def export():
                 f"Armature collection '{collection.name}' is not present in the active view layer"
             )
         collection.hide_viewport = False
+        collection.hide_select = False
 
     if armature.hide_get(view_layer=view_layer):
         armature.hide_set(False, view_layer=view_layer)
