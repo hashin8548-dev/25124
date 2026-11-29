@@ -443,19 +443,37 @@ fn octave_noise(seed: u64, x: f64, z: f64, scales: &[f64], amplitudes: &[f32]) -
     }
 }
 
+/// Bicubic value noise. Four lattice samples per axis provide smooth first derivatives
+/// across cell boundaries, matching the cubic-grid character used by the reference fields.
 fn value_noise(seed: u64, x: f64, z: f64, scale: f64) -> f32 {
     let scale = scale.max(0.001);
     let gx = x / scale;
     let gz = z / scale;
     let x0 = gx.floor() as i64;
     let z0 = gz.floor() as i64;
-    let tx = fade((gx - x0 as f64) as f32);
-    let tz = fade((gz - z0 as f64) as f32);
-    let a = hash_value(seed, x0, z0);
-    let b = hash_value(seed, x0.saturating_add(1), z0);
-    let c = hash_value(seed, x0, z0.saturating_add(1));
-    let d = hash_value(seed, x0.saturating_add(1), z0.saturating_add(1));
-    lerp(lerp(a, b, tx), lerp(c, d, tx), tz)
+    let tx = (gx - x0 as f64) as f32;
+    let tz = (gz - z0 as f64) as f32;
+
+    let mut rows = [0.0_f32; 4];
+    for (row_index, row) in rows.iter_mut().enumerate() {
+        let sample_z = z0.saturating_add(row_index as i64 - 1);
+        let samples = [
+            hash_value(seed, x0.saturating_sub(1), sample_z),
+            hash_value(seed, x0, sample_z),
+            hash_value(seed, x0.saturating_add(1), sample_z),
+            hash_value(seed, x0.saturating_add(2), sample_z),
+        ];
+        *row = cubic_interpolate(samples[0], samples[1], samples[2], samples[3], tx);
+    }
+
+    cubic_interpolate(rows[0], rows[1], rows[2], rows[3], tz)
+}
+
+fn cubic_interpolate(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
+    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    let c = -0.5 * p0 + 0.5 * p2;
+    ((a * t + b) * t + c) * t + p1
 }
 
 fn hash_value(seed: u64, x: i64, z: i64) -> f32 {
@@ -468,14 +486,6 @@ fn hash_value(seed: u64, x: i64, z: i64) -> f32 {
     value ^= value >> 31;
     let unit = ((value >> 40) as f32) / ((1_u32 << 24) as f32);
     unit * 2.0 - 1.0
-}
-
-fn fade(value: f32) -> f32 {
-    value * value * (3.0 - 2.0 * value)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
@@ -588,6 +598,38 @@ mod tests {
         assert_eq!(a, b);
         assert!((-1.0..=1.0).contains(&a.0));
         assert!((-1.0..=1.0).contains(&a.1));
+    }
+
+    #[test]
+    fn bicubic_noise_interpolates_its_lattice_values_exactly() {
+        let seed = 0x25124_u64;
+        let scale = 73.0;
+        for z in -4_i64..=4 {
+            for x in -4_i64..=4 {
+                let sampled = value_noise(
+                    seed,
+                    x as f64 * scale,
+                    z as f64 * scale,
+                    scale,
+                );
+                assert_eq!(sampled, hash_value(seed, x, z));
+            }
+        }
+    }
+
+    #[test]
+    fn bicubic_noise_is_continuous_across_lattice_boundaries() {
+        let seed = 0xC0FF_EE_u64;
+        let scale = 128.0;
+        let epsilon = scale * 1.0e-6;
+        for boundary in -8_i64..=8 {
+            let x = boundary as f64 * scale;
+            let before = value_noise(seed, x - epsilon, 19.75, scale);
+            let at = value_noise(seed, x, 19.75, scale);
+            let after = value_noise(seed, x + epsilon, 19.75, scale);
+            assert!((before - at).abs() < 1.0e-4);
+            assert!((after - at).abs() < 1.0e-4);
+        }
     }
 
     #[test]
