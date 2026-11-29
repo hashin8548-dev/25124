@@ -14,6 +14,7 @@ pub(crate) enum AppMode {
 use crate::{
     camera::CameraPlugin,
     config::RuntimeConfig,
+    entity::EntityPlugin,
     persistence::{PersistencePlugin, WorldSaveTarget},
     physics::ContactPlugin,
     rendering::RenderingPlugin,
@@ -52,6 +53,7 @@ impl Plugin for EnginePlugin {
                 WorldPlugin,
                 RenderingPlugin,
                 CameraPlugin,
+                EntityPlugin,
                 ContactPlugin,
                 PersistencePlugin,
                 MenuPlugin,

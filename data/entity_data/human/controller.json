@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "player": {
+    "spawn_position_m": [0.0, 0.0, 0.0],
+    "capsule_radius_m": 0.32,
+    "capsule_height_m": 1.72,
+    "gravity_m_s2": 9.81,
+    "turn_smoothing": 14.0
+  },
+  "camera": {
+    "shoulder_offset_m": 0.42,
+    "height_m": 0.30,
+    "distance_m": 3.75,
+    "target_height_m": 1.35,
+    "fov_degrees": 76.0,
+    "position_smoothing": 12.0
+  },
+  "crosshair": {
+    "size_px": 5.0,
+    "color_srgba": [1.0, 1.0, 1.0, 1.0]
+  },
+  "input": {
+    "forward": "w",
+    "backward": "s",
+    "left": "a",
+    "right": "d",
+    "run": "shift"
+  },
+  "locomotion": {
+    "idle_clip": "idle",
+    "walk_clip": "walk",
+    "run_clip": "run",
+    "idle_tracks_camera_aim": true,
+    "direction_deadzone": 0.15,
+    "sectors": [
+      { "name": "forward", "direction": [0.0, 1.0], "half_angle_degrees": 22.5 },
+      { "name": "forward_right", "direction": [1.0, 1.0], "half_angle_degrees": 22.5 },
+      { "name": "right", "direction": [1.0, 0.0], "half_angle_degrees": 22.5 },
+      { "name": "backward_right", "direction": [1.0, -1.0], "half_angle_degrees": 22.5 },
+      { "name": "backward", "direction": [0.0, -1.0], "half_angle_degrees": 22.5 },
+      { "name": "backward_left", "direction": [-1.0, -1.0], "half_angle_degrees": 22.5 },
+      { "name": "left", "direction": [-1.0, 0.0], "half_angle_degrees": 22.5 },
+      { "name": "forward_left", "direction": [-1.0, 1.0], "half_angle_degrees": 22.5 }
+    ],
+    "walk_sectors": {
+      "forward":        { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true },
+      "forward_right":  { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true },
+      "right":           { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "backward_right": { "reverse_playback": true,  "face_opposite_travel": true,  "track_camera_aim": true },
+      "backward":       { "reverse_playback": true,  "face_opposite_travel": true,  "track_camera_aim": true },
+      "backward_left":  { "reverse_playback": true,  "face_opposite_travel": true,  "track_camera_aim": true },
+      "left":            { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "forward_left":   { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true }
+    },
+    "run_sectors": {
+      "forward":        { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true },
+      "forward_right":  { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true },
+      "right":           { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "backward_right": { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "backward":       { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "backward_left":  { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "left":            { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": false },
+      "forward_left":   { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true }
+    }
+  },
+  "root_motion": {
+    "root_bone": "Root",
+    "rig_space_rotation_degrees_xyz": [-90.0, 0.0, 0.0],
+    "foot_bones": ["Leg_L", "Leg_R"],
+    "infer_for_clips": ["walk", "run"],
+    "forward_axis": [0.0, 0.0, 1.0],
+    "up_axis": [0.0, 1.0, 0.0],
+    "synthesize_in_place": true,
+    "authored_root_threshold_m": 0.015,
+    "contact_height_m": 0.08,
+    "max_cycle_endpoint_error_m": 0.025,
+    "max_vertical_foot_speed_m_s": 2.3,
+    "min_forward_speed_m_s": 0.05,
+    "max_forward_speed_m_s": 4.5,
+    "min_stride_distance_m": 0.04,
+    "min_contact_samples": 2,
+    "max_velocity_coefficient_of_variation": 0.8
+  },
+  "head_aim": {
+    "max_yaw_degrees": 70.0,
+    "max_pitch_up_degrees": 35.0,
+    "max_pitch_down_degrees": 45.0,
+    "smoothing": 12.0,
+    "yaw_axis": [0.0, 1.0, 0.0],
+    "pitch_axis": [-1.0, 0.0, 0.0],
+    "bones": [
+      { "name": "Torso", "weight": 0.12 },
+      { "name": "Chest", "weight": 0.28 },
+      { "name": "Head", "weight": 0.60 }
+    ]
+  },
+  "bones": [
+    { "name": "Root", "parent": null },
+    { "name": "Torso", "parent": "Root" },
+    { "name": "Chest", "parent": "Torso" },
+    { "name": "Head", "parent": "Chest" },
+    { "name": "Thigh_R", "parent": "Root" },
+    { "name": "Knee_R", "parent": "Thigh_R" },
+    { "name": "Leg_R", "parent": "Knee_R" },
+    { "name": "Thigh_L", "parent": "Root" },
+    { "name": "Knee_L", "parent": "Thigh_L" },
+    { "name": "Leg_L", "parent": "Knee_L" },
+    { "name": "Shoulder_R", "parent": "Chest" },
+    { "name": "Arm_R", "parent": "Shoulder_R" },
+    { "name": "Elbow_R", "parent": "Arm_R" },
+    { "name": "Hand_R", "parent": "Elbow_R" },
+    { "name": "Tool_R", "parent": "Hand_R" },
+    { "name": "Shoulder_L", "parent": "Chest" },
+    { "name": "Arm_L", "parent": "Shoulder_L" },
+    { "name": "Elbow_L", "parent": "Arm_L" },
+    { "name": "Hand_L", "parent": "Elbow_L" },
+    { "name": "Tool_L", "parent": "Hand_L" }
+  ],
+  "visuals": [
+    { "name": "pelvis", "bone": "Root", "shape": "cuboid", "dimensions_m": [0.32, 0.22, 0.20], "offset_m": [0.0, 0.0, 0.0], "color_srgba": [0.12, 0.18, 0.24, 1.0] },
+    { "name": "torso", "bone": "Torso", "shape": "capsule", "dimensions_m": [0.16, 0.28, 0.16], "offset_m": [0.0, 0.16, 0.0], "color_srgba": [0.18, 0.30, 0.42, 1.0] },
+    { "name": "chest", "bone": "Chest", "shape": "capsule", "dimensions_m": [0.18, 0.24, 0.17], "offset_m": [0.0, 0.12, 0.0], "color_srgba": [0.18, 0.30, 0.42, 1.0] },
+    { "name": "head", "bone": "Head", "shape": "sphere", "dimensions_m": [0.14, 0.14, 0.14], "offset_m": [0.0, 0.12, 0.0], "color_srgba": [0.72, 0.60, 0.48, 1.0] },
+    { "name": "upper_arm_r", "bone": "Arm_R", "shape": "capsule", "dimensions_m": [0.075, 0.23, 0.075], "offset_m": [0.0, 0.12, 0.0], "color_srgba": [0.18, 0.30, 0.42, 1.0] },
+    { "name": "forearm_r", "bone": "Elbow_R", "shape": "capsule", "dimensions_m": [0.065, 0.22, 0.065], "offset_m": [0.0, 0.11, 0.0], "color_srgba": [0.72, 0.60, 0.48, 1.0] },
+    { "name": "upper_arm_l", "bone": "Arm_L", "shape": "capsule", "dimensions_m": [0.075, 0.23, 0.075], "offset_m": [0.0, 0.12, 0.0], "color_srgba": [0.18, 0.30, 0.42, 1.0] },
+    { "name": "forearm_l", "bone": "Elbow_L", "shape": "capsule", "dimensions_m": [0.065, 0.22, 0.065], "offset_m": [0.0, 0.11, 0.0], "color_srgba": [0.72, 0.60, 0.48, 1.0] },
+    { "name": "thigh_r", "bone": "Thigh_R", "shape": "capsule", "dimensions_m": [0.09, 0.25, 0.09], "offset_m": [0.0, -0.12, 0.0], "color_srgba": [0.12, 0.18, 0.24, 1.0] },
+    { "name": "shin_r", "bone": "Knee_R", "shape": "capsule", "dimensions_m": [0.07, 0.23, 0.07], "offset_m": [0.0, 0.11, 0.0], "color_srgba": [0.12, 0.18, 0.24, 1.0] },
+    { "name": "thigh_l", "bone": "Thigh_L", "shape": "capsule", "dimensions_m": [0.09, 0.25, 0.09], "offset_m": [0.0, -0.12, 0.0], "color_srgba": [0.12, 0.18, 0.24, 1.0] },
+    { "name": "shin_l", "bone": "Knee_L", "shape": "capsule", "dimensions_m": [0.07, 0.23, 0.07], "offset_m": [0.0, 0.11, 0.0], "color_srgba": [0.12, 0.18, 0.24, 1.0] }
+  ]
+}
