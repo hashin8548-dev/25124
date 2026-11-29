@@ -377,6 +377,25 @@ pub struct BlockTextureDefinition {
     pub parallax_layers: f32,
 }
 
+/// Climate and landform profile selected by absolute-world temperature and moisture fields.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainBiomeDefinition {
+    pub id: String,
+    /// Higher-priority matching profiles override lower-priority profiles.
+    pub priority: i32,
+    /// Normalized procedural temperature interval in [-1, 1].
+    pub temperature_range: [f32; 2],
+    /// Normalized procedural moisture interval in [-1, 1].
+    pub moisture_range: [f32; 2],
+    pub relief_scale: f32,
+    pub erosion_scale: f32,
+    pub cliff_scale: f32,
+    pub soil_depth_m: f32,
+    pub surface_block_id: String,
+    pub rock_block_id: String,
+}
+
 /// Declarative world-generation parameters. Generated terrain is materialized only for
 /// chunks requested by the streaming scheduler.
 #[derive(Clone, Debug, Deserialize)]
@@ -390,9 +409,8 @@ pub enum WorldGeneration {
     /// Continuous terrain sampled on the absolute-world grid (not the legacy voxel lattice).
     NaturalTerrain {
         seed: u64,
-        /// Data-driven block IDs used for soil surface and exposed geological rock.
-        surface_block_id: String,
-        rock_block_id: String,
+        /// Climate-selected landform and surface-material profiles.
+        biomes: Vec<TerrainBiomeDefinition>,
         chunk_size_cells: u32,
         base_height_m: f32,
         height_amplitude_m: f32,
