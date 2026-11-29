@@ -64,7 +64,8 @@ impl BlockWorld {
                 let Some(definition) = catalog.blocks.blocks.get(&parcel.block_id) else {
                     return height;
                 };
-                let placements = (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
+                let placements =
+                    (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
                 height + definition.height_per_placement_m * placements
             })
         })
@@ -648,9 +649,8 @@ fn settle_granular_blocks(
     };
     let camera_local = cameras.iter().next().map_or_else(
         || {
-            (bevy::math::DVec3::from_array(
-                config.engine.camera.spawn_position_m.map(f64::from),
-            ) - origin.0)
+            (bevy::math::DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from))
+                - origin.0)
                 .as_vec3()
         },
         |transform| transform.translation,
@@ -819,8 +819,7 @@ fn mass_for_slope_excess(
 
     // Moving m units lowers the source and raises the destination by the same amount.
     // Divide the excess by twice the material's height-per-mass ratio to avoid overshooting.
-    let height_per_mass =
-        f64::from(height_per_placement_m) / f64::from(mass_per_placement);
+    let height_per_mass = f64::from(height_per_placement_m) / f64::from(mass_per_placement);
     (f64::from(excess_height_m) * f64::from(mobility) / (2.0 * height_per_mass))
         .clamp(0.0, available_mass_units)
 }
@@ -1240,10 +1239,10 @@ mod tests {
             .map(|parcel| parcel.mass_units)
             .sum();
         assert!((total_mass - 0.25).abs() < 1.0e-12);
-        assert!((world.column(0, 0).unwrap()[0].mass_units
-            - (0.25 - transfer * 1000.0))
-            .abs()
-            < 1.0e-12);
+        assert!(
+            (world.column(0, 0).unwrap()[0].mass_units - (0.25 - transfer * 1000.0)).abs()
+                < 1.0e-12
+        );
     }
 
     #[test]
