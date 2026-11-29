@@ -388,13 +388,20 @@ pub(super) fn monitor_human_action(
         &body_states,
     );
 
-    let (interruption, next_deviation_seconds) = update_deviation_timer(
-        deviation,
-        runtime.deviation_seconds,
-        delta_seconds,
-        settings.stats.frame,
-        &settings.action_safety,
-    );
+    let (interruption, next_deviation_seconds) = if runtime.checkpoint.is_some() {
+        update_deviation_timer(
+            deviation,
+            runtime.deviation_seconds,
+            delta_seconds,
+            settings.stats.frame,
+            &settings.action_safety,
+        )
+    } else {
+        // The spawned assembly needs time to settle under its pose motors. Until a
+        // physically stable checkpoint exists, a large initial joint error is not
+        // recoverable and must not disable the controller that is correcting it.
+        (None, 0.0)
+    };
     runtime.deviation_seconds = next_deviation_seconds;
     if let Some(reason) = interruption {
         runtime.mode = HumanControlMode::Recovering;
