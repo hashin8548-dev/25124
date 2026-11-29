@@ -1337,6 +1337,104 @@ mod tests {
         assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
     }
     #[test]
+    fn matching_terrain_top_vertices_are_shared_but_height_steps_remain_disconnected() {
+        let normals = [[0.0, 1.0, 0.0]; 4];
+        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
+        let left_positions = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        ];
+        let right_positions = [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 0.0, 1.0],
+        ];
+        let left_uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+        let right_uvs = [[1.0, 0.0], [1.0, 1.0], [2.0, 0.0], [2.0, 1.0]];
+        let left_keys = [
+            terrain_top_vertex_key(0, 0.0),
+            terrain_top_vertex_key(129, 0.0),
+            terrain_top_vertex_key(1, 0.0),
+            terrain_top_vertex_key(130, 0.0),
+        ];
+        let right_keys = [
+            terrain_top_vertex_key(1, 0.0),
+            terrain_top_vertex_key(130, 0.0),
+            terrain_top_vertex_key(2, 0.0),
+            terrain_top_vertex_key(131, 0.0),
+        ];
+
+        let mut buffers = TerrainMeshBuffers::default();
+        buffers.push_shared_quad(
+            left_positions,
+            normals,
+            tangents,
+            left_uvs,
+            left_keys,
+            QuadWinding::Up,
+        );
+        buffers.push_shared_quad(
+            right_positions,
+            normals,
+            tangents,
+            right_uvs,
+            right_keys,
+            QuadWinding::Up,
+        );
+
+        assert_eq!(buffers.positions.len(), 6);
+        assert_eq!(
+            buffers.indices,
+            vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]
+        );
+
+        let elevated_positions = right_positions.map(|mut position| {
+            position[1] += 0.25;
+            position
+        });
+        let elevated_keys = [
+            terrain_top_vertex_key(1, 0.25),
+            terrain_top_vertex_key(130, 0.25),
+            terrain_top_vertex_key(2, 0.25),
+            terrain_top_vertex_key(131, 0.25),
+        ];
+        buffers.push_shared_quad(
+            elevated_positions,
+            normals,
+            tangents,
+            right_uvs,
+            elevated_keys,
+            QuadWinding::Up,
+        );
+        assert_eq!(buffers.positions.len(), 10);
+
+        let mut collider_positions = Vec::new();
+        let mut collider_indices = Vec::new();
+        let mut collider_top_vertex_indices = HashMap::new();
+        append_collider_quad_shared(
+            &mut collider_positions,
+            &mut collider_indices,
+            &mut collider_top_vertex_indices,
+            left_positions,
+            left_keys,
+            QuadWinding::Up,
+        );
+        append_collider_quad_shared(
+            &mut collider_positions,
+            &mut collider_indices,
+            &mut collider_top_vertex_indices,
+            right_positions,
+            right_keys,
+            QuadWinding::Up,
+        );
+        assert_eq!(collider_positions.len(), 6);
+        assert_eq!(collider_indices.len(), 12);
+    }
+
+    #[test]
     fn wall_uvs_remain_unwrapped_across_texture_repeat_boundaries() {
         let scale = 0.8_f32;
         let start = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.0, scale);
