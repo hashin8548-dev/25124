@@ -127,6 +127,65 @@ def export():
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
 
+    # Capture the actual export inputs before the glTF operator mutates selection.
+    view_layer_objects = bpy.context.view_layer.objects
+    mesh_diagnostics = []
+    for obj in meshes:
+        modifier_diagnostics = [
+            {
+                "type": modifier.type,
+                "object": modifier.object.name if modifier.type == "ARMATURE" and modifier.object else None,
+                "show_viewport": bool(modifier.show_viewport),
+                "show_render": bool(modifier.show_render),
+            }
+            for modifier in obj.modifiers
+        ]
+        weighted_groups = set()
+        weighted_vertices = 0
+        positive_weight_count = 0
+        for vertex in obj.data.vertices:
+            has_weight = False
+            for assignment in vertex.groups:
+                if assignment.weight > 1.0e-8:
+                    group = obj.vertex_groups[assignment.group]
+                    weighted_groups.add(group.name)
+                    positive_weight_count += 1
+                    has_weight = True
+            weighted_vertices += int(has_weight)
+        mesh_diagnostics.append({
+            "name": obj.name,
+            "parent": obj.parent.name if obj.parent else None,
+            "vertex_count": len(obj.data.vertices),
+            "vertex_group_names": [group.name for group in obj.vertex_groups],
+            "weighted_group_names": sorted(weighted_groups),
+            "weighted_vertex_count": weighted_vertices,
+            "positive_weight_count": positive_weight_count,
+            "modifiers": modifier_diagnostics,
+        })
+    source_diagnostic = {
+        "armature_object": armature.name,
+        "armature_selected_before_export": bool(armature.select_get()),
+        "armature_in_view_layer": view_layer_objects.get(armature.name) == armature,
+        "armature_visible": bool(armature.visible_get()),
+        "armature_hidden": bool(armature.hide_get()),
+        "armature_hide_viewport": bool(armature.hide_viewport),
+        "armature_hide_render": bool(armature.hide_render),
+        "armature_hide_select": bool(armature.hide_select),
+        "armature_collections": [collection.name for collection in armature.users_collection],
+        "active_object": bpy.context.view_layer.objects.active.name
+            if bpy.context.view_layer.objects.active else None,
+        "bones": [
+            {
+                "name": bone.name,
+                "parent": bone.parent.name if bone.parent else None,
+                "use_deform": bool(bone.use_deform),
+            }
+            for bone in armature.data.bones
+        ],
+        "meshes": mesh_diagnostics,
+    }
+    print("HUMAN_RIG_SOURCE_DIAGNOSTIC=" + json.dumps(source_diagnostic, sort_keys=True))
+
     operator = bpy.ops.export_scene.gltf
     available = set(operator.get_rna_type().properties.keys())
     options = {
