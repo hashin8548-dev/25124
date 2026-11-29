@@ -610,10 +610,13 @@ fn build_terrain_meshes(
             // Every 0.25 m terrain cell receives a complete, independent texture tile.
             // Per-cell UV resets require duplicated top-face vertices at shared grid edges.
             let uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-            groups
-                .entry(block_id.to_owned())
-                .or_default()
-                .push_quad(positions, normals, tangents, uvs, QuadWinding::Up);
+            groups.entry(block_id.to_owned()).or_default().push_quad(
+                positions,
+                normals,
+                tangents,
+                uvs,
+                QuadWinding::Up,
+            );
             // Physics geometry remains position-shared; it has no UV seam requirement.
             append_collider_quad_shared(
                 &mut collider_positions,
@@ -1119,13 +1122,7 @@ mod tests {
         ];
         let cell_uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
         let mut buffers = TerrainMeshBuffers::default();
-        buffers.push_quad(
-            left_positions,
-            normals,
-            tangents,
-            cell_uvs,
-            QuadWinding::Up,
-        );
+        buffers.push_quad(left_positions, normals, tangents, cell_uvs, QuadWinding::Up);
         buffers.push_quad(
             right_positions,
             normals,
