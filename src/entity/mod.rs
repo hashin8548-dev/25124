@@ -2598,9 +2598,14 @@ fn run_human_smoke_test(
                     &probe,
                     &filter,
                 );
-                let min_ground_dot = config.air_movement.ground_max_angle_degrees.to_radians().cos();
-                let ground_contact =
-                    hit.as_ref().is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
+                let min_ground_dot = config
+                    .air_movement
+                    .ground_max_angle_degrees
+                    .to_radians()
+                    .cos();
+                let ground_contact = hit
+                    .as_ref()
+                    .is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
                 let hit_state = hit.map(|hit| {
                     (
                         hit.entity,
