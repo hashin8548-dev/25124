@@ -95,9 +95,9 @@ impl Default for HumanActionSafetySettings {
             recovery_stagnation_seconds: 0.70,
             recovery_progress_epsilon_rad: 0.015,
             recovery_position_progress_epsilon_m: 0.015,
-            root_position_stiffness_s2: 3.0,
-            root_position_damping_s_inv: 3.0,
-            max_root_recovery_acceleration_m_s2: 4.0,
+            root_position_stiffness_s2: 100.0,
+            root_position_damping_s_inv: 20.0,
+            max_root_recovery_acceleration_m_s2: 30.0,
         }
     }
 }
@@ -452,7 +452,7 @@ impl HumanPhysicsSettings {
                     .max_root_recovery_acceleration_m_s2
                     .is_finite()
                 && action_safety.max_root_recovery_acceleration_m_s2 > 0.0
-                && action_safety.max_root_recovery_acceleration_m_s2 <= 20.0,
+                && action_safety.max_root_recovery_acceleration_m_s2 <= 40.0,
             "human action-safety settings are invalid"
         );
         let source = manifest.physics;
