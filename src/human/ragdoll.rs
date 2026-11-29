@@ -976,7 +976,7 @@ pub fn spawn_human_player(
     settings: Option<Res<HumanPhysicsSettings>>,
     asset_server: Res<AssetServer>,
     existing: Query<(), With<HumanPlayerRoot>>,
-    spatial_query: SpatialQuery,
+    spatial_query: Option<SpatialQuery>,
 ) {
     if !existing.is_empty() {
         return;
@@ -998,6 +998,9 @@ pub fn spawn_human_player(
         let ray_origin =
             (Vec3::new(0.0, spawn_surface_height + 5.0, 0.0).as_dvec3() - origin.0).as_vec3();
         let filter = SpatialQueryFilter::default();
+        let Some(spatial_query) = spatial_query.as_ref() else {
+            return;
+        };
         let Some(hit) = spatial_query.cast_ray(ray_origin, Dir3::NEG_Y, 10.0, true, &filter) else {
             return;
         };
