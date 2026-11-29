@@ -144,12 +144,12 @@ pub(super) fn apply_human_balance(
         )
     });
     let balance_action_name = if hold_idle_pose {
-        settings.controls.idle.as_str()
+        settings.controls.idle.clone()
     } else {
-        action_state.action_name.as_str()
+        action_state.action_name.clone()
     };
     let action_balance_mode = motions
-        .action(balance_action_name)
+        .action(&balance_action_name)
         .map(|action| action.balance_mode);
     if action_balance_mode.is_none() {
         action_state.grounded = false;
@@ -208,7 +208,7 @@ pub(super) fn apply_human_balance(
             0.0
         };
         let heading = Quat::from_rotation_y(heading_yaw);
-        let target_action_name = balance_action_name;
+        let target_action_name = balance_action_name.as_str();
         let target_rotation = motions
             .action(target_action_name)
             .and_then(|action| {
