@@ -1639,7 +1639,7 @@ fn run_human_smoke_test(
                     mesh_count += 1;
                 }
                 if let Ok(nested) = children.get(entity) {
-                    pending.extend(nested.iter().copied());
+                    pending.extend(nested.iter());
                 }
             }
 
