@@ -4403,7 +4403,9 @@ fn update_player_controller(
                     clock.transition_from_root_motion_enabled = false;
                     clock.transition_from_root_velocity_local = Vec3::ZERO;
                 }
-                clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
+                if fall_transition != FallAnimationTransition::Started {
+                    clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
+                }
             } else if clock.clip != config.locomotion.idle_clip || !clock.looping {
                 begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
                 clock.clip = config.locomotion.idle_clip.clone();
