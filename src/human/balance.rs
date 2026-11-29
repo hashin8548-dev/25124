@@ -162,8 +162,10 @@ pub(super) fn apply_human_balance(
         let Some(mass) = settings.body_mass_kg_for_frame(&part.bone_name, frame) else {
             continue;
         };
-        weighted_com += transform.translation * mass;
-        weighted_velocity += forces.linear_velocity() * mass;
+        if settings.balance.com_correction_enabled {
+            weighted_com += transform.translation * mass;
+            weighted_velocity += forces.linear_velocity() * mass;
+        }
         total_mass += mass;
 
         if entity == player.root {
@@ -191,7 +193,7 @@ pub(super) fn apply_human_balance(
     }
 
     let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
-    if !supports.is_empty() {
+    if settings.balance.com_correction_enabled && !supports.is_empty() {
         let center_of_mass = weighted_com / total_mass;
         let center_of_mass_velocity = weighted_velocity / total_mass;
         let support_count = supports.len() as f32;
@@ -331,5 +333,7 @@ mod tests {
         let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
         let _: HumanBalanceSettings = settings.balance;
         assert!(settings.balance.enabled);
+        assert!(!settings.balance.com_correction_enabled);
+        assert!(settings.balance.upright_stiffness_nm_per_rad > 0.0);
     }
 }
