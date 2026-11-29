@@ -244,6 +244,16 @@ pub fn validate_all(
         "streaming.object_chunk_size_m must be positive and finite"
     );
     ensure!(
+        streaming.lod_max_screen_error_px.is_finite()
+            && (0.25..=8.0).contains(&streaming.lod_max_screen_error_px),
+        "streaming.lod_max_screen_error_px must be between 0.25 and 8 pixels"
+    );
+    ensure!(
+        streaming.lod_region_size_world_units.is_finite()
+            && (0.25..=4096.0).contains(&streaming.lod_region_size_world_units),
+        "streaming.lod_region_size_world_units must be between 0.25 and 4096 world units"
+    );
+    ensure!(
         streaming.lod_near_distance_chunks.is_finite() && streaming.lod_near_distance_chunks > 0.0,
         "streaming.lod_near_distance_chunks must be positive and finite"
     );
