@@ -148,7 +148,7 @@ jobs:
             xvfb mesa-vulkan-drivers libvulkan1 \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
-            libegl1-mesa-dev libgl1-mesa-dev
+            libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
 
       - name: Build the real application
         run: cargo build --locked --bin physics_sandbox --profile ci
