@@ -1094,7 +1094,7 @@ pub fn spawn_human_player(
                     Name::new(format!("Human::{name}::FootSupport")),
                     Collider::cuboid(foot_width, foot_thickness, foot_depth),
                     ColliderDensity::ZERO,
-                    collision_layers[name].clone(),
+                    collision_layers[name],
                     Friction::new(settings.dynamic_friction)
                         .with_static_coefficient(settings.static_friction),
                     Restitution::new(settings.restitution),
