@@ -1168,8 +1168,9 @@ fn infer_root_motion_from_feet(
 
     let measured = candidates.iter()
         .enumerate()
-        .filter_map(|(index, values)| {
-            (!values.is_empty()).then(|| (index, values.iter().sum::<f32>() / values.len() as f32))
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(index, values)| {
+            (index, values.iter().sum::<f32>() / values.len() as f32)
         })
         .collect::<Vec<_>>();
     if measured.len() < settings.min_contact_samples {
@@ -1514,10 +1515,10 @@ fn key_pressed(keys: &ButtonInput<KeyCode>, configured_key: &str) -> bool {
     }
 }
 
-fn direction_sector<'a>(
+fn direction_sector(
     input: Vec2,
-    sectors: &'a [DirectionSectorDefinition],
-) -> Option<&'a str> {
+    sectors: &[DirectionSectorDefinition],
+) -> Option<&str> {
     let direction = input.normalize_or_zero();
     if direction == Vec2::ZERO {
         return None;
