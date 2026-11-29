@@ -1560,8 +1560,8 @@ struct HumanSmokeMovementCase {
 impl HumanSmokeMovementCase {
     fn input_vector(self) -> Vec2 {
         Vec2::new(
-            f32::from(self.right) - f32::from(self.left),
-            f32::from(self.forward) - f32::from(self.backward),
+            (if self.right { 1.0 } else { 0.0 }) - (if self.left { 1.0 } else { 0.0 }),
+            (if self.forward { 1.0 } else { 0.0 }) - (if self.backward { 1.0 } else { 0.0 }),
         )
         .normalize_or_zero()
     }
@@ -1860,7 +1860,7 @@ fn run_human_smoke_test(
                 return;
             }
 
-            let Some((camera_transform, camera)) = cameras.iter().next() else {
+            let Some((_, camera)) = cameras.iter().next() else {
                 report_human_smoke_failure("third-person camera was not present", &mut exit);
                 return;
             };
