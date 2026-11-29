@@ -9,6 +9,10 @@ on:
       - "scripts/export_human_glb.py"
       - "data/entity_data/human/controller.json"
       - ".github/workflows/export-human-model.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "scripts/validate.ps1"
   workflow_dispatch:
 
 permissions:
@@ -19,6 +23,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  validate-rust:
+    name: Rust format, check, tests and Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: entity-foundation
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: human-controller-linux-ci
+
+      - name: Validate Rust sources
+        shell: pwsh
+        run: ./scripts/validate.ps1
+
   export-human:
     runs-on: ubuntu-latest
     timeout-minutes: 45

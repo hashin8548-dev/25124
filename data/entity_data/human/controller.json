@@ -117,12 +117,12 @@
     { "name": "Shoulder_R", "parent": "Chest" },
     { "name": "Arm_R", "parent": "Shoulder_R" },
     { "name": "Elbow_R", "parent": "Arm_R" },
-    { "name": "Hand_R", "parent": "Elbow_R" },
+    { "name": "Hand_R", "parent": "Arm_R" },
     { "name": "Tool_R", "parent": "Hand_R" },
     { "name": "Shoulder_L", "parent": "Chest" },
     { "name": "Arm_L", "parent": "Shoulder_L" },
     { "name": "Elbow_L", "parent": "Arm_L" },
-    { "name": "Hand_L", "parent": "Elbow_L" },
+    { "name": "Hand_L", "parent": "Arm_L" },
     { "name": "Tool_L", "parent": "Hand_L" }
   ],
   "visuals": [

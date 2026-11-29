@@ -470,12 +470,12 @@ impl Default for ControllerConfig {
             bone("Shoulder_R", Some("Chest")),
             bone("Arm_R", Some("Shoulder_R")),
             bone("Elbow_R", Some("Arm_R")),
-            bone("Hand_R", Some("Elbow_R")),
+            bone("Hand_R", Some("Arm_R")),
             bone("Tool_R", Some("Hand_R")),
             bone("Shoulder_L", Some("Chest")),
             bone("Arm_L", Some("Shoulder_L")),
             bone("Elbow_L", Some("Arm_L")),
-            bone("Hand_L", Some("Elbow_L")),
+            bone("Hand_L", Some("Arm_L")),
             bone("Tool_L", Some("Hand_L")),
         ];
         let visuals = vec![
