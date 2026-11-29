@@ -107,7 +107,8 @@ impl BlockWorld {
     fn load_state(&mut self, world_id: &str, state: &WorldStateFile, config: &RuntimeConfig) {
         self.dirty_columns.clear();
         self.dirty_columns.extend(self.columns.keys().copied());
-        self.dirty_columns.extend(self.excavation_depths.keys().copied());
+        self.dirty_columns
+            .extend(self.excavation_depths.keys().copied());
         self.columns.clear();
         self.excavation_depths.clear();
         self.inventory = state
@@ -123,10 +124,8 @@ impl BlockWorld {
                 (excavation.coordinate_xz[0], excavation.coordinate_xz[1]),
                 excavation.depth_m,
             );
-            self.dirty_columns.insert((
-                excavation.coordinate_xz[0],
-                excavation.coordinate_xz[1],
-            ));
+            self.dirty_columns
+                .insert((excavation.coordinate_xz[0], excavation.coordinate_xz[1]));
         }
         for cell in &state.block_cells {
             if !config.blocks.blocks.contains_key(&cell.block_id) {
@@ -294,12 +293,16 @@ impl BlockWorld {
             || !depth_m.is_finite()
             || depth_m <= 0.0
         {
-            return Err("excavation depth and recovered material must be valid and positive".to_owned());
+            return Err(
+                "excavation depth and recovered material must be valid and positive".to_owned(),
+            );
         }
 
         let updated_depth = self.excavation_depth(coordinate) + depth_m;
         if !updated_depth.is_finite() || updated_depth > MAX_EXCAVATION_DEPTH_M {
-            return Err("terrain excavation reached the 512 m safety limit for this column".to_owned());
+            return Err(
+                "terrain excavation reached the 512 m safety limit for this column".to_owned(),
+            );
         }
 
         self.excavation_depths.insert(coordinate, updated_depth);
@@ -959,10 +962,10 @@ fn interact_with_terrain(
             );
         } else {
             let cell_size = grid.cell_size_world_units();
-            let cell_x = grid.origin_absolute_world_units().x
-                + (coordinate.0 as f64 + 0.5) * cell_size;
-            let cell_z = grid.origin_absolute_world_units().z
-                + (coordinate.1 as f64 + 0.5) * cell_size;
+            let cell_x =
+                grid.origin_absolute_world_units().x + (coordinate.0 as f64 + 0.5) * cell_size;
+            let cell_z =
+                grid.origin_absolute_world_units().z + (coordinate.1 as f64 + 0.5) * cell_size;
             let excavation_depth = world.excavation_depth(coordinate);
             let Some(block_id) = crate::terrain::sample_surface_block_id(
                 &config,
@@ -986,9 +989,7 @@ fn interact_with_terrain(
             match world.excavate_surface(coordinate, excavation_step, parcel) {
                 Ok(updated_depth) => info!(
                     "Excavated {block_id} at grid column {:?} to {:.2} m below generated surface; recovered {:.6} mass units",
-                    coordinate,
-                    updated_depth,
-                    mass_units
+                    coordinate, updated_depth, mass_units
                 ),
                 Err(error) => warn!("Could not excavate terrain at {:?}: {error}", coordinate),
             }
@@ -1145,8 +1146,7 @@ fn settle_granular_blocks(
                 grid_cell_world_z(&config, from.1),
             )
             .unwrap_or(0.0);
-            let source_height = source_base as f32
-                - world.excavation_depth(from.0, from.1)
+            let source_height = source_base as f32 - world.excavation_depth(from.0, from.1)
                 + column_height_from_snapshot(snapshot, from, &config);
 
             let mut best: Option<((i64, i64), f32)> = None;
@@ -1171,8 +1171,7 @@ fn settle_granular_blocks(
                     grid_cell_world_z(&config, nz),
                 )
                 .unwrap_or(0.0);
-                let target_height = target_base as f32
-                    - world.excavation_depth(nx, nz)
+                let target_height = target_base as f32 - world.excavation_depth(nx, nz)
                     + column_height_from_snapshot(snapshot, (nx, nz), &config);
                 let distance = if dx != 0 && dz != 0 { 0.3535534 } else { 0.25 };
                 let excess = slope_excess_height(
@@ -1855,18 +1854,28 @@ mod tests {
         };
 
         assert!(world.excavate_surface((0, 0), 0.0, parcel.clone()).is_err());
-        assert!(world
-            .excavate_surface((0, 0), f32::NAN, parcel.clone())
-            .is_err());
-        assert!(world
-            .excavate_surface((0, 0), 513.0, parcel.clone())
-            .is_err());
-        assert!(world
-            .excavate_surface((0, 0), 0.25, BlockParcel {
-                block_id: "stone".to_owned(),
-                mass_units: f64::NAN,
-            })
-            .is_err());
+        assert!(
+            world
+                .excavate_surface((0, 0), f32::NAN, parcel.clone())
+                .is_err()
+        );
+        assert!(
+            world
+                .excavate_surface((0, 0), 513.0, parcel.clone())
+                .is_err()
+        );
+        assert!(
+            world
+                .excavate_surface(
+                    (0, 0),
+                    0.25,
+                    BlockParcel {
+                        block_id: "stone".to_owned(),
+                        mass_units: f64::NAN,
+                    }
+                )
+                .is_err()
+        );
         assert_eq!(world.revision(), 0);
         assert!(world.excavation_depths.is_empty());
         assert!(world.inventory.is_empty());
