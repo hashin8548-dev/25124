@@ -257,7 +257,7 @@ pub(super) fn update_chunk_lod(
     // Bound hysteresis memory to the set of currently resident chunks.
     selection_cache.retain(|chunk_id, _| decisions.contains_key(chunk_id));
 
-    for (mut lod, mut visibility) in &mut visuals {
+    for (lod, mut visibility) in &mut visuals {
         let Some(decision) = decisions.get(&lod.chunk_id) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
