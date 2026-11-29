@@ -49,9 +49,19 @@ pub(super) fn update_celestial_light(
     config: Res<RuntimeConfig>,
     mut lights: Query<
         (&mut DirectionalLight, &mut Transform, &mut SunDisk),
-        With<CelestialKeyLight>,
+        (
+            With<CelestialKeyLight>,
+            Without<MoonVisual>,
+        ),
     >,
-    cameras: Query<&Transform, (With<Camera3d>, Without<MoonVisual>)>,
+    cameras: Query<
+        &Transform,
+        (
+            With<Camera3d>,
+            Without<MoonVisual>,
+            Without<CelestialKeyLight>,
+        ),
+    >,
     mut moons: Query<&mut Transform, With<MoonVisual>>,
 ) {
     let phase = clock.phase() as f32;
