@@ -1522,8 +1522,6 @@ fn bone_global_matrix(
     Some(world)
 }
 
-
-
 #[derive(Resource, Default)]
 struct HumanSmokeTest {
     stage: HumanSmokeStage,
@@ -1666,7 +1664,10 @@ fn run_human_smoke_test(
         HumanSmokeStage::Walk => {
             if clock.clip != config.locomotion.walk_clip {
                 if state.stage_elapsed > 3.0 {
-                    report_human_smoke_failure("W input did not select the configured walk clip", &mut exit);
+                    report_human_smoke_failure(
+                        "W input did not select the configured walk clip",
+                        &mut exit,
+                    );
                 }
                 return;
             }
@@ -1676,7 +1677,10 @@ fn run_human_smoke_test(
 
             keys.release(KeyCode::KeyW);
             let Some(start) = state.movement_start else {
-                report_human_smoke_failure("walk test did not record its starting transform", &mut exit);
+                report_human_smoke_failure(
+                    "walk test did not record its starting transform",
+                    &mut exit,
+                );
                 return;
             };
             let distance = Vec2::new(
@@ -1685,7 +1689,10 @@ fn run_human_smoke_test(
             )
             .length();
             if distance < 0.05 {
-                report_human_smoke_failure("W walk input produced no measurable root-motion displacement", &mut exit);
+                report_human_smoke_failure(
+                    "W walk input produced no measurable root-motion displacement",
+                    &mut exit,
+                );
                 return;
             }
 
@@ -1700,7 +1707,10 @@ fn run_human_smoke_test(
         HumanSmokeStage::Run => {
             if clock.clip != config.locomotion.run_clip {
                 if state.stage_elapsed > 3.0 {
-                    report_human_smoke_failure("Shift+W input did not select the configured run clip", &mut exit);
+                    report_human_smoke_failure(
+                        "Shift+W input did not select the configured run clip",
+                        &mut exit,
+                    );
                 }
                 return;
             }
@@ -1711,7 +1721,10 @@ fn run_human_smoke_test(
             keys.release(KeyCode::KeyW);
             keys.release(KeyCode::ShiftLeft);
             let Some(start) = state.movement_start else {
-                report_human_smoke_failure("run test did not record its starting transform", &mut exit);
+                report_human_smoke_failure(
+                    "run test did not record its starting transform",
+                    &mut exit,
+                );
                 return;
             };
             let distance = Vec2::new(
@@ -1720,7 +1733,10 @@ fn run_human_smoke_test(
             )
             .length();
             if distance < 0.05 {
-                report_human_smoke_failure("Shift+W run input produced no measurable root-motion displacement", &mut exit);
+                report_human_smoke_failure(
+                    "Shift+W run input produced no measurable root-motion displacement",
+                    &mut exit,
+                );
                 return;
             }
 
@@ -1752,12 +1768,25 @@ fn run_human_smoke_test(
                 report_human_smoke_failure("third-person camera was not present", &mut exit);
                 return;
             };
-            if camera_transform.translation.distance(player_transform.translation) > 7.0 {
-                report_human_smoke_failure("third-person camera did not follow the player", &mut exit);
+            if camera_transform
+                .translation
+                .distance(player_transform.translation)
+                > 7.0
+            {
+                report_human_smoke_failure(
+                    "third-person camera did not follow the player",
+                    &mut exit,
+                );
                 return;
             }
-            if !crosshairs.iter().any(|visibility| *visibility == Visibility::Visible) {
-                report_human_smoke_failure("gameplay crosshair was not visible in Simulation", &mut exit);
+            if !crosshairs
+                .iter()
+                .any(|visibility| *visibility == Visibility::Visible)
+            {
+                report_human_smoke_failure(
+                    "gameplay crosshair was not visible in Simulation",
+                    &mut exit,
+                );
                 return;
             }
 
@@ -1766,10 +1795,21 @@ fn run_human_smoke_test(
                 player_transform.translation.y,
                 state.walk_distance_m,
                 Vec2::new(
-                    player_transform.translation.x - state.movement_start.unwrap_or(player_transform.translation).x,
-                    player_transform.translation.z - state.movement_start.unwrap_or(player_transform.translation).z,
-                ).length(),
-                camera_transform.translation.distance(player_transform.translation),
+                    player_transform.translation.x
+                        - state
+                            .movement_start
+                            .unwrap_or(player_transform.translation)
+                            .x,
+                    player_transform.translation.z
+                        - state
+                            .movement_start
+                            .unwrap_or(player_transform.translation)
+                            .z,
+                )
+                .length(),
+                camera_transform
+                    .translation
+                    .distance(player_transform.translation),
             );
             exit.write(AppExit::Success);
         }
