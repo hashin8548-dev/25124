@@ -102,6 +102,7 @@ struct PlayerMotion {
     fall_animation_elapsed_s: f32,
     fall_animation_started: bool,
     jump_active: bool,
+    jump_pending: bool,
     air_horizontal_velocity: Vec3,
 }
 
@@ -125,7 +126,6 @@ type PlayerControllerQuery<'w, 's> = Query<
         &'static mut RootMotionIntent,
         &'static mut PlayerMotion,
         Forces,
-        &'static ComputedMass,
         &'static mut GravityScale,
     ),
     With<PlayerCharacter>,
@@ -3333,6 +3333,7 @@ impl Plugin for EntityPlugin {
                 Update,
                 (
                     update_player_controller,
+                    physics_jump_controller,
                     move_player_with_root_motion,
                     bind_authored_model,
                     animate_bones,
@@ -4114,7 +4115,6 @@ fn update_player_controller(
         mut intent,
         mut motion,
         mut forces,
-        computed_mass,
         mut gravity_scale,
     ) in &mut players
     {
@@ -4487,17 +4487,9 @@ fn update_player_controller(
                 }
                 motion.air_horizontal_velocity =
                     transform.rotation * clock.last_root_velocity_local;
-                let launch_speed = config.air_movement.jump_launch_speed_m_s;
-                let launch_impulse = jump_launch_impulse(
-                    computed_mass.value(),
-                    forces.linear_velocity().y,
-                    launch_speed,
-                );
-                forces.apply_linear_impulse(launch_impulse);
-                motion.jump_active = true;
-                motion.vertical_speed = launch_speed;
-                motion.grounded = false;
-                reset_fall_timers(&mut motion);
+                // Animation/input only enqueue a takeoff. The dedicated physics
+                // controller applies the mass-scaled impulse to LinearVelocity.
+                motion.jump_pending = true;
                 action_events.write(AnimationActionEvent {
                     player: player_entity,
                     action: "jump".to_owned(),
@@ -4709,6 +4701,47 @@ fn update_player_controller(
             intent.0 = Vec3::ZERO;
         }
         update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
+    }
+}
+
+fn physics_jump_controller(
+    mut players: Query<
+        (&ComputedMass, &mut LinearVelocity, &mut PlayerMotion),
+        With<PlayerPhysicsController>,
+    >,
+    config: Res<ControllerConfig>,
+) {
+    for (computed_mass, mut velocity, mut motion) in &mut players {
+        if !motion.jump_pending {
+            continue;
+        }
+        motion.jump_pending = false;
+
+        // Reject stale requests if flight or loss of support won the same-frame race.
+        if motion.fly_enabled || !motion.grounded {
+            continue;
+        }
+
+        let launch_speed = config.air_movement.jump_launch_speed_m_s;
+        let impulse = jump_launch_impulse(
+            computed_mass.value(),
+            velocity.y,
+            launch_speed,
+        );
+        let mass = computed_mass.value();
+        if !mass.is_finite() || mass <= 0.0 || impulse == Vec3::ZERO {
+            warn!("Physics jump rejected: the player's computed mass is invalid.");
+            continue;
+        }
+
+        // Apply J / m directly to the body's velocity before Avian's next solve.
+        // This is an instantaneous physical impulse; gravity and contacts remain
+        // entirely owned by Avian for the full ballistic trajectory.
+        velocity.0 += impulse / mass;
+        motion.vertical_speed = velocity.y;
+        motion.grounded = false;
+        motion.jump_active = true;
+        reset_fall_timers(&mut motion);
     }
 }
 
