@@ -1522,6 +1522,260 @@ fn bone_global_matrix(
     Some(world)
 }
 
+
+
+#[derive(Resource, Default)]
+struct HumanSmokeTest {
+    stage: HumanSmokeStage,
+    stage_elapsed: f32,
+    total_elapsed: f32,
+    movement_start: Option<Vec3>,
+    walk_distance_m: f32,
+}
+
+#[derive(Default)]
+enum HumanSmokeStage {
+    #[default]
+    AwaitAuthoredRig,
+    Walk,
+    Run,
+    Verify,
+}
+
+pub(crate) fn enable_human_smoke_test(app: &mut App) {
+    app.insert_resource(HumanSmokeTest::default())
+        .add_systems(Startup, spawn_human_smoke_floor)
+        .add_systems(
+            Update,
+            run_human_smoke_test
+                .after(sync_crosshair)
+                .run_if(in_state(AppMode::Simulation)),
+        );
+}
+
+fn spawn_human_smoke_floor(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Human smoke-test floor"),
+        RigidBody::Static,
+        Collider::cuboid(100.0, 1.0, 100.0),
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+}
+
+fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
+    eprintln!("HUMAN_SMOKE_FAILURE={reason}");
+    exit.write(AppExit::error());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_human_smoke_test(
+    time: Res<Time>,
+    config: Res<ControllerConfig>,
+    mut state: ResMut<HumanSmokeTest>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    players: Query<(Entity, &Transform, &AnimationClock), With<PlayerCharacter>>,
+    models: Query<(Entity, &ModelRigRoot, &Visibility)>,
+    bones: Query<&RigBone>,
+    children: Query<&Children>,
+    mesh_nodes: Query<(), With<Mesh3d>>,
+    cameras: Query<&Transform, With<FreeFlyCamera>>,
+    crosshairs: Query<&Visibility, With<PlayerCameraCrosshair>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let dt = time.delta_secs().max(0.0);
+    state.total_elapsed += dt;
+    state.stage_elapsed += dt;
+    if state.total_elapsed > 35.0 {
+        report_human_smoke_failure("timed out after 35 seconds", &mut exit);
+        return;
+    }
+
+    let Some((player_entity, player_transform, clock)) = players.iter().next() else {
+        if state.stage_elapsed > 15.0 {
+            report_human_smoke_failure("player character was not spawned", &mut exit);
+        }
+        return;
+    };
+
+    match state.stage {
+        HumanSmokeStage::AwaitAuthoredRig => {
+            let Some((model_entity, model, visibility)) = models
+                .iter()
+                .find(|(_, model, _)| model.player == player_entity)
+            else {
+                if state.stage_elapsed > 15.0 {
+                    report_human_smoke_failure("authored GLB root was not spawned", &mut exit);
+                }
+                return;
+            };
+
+            if model.resolved && *visibility != Visibility::Visible {
+                report_human_smoke_failure(
+                    "authored GLB scene resolved but controller skeleton binding was rejected",
+                    &mut exit,
+                );
+                return;
+            }
+
+            let mut bone_counts = HashMap::<&str, usize>::new();
+            for bone in &bones {
+                if bone.player == player_entity {
+                    *bone_counts.entry(bone.name.as_str()).or_default() += 1;
+                }
+            }
+            let all_controller_bones_bound = config
+                .bones
+                .iter()
+                .all(|bone| bone_counts.get(bone.name.as_str()).copied().unwrap_or(0) >= 2);
+
+            let mut pending = vec![model_entity];
+            let mut visited = HashSet::new();
+            let mut mesh_count = 0_usize;
+            while let Some(entity) = pending.pop() {
+                if !visited.insert(entity) {
+                    continue;
+                }
+                if mesh_nodes.get(entity).is_ok() {
+                    mesh_count += 1;
+                }
+                if let Ok(nested) = children.get(entity) {
+                    pending.extend(nested.iter().copied());
+                }
+            }
+
+            if !model.resolved || !all_controller_bones_bound || mesh_count == 0 {
+                if state.stage_elapsed > 20.0 {
+                    report_human_smoke_failure(
+                        "authored GLB did not instantiate all controller bones and mesh nodes",
+                        &mut exit,
+                    );
+                }
+                return;
+            }
+
+            state.movement_start = Some(player_transform.translation);
+            keys.press(KeyCode::KeyW);
+            state.stage = HumanSmokeStage::Walk;
+            state.stage_elapsed = 0.0;
+            println!(
+                "HUMAN_SMOKE_STAGE=authored_rig_ready bones={} mesh_nodes={}",
+                config.bones.len(),
+                mesh_count
+            );
+        }
+        HumanSmokeStage::Walk => {
+            if clock.clip != config.locomotion.walk_clip {
+                if state.stage_elapsed > 3.0 {
+                    report_human_smoke_failure("W input did not select the configured walk clip", &mut exit);
+                }
+                return;
+            }
+            if state.stage_elapsed < 1.25 {
+                return;
+            }
+
+            keys.release(KeyCode::KeyW);
+            let Some(start) = state.movement_start else {
+                report_human_smoke_failure("walk test did not record its starting transform", &mut exit);
+                return;
+            };
+            let distance = Vec2::new(
+                player_transform.translation.x - start.x,
+                player_transform.translation.z - start.z,
+            )
+            .length();
+            if distance < 0.05 {
+                report_human_smoke_failure("W walk input produced no measurable root-motion displacement", &mut exit);
+                return;
+            }
+
+            state.walk_distance_m = distance;
+            state.movement_start = Some(player_transform.translation);
+            keys.press(KeyCode::KeyW);
+            keys.press(KeyCode::ShiftLeft);
+            state.stage = HumanSmokeStage::Run;
+            state.stage_elapsed = 0.0;
+            println!("HUMAN_SMOKE_STAGE=walk distance_m={distance:.3}");
+        }
+        HumanSmokeStage::Run => {
+            if clock.clip != config.locomotion.run_clip {
+                if state.stage_elapsed > 3.0 {
+                    report_human_smoke_failure("Shift+W input did not select the configured run clip", &mut exit);
+                }
+                return;
+            }
+            if state.stage_elapsed < 1.25 {
+                return;
+            }
+
+            keys.release(KeyCode::KeyW);
+            keys.release(KeyCode::ShiftLeft);
+            let Some(start) = state.movement_start else {
+                report_human_smoke_failure("run test did not record its starting transform", &mut exit);
+                return;
+            };
+            let distance = Vec2::new(
+                player_transform.translation.x - start.x,
+                player_transform.translation.z - start.z,
+            )
+            .length();
+            if distance < 0.05 {
+                report_human_smoke_failure("Shift+W run input produced no measurable root-motion displacement", &mut exit);
+                return;
+            }
+
+            state.stage = HumanSmokeStage::Verify;
+            state.stage_elapsed = 0.0;
+            println!(
+                "HUMAN_SMOKE_STAGE=run distance_m={distance:.3} walk_distance_m={:.3}",
+                state.walk_distance_m
+            );
+        }
+        HumanSmokeStage::Verify => {
+            if state.stage_elapsed < 0.3 {
+                return;
+            }
+            let expected_center_height = config.player.capsule_height_m * 0.5;
+            let vertical_error = (player_transform.translation.y - expected_center_height).abs();
+            if vertical_error > 0.35 {
+                report_human_smoke_failure(
+                    &format!(
+                        "player did not remain supported by the collision floor (center_y={:.3}, expected={expected_center_height:.3})",
+                        player_transform.translation.y
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            let Some(camera_transform) = cameras.iter().next() else {
+                report_human_smoke_failure("third-person camera was not present", &mut exit);
+                return;
+            };
+            if camera_transform.translation.distance(player_transform.translation) > 7.0 {
+                report_human_smoke_failure("third-person camera did not follow the player", &mut exit);
+                return;
+            }
+            if !crosshairs.iter().any(|visibility| *visibility == Visibility::Visible) {
+                report_human_smoke_failure("gameplay crosshair was not visible in Simulation", &mut exit);
+                return;
+            }
+
+            println!(
+                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={:.3}",
+                player_transform.translation.y,
+                state.walk_distance_m,
+                Vec2::new(
+                    player_transform.translation.x - state.movement_start.unwrap_or(player_transform.translation).x,
+                    player_transform.translation.z - state.movement_start.unwrap_or(player_transform.translation).z,
+                ).length(),
+                camera_transform.translation.distance(player_transform.translation),
+            );
+            exit.write(AppExit::Success);
+        }
+    }
+}
+
 pub struct EntityPlugin;
 
 impl Plugin for EntityPlugin {
