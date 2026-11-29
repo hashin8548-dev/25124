@@ -721,7 +721,6 @@
         "fly_backward_clip": "creative_fly_backward",
         "fall_start_delay_s": 0,
         "landing_min_fall_animation_s": 1,
-        "jump_impulse_m_s": 4.5,
         "fly_horizontal_speed_m_s": 6,
         "fly_vertical_speed_m_s": 4,
         "ground_probe_distance_m": 0.08,
