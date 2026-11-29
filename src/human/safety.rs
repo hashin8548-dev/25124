@@ -183,13 +183,7 @@ fn update_deviation_timer_with_checkpoint(
     if !checkpoint_available {
         return (None, 0.0);
     }
-    update_deviation_timer(
-        deviation,
-        current_seconds,
-        delta_seconds,
-        frame,
-        settings,
-    )
+    update_deviation_timer(deviation, current_seconds, delta_seconds, frame, settings)
 }
 
 fn measure_action_deviation(
