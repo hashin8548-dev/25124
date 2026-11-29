@@ -625,10 +625,10 @@ mod tests {
     fn biome_landform_parameters_resolve_to_single_profile_away_from_edges() {
         let p = params();
         let alpine = blended_biome_parameters(&p.biomes, (-0.9, 0.8));
-        assert!((alpine.0 - 1.2).abs() < 1.0e-6);
-        assert!((alpine.1 - 1.25).abs() < 1.0e-6);
-        assert!((alpine.2 - 1.35).abs() < 1.0e-6);
-        assert!((alpine.3 - 0.4).abs() < 1.0e-6);
+        assert!((alpine[0] - 1.2).abs() < 1.0e-6);
+        assert!((alpine[1] - 1.25).abs() < 1.0e-6);
+        assert!((alpine[2] - 1.35).abs() < 1.0e-6);
+        assert!((alpine[3] - 0.4).abs() < 1.0e-6);
     }
 
     #[test]
