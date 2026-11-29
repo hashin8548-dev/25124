@@ -179,12 +179,12 @@ pub struct MaterialCatalog {
     pub materials: BTreeMap<String, MaterialDefinition>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 fn default_material_hardness_index() -> f32 {
     0.5
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MaterialDefinition {
     pub density_kg_m3: f32,
     /// Normalized gameplay resistance for future fracture and indentation models (0 = soft, 1 = hard).
