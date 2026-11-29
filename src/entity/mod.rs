@@ -3254,28 +3254,10 @@ fn spawn_player(
         error!("Cannot spawn the human player because no action JSONs were loaded.");
         return;
     }
-    for required_clip in [
-        &config.locomotion.idle_clip,
-        &config.locomotion.walk_clip,
-        &config.locomotion.run_clip,
-        &config.locomotion.sneak_idle_clip,
-        &config.locomotion.sneak_clip,
-        &config.air_movement.jump_clip,
-        &config.air_movement.fall_clip,
-        &config.air_movement.landing_clip,
-        &config.air_movement.fly_idle_clip,
-        &config.air_movement.fly_forward_clip,
-        &config.air_movement.fly_backward_clip,
-    ] {
-        if !animations.clips.contains_key(required_clip) {
-            error!(
-                "Cannot spawn the human player because required action '{}' was not loaded.",
-                required_clip
-            );
-            return;
-        }
+    if let Err(error) = validate_required_movement_assets(&config, &animations) {
+        error!("Cannot spawn the human player because movement assets are invalid: {error:#}");
+        return;
     }
-
     if let Err(error) = validate_action_assets(&config, &animations) {
         error!("Cannot spawn the human player because action bindings are invalid: {error:#}");
         return;
@@ -4051,12 +4033,6 @@ fn update_player_controller(
             } else {
                 config.air_movement.fly_forward_clip.as_str()
             };
-            let Some(clip) = animations.clips.get(target_clip) else {
-                intent.0 = Vec3::ZERO;
-                motion.vertical_speed = 0.0;
-                warn!("Configured flight clip '{target_clip}' is not loaded.");
-                continue;
-            };
             if clock.clip != target_clip || !clock.looping {
                 begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
                 clock.clip = target_clip.to_owned();
@@ -4304,8 +4280,9 @@ fn update_player_controller(
 
         // Manual actions are suppressed during descent. The F flight toggle above
         // remains available and switches immediately to the flight controller.
-        if !falling {
-            if let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+        if !falling
+            && let Some(requested) = requested_animation_action(&keys, &config.action_bindings)
+        {
                 let may_start = clock
                     .active_action
                     .as_ref()
@@ -4333,7 +4310,6 @@ fn update_player_controller(
                         status: AnimationActionEventStatus::Started,
                     });
                 }
-            }
         }
 
         if let Some(active_action) = clock.active_action.clone() {
