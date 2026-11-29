@@ -111,14 +111,8 @@ pub(super) fn generate_chunk(
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
             let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
             let biome = &parameters.biomes[biome_index];
-            let rock = exposed_rock(
-                &parameters,
-                biome,
-                world_x,
-                world_z,
-                surface_height,
-                slope,
-            );
+            let rock =
+                exposed_rock(&parameters, biome, world_x, world_z, surface_height, slope);
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
             surface_materials[index] = u8::from(rock);
@@ -308,11 +302,8 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
     let moisture = climate_fields(parameters, x, z, preliminary_height).1;
     let channel_mask = 1.0 - smoothstep(0.025, 0.14, drainage.abs());
     let moisture_gate = smoothstep(-0.55, 0.15, moisture);
-    let river_carve = channel_mask
-        * moisture_gate
-        * parameters.height_amplitude_m
-        * 0.075
-        * biome.erosion_scale;
+    let river_carve =
+        channel_mask * moisture_gate * parameters.height_amplitude_m * 0.075 * biome.erosion_scale;
 
     preliminary_height + shoulder + escarpment + erosion_relief - river_carve
 }
@@ -381,7 +372,8 @@ fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moist
             matching = Some((biome.priority, index));
         }
         if nearest.is_none_or(|(best_distance, best_priority, _)| {
-            distance < best_distance || (distance == best_distance && biome.priority > best_priority)
+            distance < best_distance
+                || (distance == best_distance && biome.priority > best_priority)
         }) {
             nearest = Some((distance, biome.priority, index));
         }
