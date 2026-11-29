@@ -7,7 +7,7 @@ use bevy::{
 use crate::world::WorldOrigin;
 
 #[derive(Component)]
-struct CameraCenteredAtmosphere;
+pub(super) struct CameraCenteredAtmosphere;
 
 /// Install Bevy's physically based Earth atmosphere. The sandbox uses a very large flat
 /// platform rather than spherical terrain, so the atmosphere's local planet center follows
