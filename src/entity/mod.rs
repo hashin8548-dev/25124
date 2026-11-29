@@ -6242,10 +6242,11 @@ mod tests {
             .get("Root")
             .expect("the takeoff clip must contain its root track");
         let start_root = root.sample(root.times[0]).translation;
-        let end_root = root.sample(*root.times.last().unwrap()).translation;
         assert!(
-            start_root.distance(end_root) < 1.0e-4,
-            "the jump root track must not translate the rendered character vertically or horizontally"
+            root.times.iter().all(|time| {
+                root.sample(*time).translation.distance(start_root) < 1.0e-4
+            }),
+            "the jump root track must remain in place at every authored keyframe"
         );
 
         let action = internal_animation_action("jump", &config.jump.clip, u8::MAX);
