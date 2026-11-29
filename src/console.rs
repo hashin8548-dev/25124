@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use bevy::{
-    input::ButtonState,
+    input::{ButtonState, keyboard::KeyboardInput},
     prelude::*,
 };
 
