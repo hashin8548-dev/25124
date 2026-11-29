@@ -4662,7 +4662,8 @@ fn update_player_controller(
 
 fn move_player_with_root_motion(
     mut players: PlayerMovementQuery<'_, '_>,
-    move_and_slide: MoveAndSlide,
+    flight_move_and_slide: MoveAndSlide,
+    spatial_query: SpatialQuery,
     time: Res<Time>,
     config: Res<ControllerConfig>,
 ) {
@@ -4690,7 +4691,7 @@ fn move_player_with_root_motion(
             // custom position integration; ballistic movement never enters this branch.
             let requested_velocity = intent.0 / dt + Vec3::Y * linear_velocity.y;
             let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-            let output = move_and_slide.move_and_slide(
+            let output = flight_move_and_slide.move_and_slide(
                 collider,
                 transform.translation.real(),
                 transform.rotation,
@@ -4703,7 +4704,7 @@ fn move_player_with_root_motion(
             transform.translation = output.position.f32();
             linear_velocity.0 = output.projected_velocity;
             motion.vertical_speed = output.projected_velocity.y;
-            let ground_hit = move_and_slide.spatial_query.cast_shape(
+            let ground_hit = spatial_query.cast_shape(
                 collider,
                 output.position,
                 transform.rotation,
