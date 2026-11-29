@@ -128,13 +128,8 @@ pub(super) fn apply_human_balance(
     player: Option<Res<HumanPlayer>>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
-    let (
-        Some(mut action_state),
-        Some(motions),
-        Some(rig),
-        Some(settings),
-        Some(player),
-    ) = (action_state, motions, rig, settings, player)
+    let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
+        (action_state, motions, rig, settings, player)
     else {
         return;
     };
@@ -248,7 +243,6 @@ pub(super) fn apply_human_balance(
             }
         }
     }
-
 }
 
 #[cfg(test)]
