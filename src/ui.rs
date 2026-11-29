@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{RuntimeConfig, WorldLibrary},
+    console::ConsoleState,
     engine::AppMode,
     persistence::{WorldSaveTarget, WorldStateFile},
     physics::DestructionJournal,
@@ -42,7 +43,7 @@ impl Plugin for MenuPlugin {
             .add_systems(
                 Update,
                 (
-                    toggle_menu_with_escape,
+                    toggle_menu_with_escape.after(crate::console::ConsoleInputSet),
                     update_button_styles,
                     sync_menu_visibility,
                     update_world_list_scroll,
@@ -3122,8 +3123,13 @@ fn toggle_menu_with_escape(
     mut confirmation: ResMut<QuitConfirmationState>,
     mut input_focus: ResMut<InputFocus>,
     mut virtual_time: ResMut<Time<Virtual>>,
+    mut console: ResMut<ConsoleState>,
 ) {
-    if !keys.just_pressed(KeyCode::Escape) {
+    if console.suppress_menu_escape {
+        console.suppress_menu_escape = false;
+        return;
+    }
+    if console.open || !keys.just_pressed(KeyCode::Escape) {
         return;
     }
 
