@@ -208,12 +208,6 @@
       "enabled": true,
       "kind": "pose_driven_leg_extension",
       "strength": 2
-    },
-    "rotational_assistance": {
-      "enabled": true,
-      "kind": "bounded_torque_pd",
-      "strength": 3,
-      "max_torque_nm": 1800
     }
   },
   "camera": {
