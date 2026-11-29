@@ -2271,8 +2271,8 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
     app.insert_resource(HumanSmokeTest {
         mouse_radians_per_pixel,
         ..default()
-    })
-        .add_systems(Startup, spawn_human_smoke_floor)
+    });
+    app.add_systems(Startup, spawn_human_smoke_floor)
         .add_systems(
             Update,
             prepare_human_smoke_action_input
