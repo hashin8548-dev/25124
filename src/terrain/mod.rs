@@ -254,6 +254,10 @@ fn stream_terrain_chunks(
         }
 
         let coord = data.coord;
+        let (minimum_height, maximum_height) = data.heights.iter().copied().fold(
+            (f32::INFINITY, f32::NEG_INFINITY),
+            |(minimum, maximum), height| (minimum.min(height), maximum.max(height)),
+        );
         let (surface_meshes, collider_mesh) =
             build_terrain_meshes(&data, &block_world, &config, *grid, &parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
@@ -306,6 +310,13 @@ fn stream_terrain_chunks(
             block_revision: block_world.revision(),
         });
         state.loaded.insert(coord, root);
+        info!(
+            "Streamed terrain chunk {:?}: elevation {:.1}..{:.1} m, {} surface material groups",
+            coord,
+            minimum_height,
+            maximum_height,
+            surface_entities.len()
+        );
         spawned += 1;
     }
 }
