@@ -4730,7 +4730,7 @@ fn move_player_with_root_motion(
         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let ground_hit = spatial_query.cast_shape(
             collider,
-            transform.translation.as_dvec3(),
+            transform.translation,
             transform.rotation,
             Dir3::NEG_Y,
             &ground_probe,
