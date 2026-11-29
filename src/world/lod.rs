@@ -46,6 +46,7 @@ pub(super) fn update_chunk_lod(
     camera: Query<(&Transform, &Camera, &Projection), With<FreeFlyCamera>>,
     journal: Res<DestructionJournal>,
     mut selection_cache: Local<HashMap<String, u8>>,
+    mut effective_region_size_m: Local<f64>,
     mut visuals: Query<(&mut ChunkLodVisual, &mut Visibility)>,
 ) {
     if *mode.get() != AppMode::Simulation {
@@ -88,8 +89,15 @@ pub(super) fn update_chunk_lod(
         .filter_map(|id| parse_voxel_instance_id(id).map(|(chunk_id, _)| chunk_id.to_owned()))
         .collect();
 
-    if config.is_changed() {
+    if config.is_changed() || *effective_region_size_m <= 0.0 {
         selection_cache.clear();
+        let maximum_authored_chunk_extent_m = config.chunks.iter().map(|chunk| {
+            chunk.dimensions.iter().copied().max().unwrap_or(0) as f64
+                * f64::from(chunk.voxel_size_m)
+        }).fold(0.0_f64, f64::max);
+        *effective_region_size_m = streaming
+            .lod_region_size_world_units
+            .max(maximum_authored_chunk_extent_m);
     }
 
     let mut decisions = HashMap::<String, ChunkLodDecision>::new();
@@ -133,6 +141,12 @@ pub(super) fn update_chunk_lod(
         }
     }
 
+    let resident_max_extent_m = decisions
+        .values()
+        .map(|decision| decision.half_extents.max_element() * 2.0)
+        .fold(0.0_f64, f64::max);
+    *effective_region_size_m = (*effective_region_size_m).max(resident_max_extent_m);
+
     let base_geometric_error_m =
         f64::from(streaming.lod_geometry_errors_m[streaming.lod_quality.min(2) as usize]);
     for (chunk_id, decision) in &mut decisions {
@@ -144,7 +158,7 @@ pub(super) fn update_chunk_lod(
         decision.region = grid
             .world_to_region(
                 decision.center_absolute,
-                streaming.lod_region_size_world_units,
+                *effective_region_size_m,
             )
             .ok();
 
