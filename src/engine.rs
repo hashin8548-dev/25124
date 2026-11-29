@@ -13,8 +13,8 @@ pub(crate) enum AppMode {
 
 use crate::{
     blocks::BlockPlugin,
-    console::ConsolePlugin,
     camera::CameraPlugin,
+    console::ConsolePlugin,
     config::RuntimeConfig,
     grid::GridPlugin,
     persistence::{PersistencePlugin, WorldSaveTarget},
