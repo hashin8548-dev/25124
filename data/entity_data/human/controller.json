@@ -38,9 +38,13 @@
         "left": "a",
         "right": "d",
         "run": "shift",
-        "ascend": "space",
+        "jump": "space",
         "sneak": "control",
         "fly": "f"
+    },
+    "jump": {
+        "clip": "jump",
+        "impulse_n_s": 3.16
     },
     "locomotion": {
         "idle_clip": "idle",
@@ -297,9 +301,7 @@
             "track_camera_aim": false
         }
     ],
-    "excluded_actions": [
-        "jump"
-    ],
+    "excluded_actions": [],
     "root_motion": {
         "root_bone": "Root",
         "rig_space_rotation_degrees_xyz": [
