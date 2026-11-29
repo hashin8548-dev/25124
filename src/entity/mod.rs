@@ -2315,13 +2315,19 @@ fn bind_authored_model(
     asset_server: Res<AssetServer>,
     children: Query<&Children>,
     named_nodes: Query<(&Name, &Transform), Without<RigBone>>,
-    mut models: Query<(
-        Entity,
-        &mut ModelRigRoot,
-        Option<&WorldInstance>,
-        &mut Visibility,
-    )>,
-    mut procedural_roots: Query<(&ProceduralRigRoot, &mut Visibility)>,
+    mut models: Query<
+        (
+            Entity,
+            &mut ModelRigRoot,
+            Option<&WorldInstance>,
+            &mut Visibility,
+        ),
+        Without<ProceduralRigRoot>,
+    >,
+    mut procedural_roots: Query<
+        (&ProceduralRigRoot, &mut Visibility),
+        Without<ModelRigRoot>,
+    >,
 ) {
     for (model_entity, mut model, instance, mut model_visibility) in &mut models {
         if model.resolved {
@@ -2468,8 +2474,11 @@ fn apply_head_aim(
 
 fn follow_camera(
     config: Res<ControllerConfig>,
-    players: Query<&Transform, With<PlayerCharacter>>,
-    mut cameras: Query<(&mut Transform, &mut Projection, &FreeFlyCamera)>,
+    players: Query<&Transform, (With<PlayerCharacter>, Without<FreeFlyCamera>)>,
+    mut cameras: Query<
+        (&mut Transform, &mut Projection, &FreeFlyCamera),
+        Without<PlayerCharacter>,
+    >,
     time: Res<Time>,
 ) {
     let Some(player) = players.iter().next() else {
