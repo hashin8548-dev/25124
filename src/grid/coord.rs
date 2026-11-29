@@ -47,6 +47,37 @@ impl GridCoord {
     }
 }
 
+/// Integer address of one coarse spatial region in absolute-world grid space.
+///
+/// Region coordinates are separate from GridCoord: their scale is selected by the
+/// spatial system (for example, LOD region width), not the base grid cell size.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GridRegionCoord {
+    pub x: i64,
+    pub y: i64,
+    pub z: i64,
+}
+
+impl GridRegionCoord {
+    pub const ZERO: Self = Self::new(0, 0, 0);
+
+    pub const fn new(x: i64, y: i64, z: i64) -> Self {
+        Self { x, y, z }
+    }
+
+    pub const fn to_array(self) -> [i64; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn checked_add(self, displacement: [i64; 3]) -> Option<Self> {
+        Some(Self::new(
+            self.x.checked_add(displacement[0])?,
+            self.y.checked_add(displacement[1])?,
+            self.z.checked_add(displacement[2])?,
+        ))
+    }
+}
+
 /// One of the six axis-aligned faces of a cell.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FaceDirection {
@@ -87,7 +118,7 @@ impl std::error::Error for GridCoordinateOverflow {}
 mod tests {
     use std::collections::HashSet;
 
-    use super::{FaceDirection, GridCoord};
+    use super::{FaceDirection, GridCoord, GridRegionCoord};
 
     #[test]
     fn grid_coordinates_have_stable_integer_identity_and_hashing() {
@@ -133,6 +164,13 @@ mod tests {
             origin.adjacent(FaceDirection::PositiveZ).unwrap(),
             GridCoord::new(0, 0, 1)
         );
+    }
+
+    #[test]
+    fn region_coordinates_have_checked_integer_neighbour_arithmetic() {
+        let region = GridRegionCoord::new(-1, 2, 3);
+        assert_eq!(region.checked_add([1, -1, 0]), Some(GridRegionCoord::new(0, 1, 3)));
+        assert_eq!(GridRegionCoord::new(i64::MAX, 0, 0).checked_add([1, 0, 0]), None);
     }
 
     #[test]
