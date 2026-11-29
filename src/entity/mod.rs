@@ -5888,11 +5888,15 @@ mod tests {
     #[test]
     fn checked_in_flight_assets_use_the_requested_idle_forward_and_backward_clips() {
         let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("data").join("entity_data").join("human");
+            .join("data")
+            .join("entity_data")
+            .join("human");
         let config = ControllerConfig::load(&human_directory).unwrap();
         assert_eq!(config.air_movement.fly_idle_clip, "creative_idle");
-        assert_eq!(config.air_movement.fly_forward_clip, "creative_fly_forward",
-            "the checked-in 'fly.json' is currently a static pose, so use the authored animated forward-flight cycle");
+        assert_eq!(
+            config.air_movement.fly_forward_clip, "creative_fly_forward",
+            "the checked-in 'fly.json' is currently a static pose, so use the authored animated forward-flight cycle"
+        );
         assert_eq!(
             config.air_movement.fly_backward_clip,
             "creative_fly_backward"
