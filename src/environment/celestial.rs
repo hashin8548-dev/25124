@@ -9,6 +9,28 @@ pub(super) struct CelestialKeyLight;
 #[derive(Component)]
 pub(super) struct MoonVisual;
 
+type CelestialLightQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut DirectionalLight,
+        &'static mut Transform,
+        &'static mut SunDisk,
+    ),
+    (With<CelestialKeyLight>, Without<MoonVisual>),
+>;
+
+type CelestialCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static Transform,
+    (
+        With<Camera3d>,
+        Without<MoonVisual>,
+        Without<CelestialKeyLight>,
+    ),
+>;
+
 pub(super) fn spawn_moon_visual(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -47,18 +69,8 @@ pub(super) fn spawn_celestial_light(mut commands: Commands, config: Res<RuntimeC
 pub(super) fn update_celestial_light(
     clock: Res<EnvironmentClock>,
     config: Res<RuntimeConfig>,
-    mut lights: Query<
-        (&mut DirectionalLight, &mut Transform, &mut SunDisk),
-        (With<CelestialKeyLight>, Without<MoonVisual>),
-    >,
-    cameras: Query<
-        &Transform,
-        (
-            With<Camera3d>,
-            Without<MoonVisual>,
-            Without<CelestialKeyLight>,
-        ),
-    >,
+    mut lights: CelestialLightQuery,
+    cameras: CelestialCameraQuery,
     mut moons: Query<&mut Transform, With<MoonVisual>>,
 ) {
     let phase = clock.phase() as f32;
