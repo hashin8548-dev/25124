@@ -248,7 +248,7 @@ pub(super) fn apply_human_balance(
         }
     }
 
-    if action_balance_mode != Some(HumanBalanceMode::Grounded) || total_mass <= 0.0 {
+    if recovering || action_balance_mode != Some(HumanBalanceMode::Grounded) || total_mass <= 0.0 {
         return;
     }
     if settings.balance.com_correction_enabled && !supports.is_empty() {
