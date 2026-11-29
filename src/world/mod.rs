@@ -5,7 +5,7 @@ mod lod;
 mod spawn;
 mod streaming;
 
-pub(crate) use generation::WorldOrigin;
+pub(crate) use generation::{WorldOrigin, human_spawn_surface_height_m};
 pub(crate) use ids::{parse_voxel_instance_id, voxel_instance_id};
 pub(crate) use spawn::SpawnedVoxelBody;
 
