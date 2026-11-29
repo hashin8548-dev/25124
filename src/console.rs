@@ -321,7 +321,11 @@ fn execute_fill_command<'a>(
         return "Usage: /fill X1 Z1 X2 Z2 BLOCK [LAYERS]".to_owned();
     }
 
-    let Some(definition) = config.blocks.blocks.get(block_id) else {
+    if config.world.generation.is_none() {
+        return "Fill is available in natural-terrain worlds; this world has no terrain heightfield.".to_owned();
+    }
+    let block_id = block_id.to_ascii_lowercase();
+    let Some(definition) = config.blocks.blocks.get(&block_id) else {
         return format!("Unknown block '{block_id}'. Check data/blocks.json.");
     };
     let min_x = x1.min(x2);
@@ -341,7 +345,7 @@ fn execute_fill_command<'a>(
 
     let mass_units = f64::from(definition.mass_per_placement) * f64::from(layers);
     let parcel = BlockParcel {
-        block_id: block_id.to_owned(),
+        block_id: block_id.clone(),
         mass_units,
     };
     match block_world.fill_rectangle(
