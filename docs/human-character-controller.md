@@ -1,6 +1,6 @@
 # Human character controller
 
-The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. Filename stems must be globally unique across the recursive directory, and each action may contain only one track per bone; ambiguous clips/tracks are rejected instead of silently replacing HashMap entries. The configured idle, walk, run, crouch-idle, sneak, fall, landing, and flight clip names must resolve during player spawn.
+The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. Filename stems must be globally unique across the recursive directory. The controller's `excluded_actions` list is applied before files are deserialized or added to the runtime animation library; excluded source files remain on disk but are unavailable to the human controller. Each loaded action may contain only one track per bone; ambiguous clips/tracks are rejected instead of silently replacing HashMap entries. The configured idle, walk, run, crouch-idle, sneak, fall, landing, and flight clip names must resolve during player spawn.
 
 ## Controls and camera
 
@@ -26,7 +26,7 @@ The locomotion.transition_duration_s setting controls a smoothstep cross-fade be
 
 ## Flight, falling, and landing
 
-The `air_movement` object configures fall, landing, hover, cruise-flight, and flight-sprint clips plus their physical tuning. The existing `actions/jump.json` file is retained, but the controller does not bind it to an input, select it as a movement state, or validate it as a required movement clip. There is no ground takeoff action or jump-specific physics path.
+The `air_movement` object configures fall, landing, hover, cruise-flight, and flight-sprint clips plus their physical tuning. Ground jumping is not part of the human controller: `jump` is listed in `excluded_actions`, so `actions/jump.json` remains as source data but is never deserialized or made available to the runtime animation library. It cannot be bound to an input or selected as a movement state, and there is no ground takeoff or jump-specific physics path.
 
 Flight is toggled with F; WASD moves relative to camera yaw, Space ascends, and Ctrl descends. Cruise flight uses `creative_idle`, `creative_fly_forward`, and the dedicated `creative_fly_backward` clip with walk-sector facing/head-aim policy; its backward clip is not reverse-played and retains camera tracking. Holding Shift while moving in flight selects `fly.json` as the sprint posture, uses run-sector policy, and multiplies horizontal flight speed by `fly_sprint_speed_multiplier` (default 1.5: 6 m/s cruise, 9 m/s sprint). The checked-in `fly.json` is a static pose, not a cyclic gait; it is used as the sprint posture while the controller supplies the increased travel speed. Flight clips are in-place, so horizontal travel is supplied by the flight controller rather than extracted from animation root motion.
 

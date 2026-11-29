@@ -297,6 +297,9 @@
             "track_camera_aim": false
         }
     ],
+    "excluded_actions": [
+        "jump"
+    ],
     "root_motion": {
         "root_bone": "Root",
         "rig_space_rotation_degrees_xyz": [

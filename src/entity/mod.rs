@@ -164,6 +164,7 @@ struct ControllerConfig {
     locomotion: LocomotionSettings,
     air_movement: AirMovementSettings,
     action_bindings: Vec<AnimationActionBinding>,
+    excluded_actions: Vec<String>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
     bones: Vec<BoneDefinition>,
@@ -182,6 +183,7 @@ struct ControllerFile {
     locomotion: LocomotionSettings,
     air_movement: AirMovementSettings,
     action_bindings: Vec<AnimationActionBinding>,
+    excluded_actions: Vec<String>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
     bones: Vec<BoneDefinition>,
@@ -201,6 +203,7 @@ impl Default for ControllerFile {
             locomotion: defaults.locomotion,
             air_movement: defaults.air_movement,
             action_bindings: defaults.action_bindings,
+            excluded_actions: defaults.excluded_actions,
             root_motion: defaults.root_motion,
             head_aim: defaults.head_aim,
             bones: defaults.bones,
@@ -783,6 +786,7 @@ impl Default for ControllerConfig {
             locomotion: LocomotionSettings::default(),
             air_movement: AirMovementSettings::default(),
             action_bindings: Vec::new(),
+            excluded_actions: Vec::new(),
             root_motion: RootMotionSettings::default(),
             head_aim: HeadAimSettings::default(),
             bones,
@@ -836,6 +840,7 @@ impl ControllerConfig {
             locomotion: file.locomotion,
             air_movement: file.air_movement,
             action_bindings: file.action_bindings,
+            excluded_actions: file.excluded_actions,
             root_motion: file.root_motion,
             head_aim: file.head_aim,
             bones: file.bones,
@@ -1004,6 +1009,15 @@ impl ControllerConfig {
                 "animation action '{}' must reference a non-locomotion clip",
                 action.name
             );
+            ensure!(
+                !self
+                    .excluded_actions
+                    .iter()
+                    .any(|excluded| excluded == &action.clip),
+                "animation action '{}' references excluded clip '{}'",
+                action.name,
+                action.clip
+            );
             let key = action_key_code(&action.key).ok_or_else(|| {
                 anyhow::anyhow!(
                     "animation action '{}' uses unsupported key '{}'",
@@ -1072,6 +1086,41 @@ impl ControllerConfig {
             }),
             "air movement clips must be distinct from locomotion clips"
         );
+        let required_clip_names = [
+            self.locomotion.idle_clip.as_str(),
+            self.locomotion.walk_clip.as_str(),
+            self.locomotion.run_clip.as_str(),
+            self.locomotion.sneak_idle_clip.as_str(),
+            self.locomotion.sneak_clip.as_str(),
+            self.air_movement.fall_clip.as_str(),
+            self.air_movement.landing_clip.as_str(),
+            self.air_movement.fly_idle_clip.as_str(),
+            self.air_movement.fly_forward_clip.as_str(),
+            self.air_movement.fly_backward_clip.as_str(),
+            self.air_movement.fly_sprint_clip.as_str(),
+        ];
+        let mut excluded_action_names = HashSet::new();
+        for excluded_action in &self.excluded_actions {
+            ensure!(
+                !excluded_action.trim().is_empty()
+                    && excluded_action.trim() == excluded_action.as_str()
+                    && excluded_action_names.insert(excluded_action.as_str()),
+                "excluded human action names must be non-empty, trimmed, and unique ('{}')",
+                excluded_action
+            );
+            ensure!(
+                !required_clip_names.contains(&excluded_action.as_str()),
+                "required human movement clip '{}' cannot be excluded",
+                excluded_action
+            );
+            ensure!(
+                self.action_bindings
+                    .iter()
+                    .all(|binding| binding.clip != *excluded_action),
+                "excluded human action '{}' cannot be used by an action binding",
+                excluded_action
+            );
+        }
         ensure!(
             self.head_aim.max_yaw_degrees.is_finite()
                 && (0.0..=180.0).contains(&self.head_aim.max_yaw_degrees)
@@ -1436,8 +1485,23 @@ impl AnimationLibrary {
         })?;
         files.sort();
 
+        let mut discovered_clip_names = HashSet::new();
         let mut library = Self::default();
         for path in files {
+            let name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            ensure!(
+                !name.trim().is_empty() && discovered_clip_names.insert(name.clone()),
+                "multiple action JSON files resolve to clip name '{}' (filename stems must be globally unique)",
+                name
+            );
+            if config.excluded_actions.contains(&name) {
+                info!("Ignoring excluded human action '{}' (source file retained).", name);
+                continue;
+            }
             let content = match fs::read_to_string(&path) {
                 Ok(content) => content,
                 Err(error) => {
@@ -1492,16 +1556,6 @@ impl AnimationLibrary {
                 continue;
             }
 
-            let name = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            ensure!(
-                !library.clips.contains_key(&name),
-                "multiple action JSON files resolve to clip name '{}' (filename stems must be globally unique)",
-                name
-            );
             let mut clip = AnimationClip {
                 duration,
                 tracks,
@@ -5971,6 +6025,45 @@ mod tests {
         assert!(
             angular_delta > 0.1,
             "the checked-in nod must produce a visible Head rotation, got {angular_delta:.4} rad"
+        );
+    }
+
+    #[test]
+    fn excluded_human_actions_are_preserved_but_never_loaded_or_bound() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let jump_path = human_directory.join("actions").join("jump.json");
+
+        assert!(jump_path.is_file(), "jump.json must remain in the repository");
+        assert!(
+            config.excluded_actions.iter().any(|name| name == "jump"),
+            "jump must be excluded by the human controller data"
+        );
+
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+        assert!(
+            !animations.clips.contains_key("jump"),
+            "excluded jump animation data must not enter the human animation library"
+        );
+
+        let mut invalid_config = config;
+        invalid_config.action_bindings.push(AnimationActionBinding {
+            name: "jump".to_owned(),
+            clip: "jump".to_owned(),
+            key: "j".to_owned(),
+            priority: 1,
+            interruptible: true,
+            apply_root_motion: false,
+            track_camera_aim: false,
+        });
+        assert!(
+            invalid_config.validate().is_err(),
+            "the human controller must reject bindings to excluded clips"
         );
     }
 
