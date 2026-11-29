@@ -28,6 +28,8 @@ pub(crate) struct BlockWorld {
     world_id: String,
     active_block_id: String,
     columns: BTreeMap<(i64, i64), Vec<BlockParcel>>,
+    /// Conserved material removed from the world and available for later placement.
+    inventory: BTreeMap<String, f64>,
     /// Columns changed since the last terrain-mesh refresh.
     dirty_columns: BTreeSet<(i64, i64)>,
     revision: u64,
@@ -81,10 +83,22 @@ impl BlockWorld {
             .collect()
     }
 
+    pub(crate) fn to_persisted_inventory(&self) -> BTreeMap<String, f64> {
+        self.inventory.clone()
+    }
+
     fn load_state(&mut self, world_id: &str, state: &WorldStateFile, config: &RuntimeConfig) {
         self.dirty_columns.clear();
         self.dirty_columns.extend(self.columns.keys().copied());
         self.columns.clear();
+        self.inventory = state
+            .block_inventory
+            .iter()
+            .filter(|(id, mass)| {
+                config.blocks.blocks.contains_key(*id) && mass.is_finite() && **mass > 0.0
+            })
+            .map(|(id, mass)| (id.clone(), *mass))
+            .collect();
         for cell in &state.block_cells {
             if !config.blocks.blocks.contains_key(&cell.block_id) {
                 warn!(
@@ -172,26 +186,36 @@ impl BlockWorld {
     }
 
     fn deposit(&mut self, coordinate: (i64, i64), definition: &BlockDefinition, block_id: &str) {
+        let placement_mass = f64::from(definition.mass_per_placement);
+        if let Some(available) = self.inventory.get_mut(block_id) {
+            let consumed = available.min(placement_mass);
+            *available -= consumed;
+            if *available <= 1.0e-12 {
+                self.inventory.remove(block_id);
+            }
+        }
         self.push_parcel(
             coordinate,
             BlockParcel {
                 block_id: block_id.to_owned(),
-                mass_units: definition.mass_per_placement,
+                mass_units: placement_mass,
             },
         );
         self.dirty_columns.insert(coordinate);
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn remove_top(&mut self, coordinate: (i64, i64)) -> bool {
-        let Some(parcels) = self.columns.get_mut(&coordinate) else {
-            return false;
-        };
-        let removed = parcels.pop().is_some();
+    fn add_to_inventory(&mut self, parcel: BlockParcel) {
+        *self.inventory.entry(parcel.block_id).or_default() += parcel.mass_units;
+    }
+
+    fn remove_top(&mut self, coordinate: (i64, i64)) -> Option<BlockParcel> {
+        let parcels = self.columns.get_mut(&coordinate)?;
+        let removed = parcels.pop();
         if parcels.is_empty() {
             self.columns.remove(&coordinate);
         }
-        if removed {
+        if removed.is_some() {
             self.dirty_columns.insert(coordinate);
             self.revision = self.revision.wrapping_add(1);
         }
@@ -571,11 +595,16 @@ fn interact_with_terrain(
         };
         let active_block_id = world.active_block_id.clone();
         world.deposit(coordinate, &definition, &active_block_id);
-    } else if removing && world.remove_top(coordinate) {
-        info!(
-            "Removed the top terrain parcel at grid column {:?}",
-            coordinate
-        );
+    } else if removing {
+        if let Some(removed) = world.remove_top(coordinate) {
+            let block_id = removed.block_id.clone();
+            let mass_units = removed.mass_units;
+            world.add_to_inventory(removed);
+            info!(
+                "Removed {mass_units:.6} mass units of '{block_id}' at grid column {:?}; returned material to inventory",
+                coordinate
+            );
+        }
     }
 }
 
