@@ -63,13 +63,13 @@ pub(crate) fn sample_surface_height(
     generation::sample_surface_height(generation, world_x, world_z)
 }
 
-pub(crate) fn sample_surface_is_stone(
+pub(crate) fn sample_surface_is_rock(
     config: &RuntimeConfig,
     world_x: f64,
     world_z: f64,
 ) -> Option<bool> {
     let generation = config.world.generation.as_ref()?;
-    generation::sample_surface_is_stone(
+    generation::sample_surface_is_rock(
         generation,
         world_x,
         world_z,
