@@ -83,9 +83,10 @@ pub(super) fn move_camera(
     time: Res<Time>,
     config: Res<RuntimeConfig>,
     menu: Res<crate::ui::MenuState>,
+    console: Res<crate::console::ConsoleState>,
     mut cameras: Query<(&mut Transform, &mut FreeFlyCamera)>,
 ) {
-    if menu.visible {
+    if menu.visible || console.open {
         return;
     }
 
@@ -170,13 +171,14 @@ pub(super) fn sync_camera_settings(
 pub(super) fn update_cursor_grab(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     menu: Res<crate::ui::MenuState>,
+    console: Res<crate::console::ConsoleState>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     let Ok(mut cursor) = cursors.single_mut() else {
         return;
     };
 
-    let captured = !menu.visible && mouse_buttons.pressed(MouseButton::Right);
+    let captured = !menu.visible && !console.open && mouse_buttons.pressed(MouseButton::Right);
     let (visible, grab_mode) = if captured {
         (false, CursorGrabMode::Locked)
     } else {
