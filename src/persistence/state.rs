@@ -497,8 +497,8 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PersistedBodyState, ReplaceStage, WorldStateFile, atomic_replace_with_hook, backup_path,
-        previous_path, previous_temp_path, temp_path,
+        PersistedBlockCell, PersistedBodyState, ReplaceStage, WorldStateFile,
+        atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -529,6 +529,11 @@ mod tests {
     fn sample_state() -> WorldStateFile {
         let mut state = WorldStateFile::new("test-world".to_owned());
         state.damaged_bonds.insert("bond-a".to_owned(), 0.75);
+        state.block_cells.push(PersistedBlockCell {
+            coordinate_xz: [-8, 17],
+            block_id: "dirt".to_owned(),
+            mass_units: 0.25,
+        });
         state.bodies.insert(
             "body-a".to_owned(),
             PersistedBodyState {
@@ -573,6 +578,10 @@ mod tests {
         assert_eq!(loaded.bodies.len(), 1);
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
         assert_eq!(loaded.damaged_bonds["bond-a"], 0.75);
+        assert_eq!(loaded.block_cells.len(), 1);
+        assert_eq!(loaded.block_cells[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_cells[0].block_id, "dirt");
+        assert_eq!(loaded.block_cells[0].mass_units, 0.25);
 
         cleanup_save_files(&path);
     }
@@ -587,7 +596,7 @@ mod tests {
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 3);
+        assert_eq!(loaded.format_version, 4);
         assert!(loaded.damaged_bonds.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
 

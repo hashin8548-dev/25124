@@ -63,7 +63,9 @@ impl Plugin for PersistencePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuFeedback>().add_systems(
             Update,
-            save_world_on_f5.after(crate::world::ChunkStreamingUpdateSet),
+            save_world_on_f5
+                .after(crate::world::ChunkStreamingUpdateSet)
+                .after(crate::blocks::BlockUpdateSet),
         );
     }
 }

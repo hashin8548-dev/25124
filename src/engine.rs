@@ -12,12 +12,14 @@ pub(crate) enum AppMode {
 }
 
 use crate::{
+    blocks::BlockPlugin,
     camera::CameraPlugin,
     config::RuntimeConfig,
     grid::GridPlugin,
     persistence::{PersistencePlugin, WorldSaveTarget},
     physics::ContactPlugin,
     rendering::RenderingPlugin,
+    terrain::TerrainPlugin,
     ui::MenuPlugin,
     world::WorldPlugin,
 };
@@ -52,6 +54,8 @@ impl Plugin for EnginePlugin {
             .add_plugins((
                 GridPlugin,
                 WorldPlugin,
+                BlockPlugin,
+                TerrainPlugin,
                 RenderingPlugin,
                 CameraPlugin,
                 ContactPlugin,

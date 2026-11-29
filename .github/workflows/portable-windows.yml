@@ -66,6 +66,13 @@ jobs:
                   "data/engine.json",
                   "data/materials.json",
                   "data/components.json",
+                  "data/blocks.json",
+                  "assets/textures/blocks/dirt/albedo.png",
+                  "assets/textures/blocks/dirt/labpbr_normal.png",
+                  "assets/textures/blocks/dirt/labpbr_specular.png",
+                  "assets/textures/blocks/stone/albedo.png",
+                  "assets/textures/blocks/stone/labpbr_normal.png",
+                  "assets/textures/blocks/stone/labpbr_specular.png",
                   "assets/ui/main_menu.json",
                   "worlds/.gitkeep"
               )) {

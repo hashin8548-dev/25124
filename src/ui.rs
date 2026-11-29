@@ -2608,7 +2608,7 @@ fn handle_world_selection(
     );
 }
 
-fn write_flat_platform_world(project_root: &Path) -> Result<PathBuf, String> {
+fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
     let worlds_directory = project_root.join("worlds");
     fs::create_dir_all(&worlds_directory)
         .map_err(|error| format!("could not create world library directory: {error}"))?;
@@ -2617,7 +2617,7 @@ fn write_flat_platform_world(project_root: &Path) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let world_id = format!("flat-platform-{timestamp}");
+    let world_id = format!("natural-terrain-{timestamp}");
     let world_directory = worlds_directory.join(&world_id);
     fs::create_dir(&world_directory)
         .map_err(|error| format!("could not reserve a unique world directory: {error}"))?;
@@ -2625,22 +2625,25 @@ fn write_flat_platform_world(project_root: &Path) -> Result<PathBuf, String> {
     let manifest = serde_json::json!({
         "schema_version": 1,
         "id": world_id,
-        "name": "Flat Platform (255,000,000 units)",
-        "description": "Procedurally streamed flat bedrock platform with a raised perimeter.",
+        "name": "Natural Terrain",
+        "description": "Seeded, continuously meshed terrain with broad landforms, eroded shelves, cliffs, and exposed stone.",
         "preview_asset": null,
         "metadata": {
-            "generation": "flat_platform",
-            "platform_size_units": 255000000_u64,
-            "border_height_units": 4,
-            "border_thickness_units": 2,
-            "chunk_edge_units": 32
+            "generation": "natural_terrain",
+            "generator": "multi_scale_domain_warped_heightfield",
+            "grid_cell_size_m": 0.25,
+            "chunk_size_cells": 128,
+            "materials": ["dirt", "stone"]
         },
         "gravity_m_s2": null,
         "generation": {
-            "kind": "flat_platform",
-            "size_units": 255000000_u64,
-            "border_height_units": 4,
-            "border_thickness_units": 2
+            "kind": "natural_terrain",
+            "seed": timestamp as u64,
+            "chunk_size_cells": 128,
+            "base_height_m": 24.0,
+            "height_amplitude_m": 52.0,
+            "cliff_strength": 1.0,
+            "erosion_strength": 1.0
         },
         "regions": [],
         "objects": []
@@ -2654,14 +2657,12 @@ fn write_flat_platform_world(project_root: &Path) -> Result<PathBuf, String> {
     if let Err(error) = fs::rename(&temporary_path, &manifest_path) {
         let _ = fs::remove_file(&temporary_path);
         let _ = fs::remove_dir(&world_directory);
-        return Err(format!(
-            "could not commit generated world manifest: {error}"
-        ));
+        return Err(format!("could not commit generated world manifest: {error}"));
     }
     Ok(manifest_path)
 }
 
-/// Creates a data-only world recipe and starts it without materializing the full platform.
+/// Creates a data-only natural-terrain recipe; terrain is meshed as chunks enter the streaming radius.
 #[allow(clippy::too_many_arguments)]
 fn handle_create_world(
     activate: On<Activate>,
@@ -2688,10 +2689,10 @@ fn handle_create_world(
     }
 
     let project_root = config.paths.project_root.clone();
-    let manifest_path = match write_flat_platform_world(&project_root) {
+    let manifest_path = match write_natural_terrain_world(&project_root) {
         Ok(path) => path,
         Err(error) => {
-            error!("Could not create flat platform world: {error}");
+            error!("Could not create natural terrain world: {error}");
             feedback.message = format!("World creation failed: {error}");
             feedback.tone = MenuFeedbackTone::Notice;
             return;
@@ -2716,6 +2717,9 @@ fn handle_create_world(
         }
     };
     selected.paths.project_root = project_root.clone();
+    selected.engine.camera.spawn_position_m = [0.0, 112.0, 0.0];
+    selected.engine.camera.yaw_degrees = -135.0;
+    selected.engine.camera.pitch_degrees = -36.0;
     apply_user_preferences(&mut selected, &menu_state.preferences);
 
     let selected_state =

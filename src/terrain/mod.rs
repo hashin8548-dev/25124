@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use avian3d::prelude::{Collider, RigidBody};
 use bevy::{
     asset::RenderAssetUsages,
+    math::DVec3,
     mesh::{Indices, Mesh, PrimitiveTopology},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future::poll_once},
@@ -13,15 +14,13 @@ use bevy::{
 use crate::{
     blocks::{BlockMaterials, BlockWorld},
     camera::FreeFlyCamera,
-    config::{RuntimeConfig, WorldGeneration},
+    config::RuntimeConfig,
     engine::AppMode,
     grid::GridSpec,
     world::WorldOrigin,
 };
 
 use generation::{CHUNK_CELLS, SAMPLE_EDGE, TerrainChunkData, TerrainParameters};
-
-const DEFAULT_TERRAIN_BASE_Y: f32 = 24.0;
 
 #[derive(Component)]
 struct TerrainChunkRoot {
@@ -40,26 +39,18 @@ struct TerrainStreamingState {
     failed: HashSet<[i64; 2]>,
 }
 
-struct TerrainMeshes {
-    collider: Mesh,
-    surfaces: Vec<(String, Mesh)>,
-}
-
 pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TerrainStreamingState>()
-            .add_systems(
-                Update,
-                (
-                    stream_terrain_chunks,
-                    refresh_terrain_surfaces,
-                )
-                    .chain()
-                    .after(crate::camera::CameraUpdateSet)
-                    .after(crate::world::ChunkStreamingUpdateSet),
-            );
+        app.init_resource::<TerrainStreamingState>().add_systems(
+            Update,
+            (stream_terrain_chunks, refresh_terrain_surfaces)
+                .chain()
+                .after(crate::camera::CameraUpdateSet)
+                .after(crate::world::ChunkStreamingUpdateSet)
+                .after(crate::blocks::BlockUpdateSet),
+        );
     }
 }
 
@@ -83,7 +74,6 @@ fn stream_terrain_chunks(
     mut state: ResMut<TerrainStreamingState>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut standard_materials: ResMut<Assets<StandardMaterial>>,
     roots: Query<(Entity, &TerrainChunkRoot)>,
 ) {
     if *mode.get() != AppMode::Simulation {
@@ -103,17 +93,14 @@ fn stream_terrain_chunks(
         state.world_id.clone_from(&config.world.id);
     }
 
-    let camera_local = camera
-        .iter()
-        .next()
-        .map_or_else(
-            || {
-                (DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from))
-                    - origin.0)
-                    .as_vec3()
-            },
-            |transform| transform.translation,
-        );
+    let camera_local = camera.iter().next().map_or_else(
+        || {
+            (DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from))
+                - origin.0)
+                .as_vec3()
+        },
+        |transform| transform.translation,
+    );
     let camera_absolute = origin.0 + camera_local.as_dvec3();
     let Ok(camera_cell) = grid.world_to_cell(camera_absolute) else {
         return;
@@ -126,17 +113,13 @@ fn stream_terrain_chunks(
     let unload_radius = i64::from(config.engine.streaming.unload_radius_chunks);
     let chunk_world_size = CHUNK_CELLS as f64 * grid.cell_size_world_units();
 
-    // Unload with hysteresis and recursively remove each chunk's render children.
+    // Unload outside the hysteresis radius. Child render meshes are removed with their root.
     let unload = state
         .loaded
         .iter()
         .filter_map(|(coord, entity)| {
-            let distance = horizontal_distance_to_chunk(
-                camera_absolute.x,
-                camera_absolute.z,
-                *coord,
-                grid,
-            );
+            let distance =
+                horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, *coord, *grid);
             (distance > unload_radius as f64 * chunk_world_size).then_some((*coord, *entity))
         })
         .collect::<Vec<_>>();
@@ -145,8 +128,8 @@ fn stream_terrain_chunks(
         state.loaded.remove(&coord);
     }
 
-    // Poll background generators. A completed task is still only a data payload; mesh and
-    // collider assets are created on the main thread after the chunk is confirmed resident.
+    // Poll background jobs. Workers return only deterministic terrain data; ECS entities,
+    // render assets and collision meshes are created on the main thread after residency checks.
     let mut completed = Vec::new();
     for (coord, task) in &mut state.pending {
         if let Some(result) = block_on(poll_once(task)) {
@@ -164,19 +147,18 @@ fn stream_terrain_chunks(
         }
     }
 
-    // Requests are bounded by the same parallelism and per-frame spawn budgets used elsewhere.
     let mut candidates = Vec::new();
     for dz in -load_radius..=load_radius {
         for dx in -load_radius..=load_radius {
-            let Some(x) = center_chunk[0].checked_add(dx) else { continue; };
-            let Some(z) = center_chunk[1].checked_add(dz) else { continue; };
+            let Some(x) = center_chunk[0].checked_add(dx) else {
+                continue;
+            };
+            let Some(z) = center_chunk[1].checked_add(dz) else {
+                continue;
+            };
             let coord = [x, z];
-            let distance = horizontal_distance_to_chunk(
-                camera_absolute.x,
-                camera_absolute.z,
-                coord,
-                grid,
-            );
+            let distance =
+                horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, coord, *grid);
             if distance > load_radius as f64 * chunk_world_size
                 || state.loaded.contains_key(&coord)
                 || state.pending.contains_key(&coord)
@@ -200,27 +182,59 @@ fn stream_terrain_chunks(
     for (_, coord) in candidates.into_iter().take(parallel_budget) {
         let grid = *grid;
         let parameters = parameters;
-        let task = AsyncComputeTaskPool::get().spawn(async move {
-            generation::generate_chunk(coord, parameters, grid)
-        });
+        let task = AsyncComputeTaskPool::get()
+            .spawn(async move { generation::generate_chunk(coord, parameters, grid) });
         state.pending.insert(coord, task);
     }
 
     if !block_materials.is_ready() {
         return;
     }
-    for _ in 0..config.engine.streaming.max_chunk_spawns_per_frame {
-        let Some(data) = state.ready.pop_front() else {
-            break;
-        };
+
+    // Build nearest ready chunks first and discard jobs which completed after the camera moved
+    // beyond the unload radius.
+    let mut ready = state.ready.drain(..).collect::<Vec<_>>();
+    ready.sort_by(|left, right| {
+        horizontal_distance_to_chunk(
+            camera_absolute.x,
+            camera_absolute.z,
+            left.coord,
+            *grid,
+        )
+        .total_cmp(&horizontal_distance_to_chunk(
+            camera_absolute.x,
+            camera_absolute.z,
+            right.coord,
+            *grid,
+        ))
+        .then_with(|| left.coord.cmp(&right.coord))
+    });
+
+    let mut spawned = 0_u32;
+    for data in ready {
+        let distance = horizontal_distance_to_chunk(
+            camera_absolute.x,
+            camera_absolute.z,
+            data.coord,
+            *grid,
+        );
+        if distance > unload_radius as f64 * chunk_world_size {
+            continue;
+        }
+        if spawned >= config.engine.streaming.max_chunk_spawns_per_frame {
+            state.ready.push_back(data);
+            continue;
+        }
+
         let coord = data.coord;
-        let (dirt_meshes, collider_mesh) =
+        let (surface_meshes, collider_mesh) =
             build_terrain_meshes(&data, &block_world, &config, *grid, parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
             state.failed.insert(coord);
             error!("Terrain chunk {:?} did not produce a valid collision mesh", coord);
             continue;
         };
+
         let start_x = grid.origin_absolute_world_units().x
             + data.start_cell[0] as f64 * grid.cell_size_world_units();
         let start_z = grid.origin_absolute_world_units().z
@@ -231,12 +245,6 @@ fn stream_terrain_chunks(
                 Name::new(format!("terrain:{}:{}", coord[0], coord[1])),
                 RigidBody::Static,
                 collider,
-                TerrainChunkRoot {
-                    coord,
-                    data,
-                    surface_entities: Vec::new(),
-                    block_revision: block_world.revision(),
-                },
                 Transform::from_translation(Vec3::new(
                     (start_x - origin.0.x) as f32,
                     (base_y - origin.0.y) as f32,
@@ -244,12 +252,13 @@ fn stream_terrain_chunks(
                 )),
             ))
             .id();
+
         let mut surface_entities = Vec::new();
-        for (block_id, mesh) in dirt_meshes {
+        for (block_id, mesh) in surface_meshes {
             let Some(material) = block_materials.materials.get(&block_id) else {
                 continue;
             };
-            let entity = commands
+            let child = commands
                 .spawn((
                     Name::new(format!("terrain:{}:{}:{block_id}", coord[0], coord[1])),
                     Mesh3d(meshes.add(mesh)),
@@ -258,43 +267,29 @@ fn stream_terrain_chunks(
                     ChildOf(root),
                 ))
                 .id();
-            surface_entities.push(entity);
+            surface_entities.push(child);
         }
-        if let Some(mut root_entity) = commands.get_entity(root) {
-            root_entity.insert(TerrainChunkRoot {
-                coord,
-                data: state
-                    .ready
-                    .back()
-                    .map_or_else(|| TerrainChunkData {
-                        coord,
-                        start_cell: [
-                            coord[0] * CHUNK_CELLS,
-                            coord[1] * CHUNK_CELLS,
-                        ],
-                        heights: Vec::new(),
-                        surface_materials: Vec::new(),
-                    }, |queued| queued.clone()),
-                surface_entities,
-                block_revision: block_world.revision(),
-            });
-        }
+        commands.entity(root).insert(TerrainChunkRoot {
+            coord,
+            data,
+            surface_entities,
+            block_revision: block_world.revision(),
+        });
         state.loaded.insert(coord, root);
+        spawned += 1;
     }
-
-    let _ = &mut standard_materials;
 }
 
 fn refresh_terrain_surfaces(
     mut commands: Commands,
     mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
-    block_world: Res<BlockWorld>,
+    mut block_world: ResMut<BlockWorld>,
     block_materials: Res<BlockMaterials>,
     config: Res<RuntimeConfig>,
     grid: Res<GridSpec>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    if !block_world.is_changed() || !block_materials.is_ready() {
+    if !block_materials.is_ready() {
         return;
     }
     let Some(generation) = config.world.generation.as_ref() else {
@@ -304,15 +299,33 @@ fn refresh_terrain_surfaces(
         return;
     };
 
+    let revision = block_world.revision();
+    let dirty_columns = block_world.dirty_columns().collect::<Vec<_>>();
     for (entity, mut root) in &mut roots {
-        if root.block_revision == block_world.revision() {
+        if root.block_revision == revision {
             continue;
         }
+
+        // Terrain chunks only depend on the overlay columns touched by their height halo.
+        // Changes in distant chunks advance the global revision but do not rebuild this mesh.
+        let first_x = root.data.start_cell[0] - 2;
+        let last_x = root.data.start_cell[0] + CHUNK_CELLS + 1;
+        let first_z = root.data.start_cell[1] - 2;
+        let last_z = root.data.start_cell[1] + CHUNK_CELLS + 1;
+        let intersects_dirty = dirty_columns.iter().any(|&(x, z)| {
+            (first_x..=last_x).contains(&x) && (first_z..=last_z).contains(&z)
+        });
+        if !intersects_dirty {
+            root.block_revision = revision;
+            continue;
+        }
+
         let (surfaces, collider_mesh) =
             build_terrain_meshes(&root.data, &block_world, &config, *grid, parameters);
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
             continue;
         };
+
         for child in root.surface_entities.drain(..) {
             commands.entity(child).despawn();
         }
@@ -334,9 +347,11 @@ fn refresh_terrain_surfaces(
                 .id();
             root.surface_entities.push(child);
         }
+
         commands.entity(entity).insert(collider);
-        root.block_revision = block_world.revision();
+        root.block_revision = revision;
     }
+    block_world.clear_dirty_columns();
 }
 
 fn clear_terrain(
@@ -354,20 +369,10 @@ fn clear_terrain(
     state.world_id.clear();
 }
 
-fn horizontal_distance_to_chunk(
-    x: f64,
-    z: f64,
-    coord: [i64; 2],
-    grid: GridSpec,
-) -> f64 {
+fn horizontal_distance_to_chunk(x: f64, z: f64, coord: [i64; 2], grid: GridSpec) -> f64 {
     let edge = CHUNK_CELLS as f64 * grid.cell_size_world_units();
     let min_x = grid.origin_absolute_world_units().x + coord[0] as f64 * edge;
     let min_z = grid.origin_absolute_world_units().z + coord[1] as f64 * edge;
-    let dx = (x - min_x).max(0.0).max(min_x + edge - x - edge);
-    let dz = (z - min_z).max(0.0).max(min_z + edge - z - edge);
-    let dx = (x - (x.clamp(min_x, min_x + edge))).abs();
-    let dz = (z - (z.clamp(min_z, min_z + edge))).abs();
-    let _ = (dx, dz);
     let nearest_x = x.clamp(min_x, min_x + edge);
     let nearest_z = z.clamp(min_z, min_z + edge);
     ((x - nearest_x).powi(2) + (z - nearest_z).powi(2)).sqrt()
@@ -381,11 +386,10 @@ fn build_terrain_meshes(
     parameters: TerrainParameters,
 ) -> (Vec<(String, Mesh)>, Mesh) {
     let cell_size = grid.cell_size_world_units() as f32;
-    let vertex_count = 129 * 129;
-    let mut positions = Vec::with_capacity(vertex_count);
-    let mut normals = Vec::with_capacity(vertex_count);
-    let mut uvs = Vec::with_capacity(vertex_count);
-    let mut tangents = Vec::with_capacity(vertex_count);
+    let mut positions = Vec::with_capacity(129 * 129);
+    let mut normals = Vec::with_capacity(129 * 129);
+    let mut uvs = Vec::with_capacity(129 * 129);
+    let mut tangents = Vec::with_capacity(129 * 129);
     let mut heights = vec![0.0_f32; SAMPLE_EDGE * SAMPLE_EDGE];
 
     for z in 0..SAMPLE_EDGE {
@@ -427,16 +431,22 @@ fn build_terrain_meshes(
         for x in 0..128 {
             let cell_x = data.start_cell[0] + x as i64;
             let cell_z = data.start_cell[1] + z as i64;
-            let block_id = block_world.top_block_id(cell_x, cell_z).unwrap_or_else(|| {
-                if data.material_sample(x, z) == 1 { "stone" } else { "dirt" }
-            });
+            let block_id = block_world
+                .top_block_id(cell_x, cell_z)
+                .filter(|id| config.blocks.blocks.contains_key(*id))
+                .unwrap_or_else(|| {
+                    if data.material_sample(x, z) == 1 { "stone" } else { "dirt" }
+                });
             let first = (z * 129 + x) as u32;
-            let b = first + 129;
-            let c = first + 1;
-            let d = b + 1;
-            let tri = [first, b, c, c, b, d];
-            collider_indices.extend_from_slice(&tri);
-            surface_indices.entry(block_id.to_owned()).or_default().extend_from_slice(&tri);
+            let next_z = first + 129;
+            let next_x = first + 1;
+            let diagonal = next_z + 1;
+            let triangles = [first, next_z, next_x, next_x, next_z, diagonal];
+            collider_indices.extend_from_slice(&triangles);
+            surface_indices
+                .entry(block_id.to_owned())
+                .or_default()
+                .extend_from_slice(&triangles);
         }
     }
 
@@ -445,20 +455,20 @@ fn build_terrain_meshes(
     collider.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
     collider.insert_indices(Indices::U32(collider_indices));
 
-    let mut surfaces = Vec::new();
-    let mut ids = surface_indices.into_iter().collect::<Vec<_>>();
-    ids.sort_by(|left, right| left.0.cmp(&right.0));
-    for (block_id, indices) in ids {
+    let mut surface_meshes = Vec::new();
+    let mut material_groups = surface_indices.into_iter().collect::<Vec<_>>();
+    material_groups.sort_by(|left, right| left.0.cmp(&right.0));
+    for (block_id, indices) in material_groups {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.clone());
         mesh.insert_indices(Indices::U32(indices));
-        surfaces.push((block_id, mesh));
+        surface_meshes.push((block_id, mesh));
     }
 
-    (surfaces, collider)
+    (surface_meshes, collider)
 }
 
 fn averaged_vertex_overlay(
@@ -468,6 +478,8 @@ fn averaged_vertex_overlay(
     block_world: &BlockWorld,
     config: &RuntimeConfig,
 ) -> f32 {
+    // A heightfield vertex is shared by four face cells. Average their added material heights
+    // to avoid cracks and preserve a continuous normal field across deposited block boundaries.
     let cell_x = data.start_cell[0] + sample_x as i64 - 2;
     let cell_z = data.start_cell[1] + sample_z as i64 - 2;
     let heights = [
@@ -482,28 +494,17 @@ fn averaged_vertex_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::GridSpec;
     use bevy::math::DVec3;
 
     #[test]
-    fn terrain_vertex_overlay_is_the_average_of_adjacent_material_columns() {
-        let mut world = BlockWorld::default();
-        world.columns.insert(
-            (0, 0),
-            vec![crate::blocks::BlockParcel {
-                block_id: "stone".to_owned(),
-                mass_units: 0.25,
-            }],
-        );
-        let config = RuntimeConfig::load(
-            std::path::PathBuf::from("data"),
-            std::path::PathBuf::from("assets"),
-            std::path::PathBuf::from("tests/fixtures/sandbox/world.json"),
-        );
-        // The full mesh builder is exercised by integration tests; this verifies the grid
-        // overlay address remains absolute and uses the configured block height.
-        let _ = GridSpec::new(0.25, DVec3::ZERO).unwrap();
-        assert_eq!(world.column(0, 0).unwrap().len(), 1);
-        assert!(config.is_ok());
+    fn terrain_grid_uses_the_configured_quarter_unit_lattice() {
+        let grid = GridSpec::new(0.25, DVec3::ZERO).unwrap();
+        let cell = grid.world_to_cell(DVec3::new(-0.01, 0.0, 0.26)).unwrap();
+        assert_eq!(cell.to_array(), [-1, 0, 1]);
+    }
+
+    #[test]
+    fn chunk_world_size_is_exactly_thirty_two_metres() {
+        assert_eq!(CHUNK_CELLS as f64 * 0.25, 32.0);
     }
 }

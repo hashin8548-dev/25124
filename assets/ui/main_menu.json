@@ -105,7 +105,7 @@
   "world_metadata_max_fields": 4,
   "buttons": [
     {
-      "label": "CREATE FLAT WORLD",
+      "label": "CREATE NATURAL WORLD",
       "action": "create_world"
     },
     {
@@ -142,7 +142,7 @@
   "panel_radius_px": 0,
   "card_radius_px": 0,
   "empty_library_title": "YOUR WORLD LIBRARY IS EMPTY",
-  "empty_library_hint": "Create a flat platform world to begin.",
+  "empty_library_hint": "Create a natural terrain world to begin.",
   "panel_shadow_srgba": [
     0.8,
     0.8,
@@ -168,7 +168,7 @@
     1
   ],
   "library_navigation_hint": "TAB / SHIFT+TAB NAVIGATE   ·   ENTER SELECT",
-  "pause_controls_hint": "HOLD RMB TO LOOK  ·  WASD MOVE  ·  SHIFT SPRINT  ·  SPACE/CTRL VERTICAL\nTAB NAVIGATE  ·  ENTER ACTIVATE  ·  ESC RESUME  ·  F5 SAVE",
+  "pause_controls_hint": "HOLD RMB TO LOOK  ·  WASD MOVE  ·  SHIFT SPRINT  ·  SPACE/CTRL VERTICAL\n1 DIRT  ·  2 STONE  ·  LMB PLACE  ·  MMB REMOVE\nTAB NAVIGATE  ·  ENTER ACTIVATE  ·  ESC RESUME  ·  F5 SAVE",
   "modal_backdrop_srgba": [
     0.004,
     0.008,
