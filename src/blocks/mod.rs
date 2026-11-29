@@ -700,7 +700,9 @@ fn settle_granular_blocks(
     let active_radius_cells = i64::from(config.engine.streaming.unload_radius_chunks)
         .saturating_add(1)
         .saturating_mul(chunk_size_cells);
-    let active_radius_cells = u64::try_from(active_radius_cells).unwrap_or(u64::MAX);
+    let active_radius_cells_u64 = u64::try_from(active_radius_cells).unwrap_or(u64::MAX);
+    let active_min_x = camera_cell.x.saturating_sub(active_radius_cells);
+    let active_max_x = camera_cell.x.saturating_add(active_radius_cells);
 
     const NEIGHBORS: [(i64, i64); 8] = [
         (-1, 0),
@@ -719,10 +721,12 @@ fn settle_granular_blocks(
         let snapshot = &world.columns;
         let mut proposals = Vec::new();
 
-        for (&from, parcels) in snapshot {
-            if from.0.abs_diff(camera_cell.x) > active_radius_cells
-                || from.1.abs_diff(camera_cell.z) > active_radius_cells
-            {
+        // BTreeMap ordering is lexicographic by absolute X then Z. Restrict the scan
+        // to active X stripes before filtering Z so distant saved columns aren't visited.
+        for (&from, parcels) in
+            snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
+        {
+            if from.1.abs_diff(camera_cell.z) > active_radius_cells_u64 {
                 continue;
             }
             let Some(parcel) = parcels.last() else {
