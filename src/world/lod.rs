@@ -94,7 +94,16 @@ pub(super) fn update_chunk_lod(
 
     let mut decisions = HashMap::<String, ChunkLodDecision>::new();
     {
-        for (lod, visibility) in visuals.iter_mut() {
+        for (mut lod, visibility) in visuals.iter_mut() {
+            if config.is_changed() {
+                let chunk_extent_m = lod.half_extents.max_element() * 2.0;
+                lod.near_distance_m = f64::from(streaming.lod_near_distance_chunks) * chunk_extent_m;
+                lod.mid_distance_m = f64::from(streaming.lod_mid_distance_chunks) * chunk_extent_m;
+                lod.far_distance_m = f64::from(streaming.lod_far_distance_chunks) * chunk_extent_m;
+                lod.unload_distance_m =
+                    f64::from(streaming.lod_visibility_distance_chunks) * chunk_extent_m;
+            }
+
             let decision = decisions
                 .entry(lod.chunk_id.clone())
                 .or_insert_with(|| ChunkLodDecision {
@@ -213,6 +222,7 @@ pub(super) fn update_chunk_lod(
     enforce_neighbor_lod_step(&mut region_levels);
     for (chunk_id, decision) in decisions.iter_mut() {
         if !decision.damaged
+            && decision.target_level.is_some()
             && let Some(region) = decision.region
         {
             decision.target_level = region_levels.get(&region).copied();
@@ -222,6 +232,9 @@ pub(super) fn update_chunk_lod(
             }
         }
     }
+
+    // Bound hysteresis memory to the set of currently resident chunks.
+    selection_cache.retain(|chunk_id, _| decisions.contains_key(chunk_id));
 
     for (mut lod, mut visibility) in &mut visuals {
         let Some(decision) = decisions.get(&lod.chunk_id) else {
