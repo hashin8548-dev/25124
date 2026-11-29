@@ -36,7 +36,7 @@ pub struct WorldStateFile {
 pub struct PersistedBlockCell {
     pub coordinate_xz: [i64; 2],
     pub block_id: String,
-    pub mass_units: f32,
+    pub mass_units: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
