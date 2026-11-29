@@ -2415,7 +2415,18 @@ fn run_human_smoke_test(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
-    players: Query<(Entity, &Transform, &AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
+    spatial_query: SpatialQuery,
+    players: Query<
+        (
+            Entity,
+            &Transform,
+            &AnimationClock,
+            &PlayerMotion,
+            &Collider,
+            &LinearVelocity,
+        ),
+        With<PlayerCharacter>,
+    >,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
@@ -2440,7 +2451,9 @@ fn run_human_smoke_test(
         return;
     }
 
-    let Some((player_entity, player_transform, clock, motion)) = players.iter().next() else {
+    let Some((player_entity, player_transform, clock, motion, collider, linear_velocity)) =
+        players.iter().next()
+    else {
         if state.stage_elapsed > 15.0 {
             report_human_smoke_failure("player character was not spawned", &mut exit);
         }
@@ -2517,7 +2530,40 @@ fn run_human_smoke_test(
             // is a gameplay failure rather than horizontal movement to be ignored.
             if state.movement_start.is_none() {
                 if !motion.grounded {
-                    state.stage_elapsed = 0.0;
+                    if state.stage_elapsed >= 5.0 {
+                        let probe_distance = config.air_movement.ground_probe_distance_m.real();
+                        let probe = ShapeCastConfig {
+                            max_distance: probe_distance,
+                            target_distance: probe_distance * 0.5,
+                            compute_contact_on_penetration: true,
+                            ..default()
+                        };
+                        let filter =
+                            SpatialQueryFilter::from_excluded_entities([player_entity]);
+                        let hit = spatial_query.cast_shape(
+                            collider,
+                            player_transform.translation,
+                            player_transform.rotation,
+                            Dir3::NEG_Y,
+                            &probe,
+                            &filter,
+                        );
+                        let hit_state = hit.map(|hit| {
+                            (
+                                hit.entity,
+                                hit.distance,
+                                hit.normal1.dot(Vec3::Y),
+                                hit.normal2.dot(Vec3::Y),
+                            )
+                        });
+                        info!(
+                            "HUMAN_SMOKE_GROUND_WAIT player_y={:.3} vertical_velocity={:.4} probe_distance_m={:.3} probe_hit={hit_state:?}",
+                            player_transform.translation.y,
+                            linear_velocity.y,
+                            probe_distance,
+                        );
+                        state.stage_elapsed = 0.0;
+                    }
                     return;
                 }
                 state.movement_start = Some(player_transform.translation);
