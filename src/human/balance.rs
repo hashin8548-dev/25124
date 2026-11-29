@@ -95,6 +95,28 @@ pub(super) fn probe_foot_support(
     })
 }
 
+pub(super) fn upright_pd_torque(
+    root_rotation: Quat,
+    root_angular_velocity: Vec3,
+    heading_yaw: f32,
+    stiffness: f32,
+    damping: f32,
+    max_torque: f32,
+) -> Vec3 {
+    let target_rotation = Quat::from_rotation_y(heading_yaw);
+    let mut error = (target_rotation * root_rotation.inverse()).normalize();
+    if error.w < 0.0 {
+        error = -error;
+    }
+    let (axis, angle) = error.to_axis_angle();
+    if !angle.is_finite() || !axis.is_finite() || !root_angular_velocity.is_finite() {
+        return Vec3::ZERO;
+    }
+
+    (axis * stiffness.max(0.0) * angle - root_angular_velocity * damping.max(0.0))
+        .clamp_length_max(max_torque.max(0.0))
+}
+
 /// Applies action-aware virtual foot reactions, center-of-mass correction and root orientation.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_human_balance(
@@ -213,19 +235,16 @@ pub(super) fn apply_human_balance(
         } else {
             0.0
         };
-        let target_rotation = Quat::from_rotation_y(yaw);
-        let mut error = (target_rotation * root_rotation.inverse()).normalize();
-        if error.w < 0.0 {
-            error = -error;
-        }
-        let (axis, angle) = error.to_axis_angle();
-        if angle.is_finite() && axis.is_finite() {
-            let torque = (axis * settings.balance.upright_stiffness_nm_per_rad * strength * angle
-                - root_angular_velocity * settings.balance.upright_damping_nm_s_per_rad * strength)
-                .clamp_length_max(settings.balance.max_upright_torque_nm * strength);
-            if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
-                root_forces.apply_torque(torque);
-            }
+        let torque = upright_pd_torque(
+            root_rotation,
+            root_angular_velocity,
+            yaw,
+            settings.balance.upright_stiffness_nm_per_rad * strength,
+            settings.balance.upright_damping_nm_s_per_rad * strength,
+            settings.balance.max_upright_torque_nm * strength,
+        );
+        if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
+            root_forces.apply_torque(torque);
         }
     }
 }
@@ -235,6 +254,43 @@ mod tests {
     use crate::human::{HumanBalanceSettings, HumanPhysicsSettings, HumanRig};
     use bevy::prelude::{Quat, Transform, Vec3};
     use std::path::Path;
+
+    #[test]
+    fn upright_assistance_corrects_root_tilt_and_damps_root_rotation_only() {
+        let yaw = 0.6;
+        let upright = Quat::from_rotation_y(yaw);
+        assert!(super::upright_pd_torque(
+            upright,
+            Vec3::ZERO,
+            yaw,
+            100.0,
+            30.0,
+            80.0,
+        ).length() < 1.0e-5);
+
+        let tilted = upright * Quat::from_rotation_z(0.2);
+        let correction = super::upright_pd_torque(
+            tilted,
+            Vec3::ZERO,
+            yaw,
+            100.0,
+            30.0,
+            80.0,
+        );
+        assert!(correction.length() > 0.0);
+        assert!(correction.dot(Vec3::Z) < 0.0);
+
+        let damping = super::upright_pd_torque(
+            upright,
+            Vec3::X,
+            yaw,
+            100.0,
+            30.0,
+            80.0,
+        );
+        assert!(damping.x < 0.0);
+        assert!(damping.length() <= 80.0);
+    }
 
     #[test]
     fn balance_system_initializes_without_query_conflicts() {
