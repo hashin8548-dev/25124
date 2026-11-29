@@ -1292,8 +1292,7 @@ impl AnimationTrack {
         };
 
         if phase >= closing_start_time {
-            let closing_start =
-                transform_from_matrix(&self.transforms[closing_start_index]);
+            let closing_start = transform_from_matrix(&self.transforms[closing_start_index]);
             let first_pose = transform_from_matrix(&self.transforms[0]);
             let closing_duration = (clip_duration - closing_start_time).max(f32::EPSILON);
             let alpha = ((phase - closing_start_time) / closing_duration).clamp(0.0, 1.0);
@@ -3767,13 +3766,20 @@ mod tests {
         let first_pose = track.sample(0.0);
         let discontinuous_endpoint = track.sample(1.0 - 0.0001);
         assert!(
-            discontinuous_endpoint.rotation.dot(first_pose.rotation).abs() < 0.99,
+            discontinuous_endpoint
+                .rotation
+                .dot(first_pose.rotation)
+                .abs()
+                < 0.99,
             "the fixture must contain a real authored rotation discontinuity"
         );
 
         let pose_before_wrap = track.sample_looping(1.0 - 0.0001, 1.0);
         assert!(
-            pose_before_wrap.translation.distance(first_pose.translation) < 0.01,
+            pose_before_wrap
+                .translation
+                .distance(first_pose.translation)
+                < 0.01,
             "translation must converge to the first pose before the loop wraps"
         );
         assert!(
@@ -3807,8 +3813,7 @@ mod tests {
 
         for (bone_name, track) in &clip.tracks {
             let first_pose = track.sample(0.0);
-            let pose_before_wrap =
-                track.sample_looping(clip.duration - 0.0001, clip.duration);
+            let pose_before_wrap = track.sample_looping(clip.duration - 0.0001, clip.duration);
             assert!(
                 pose_before_wrap.translation.distance(first_pose.translation) < 0.01,
                 "run track '{bone_name}' translation must close at the loop boundary"
