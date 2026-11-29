@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -13,6 +13,7 @@ use crate::{
     config::{RuntimeConfig, WorldGeneration},
     engine::AppMode,
     physics::DestructionJournal,
+    grid::{GridRegionCoord, GridSpec},
     world::{WorldOrigin, generation::PLATFORM_COMPONENT, parse_voxel_instance_id},
 };
 
@@ -27,12 +28,12 @@ pub(crate) struct ChunkLodVisual {
     pub(crate) max_level: u8,
     /// 0..=2 identifies a precomputed mesh-quality variant; u8::MAX is quality-independent.
     pub(crate) quality_level: u8,
-    pub(crate) center: Vec3,
-    pub(crate) half_extents: Vec3,
-    pub(crate) near_distance_m: f32,
-    pub(crate) mid_distance_m: f32,
-    pub(crate) far_distance_m: f32,
-    pub(crate) unload_distance_m: f32,
+    pub(crate) center_absolute: DVec3,
+    pub(crate) half_extents: DVec3,
+    pub(crate) near_distance_m: f64,
+    pub(crate) mid_distance_m: f64,
+    pub(crate) far_distance_m: f64,
+    pub(crate) unload_distance_m: f64,
     /// Per-cell exact visuals shown only after a chunk fracture invalidates static snapshots.
     pub(crate) fallback_on_damage: bool,
 }
@@ -40,51 +41,341 @@ pub(crate) struct ChunkLodVisual {
 pub(super) fn update_chunk_lod(
     mode: Res<State<AppMode>>,
     config: Res<RuntimeConfig>,
-    camera: Query<&Transform, With<FreeFlyCamera>>,
+    grid: Res<GridSpec>,
+    world_origin: Res<WorldOrigin>,
+    camera: Query<(&Transform, &Camera, &Projection), With<FreeFlyCamera>>,
     journal: Res<DestructionJournal>,
+    mut selection_cache: Local<HashMap<String, u8>>,
     mut visuals: Query<(&mut ChunkLodVisual, &mut Visibility)>,
 ) {
     if *mode.get() != AppMode::Simulation {
         return;
     }
 
-    let Some(camera_position) = camera.iter().next().map(|transform| transform.translation) else {
+    let Some((camera_transform, camera, projection)) = camera.iter().next() else {
         return;
     };
 
     let streaming = &config.engine.streaming;
+    let camera_absolute = world_origin.0 + camera_transform.translation.as_dvec3();
+    let camera_forward = camera_transform.forward().as_vec3().as_dvec3().normalize_or_zero();
+    let (viewport_height_px, tan_half_fov_y, near_clip_m) = match projection {
+        Projection::Perspective(perspective) => {
+            let viewport_height = camera
+                .physical_viewport_size()
+                .map(|size| f64::from(size.y))
+                .unwrap_or(0.0);
+            (
+                viewport_height,
+                f64::from(perspective.fov * 0.5).tan(),
+                f64::from(perspective.near),
+            )
+        }
+        _ => (0.0, 1.0, 0.1),
+    };
+    let projection_valid = viewport_height_px.is_finite()
+        && viewport_height_px > 0.0
+        && tan_half_fov_y.is_finite()
+        && tan_half_fov_y > 0.0
+        && near_clip_m.is_finite()
+        && near_clip_m > 0.0;
 
     // Coarse proxies are snapshots of static occupancy. Once any voxel in a chunk fractures,
-    // fall back to its exact LOD0 visuals so the proxy cannot resurrect broken platforms.
+    // switch to that chunk's exact per-cell fallback visuals rather than showing a stale snapshot.
     let damaged_chunks: HashSet<String> = journal
         .fractured
         .iter()
         .filter_map(|id| parse_voxel_instance_id(id).map(|(chunk_id, _)| chunk_id.to_owned()))
         .collect();
 
-    for (mut lod, mut visibility) in &mut visuals {
-        if config.is_changed() {
-            let chunk_extent_m = lod.half_extents.max_element() * 2.0;
-            lod.near_distance_m = streaming.lod_near_distance_chunks * chunk_extent_m;
-            lod.mid_distance_m = streaming.lod_mid_distance_chunks * chunk_extent_m;
-            lod.far_distance_m = streaming.lod_far_distance_chunks * chunk_extent_m;
-            lod.unload_distance_m =
-                streaming.lod_visibility_distance_chunks as f32 * chunk_extent_m;
+    if config.is_changed() {
+        selection_cache.clear();
+    }
+
+    let mut decisions = HashMap::<String, ChunkLodDecision>::new();
+    {
+        for (lod, visibility) in visuals.iter_mut() {
+            let decision = decisions
+                .entry(lod.chunk_id.clone())
+                .or_insert_with(|| ChunkLodDecision {
+                    center_absolute: lod.center_absolute,
+                    half_extents: lod.half_extents,
+                    near_distance_m: lod.near_distance_m,
+                    mid_distance_m: lod.mid_distance_m,
+                    far_distance_m: lod.far_distance_m,
+                    unload_distance_m: lod.unload_distance_m,
+                    max_level: 0,
+                    current_level: None,
+                    distance_m: 0.0,
+                    region: None,
+                    damaged: false,
+                    target_level: None,
+                });
+
+            decision.damaged |= damaged_chunks.contains(&lod.chunk_id);
+            if !lod.fallback_on_damage {
+                decision.max_level = decision.max_level.max(lod.max_level);
+                if lod_quality_matches(streaming.lod_quality, lod.quality_level)
+                    && *visibility == Visibility::Visible
+                {
+                    decision.current_level = Some(lod.level);
+                }
+            }
+        }
+    }
+
+    let base_geometric_error_m =
+        f64::from(streaming.lod_geometry_errors_m[streaming.lod_quality.min(2) as usize]);
+    for (chunk_id, decision) in &mut decisions {
+        decision.distance_m = distance_to_aabb(
+            camera_absolute,
+            decision.center_absolute - decision.half_extents,
+            decision.center_absolute + decision.half_extents,
+        );
+        decision.region = grid
+            .world_to_region(
+                decision.center_absolute,
+                streaming.lod_region_size_world_units,
+            )
+            .ok();
+
+        if decision.damaged {
+            decision.target_level =
+                (decision.distance_m <= decision.unload_distance_m).then_some(0);
+            selection_cache.remove(chunk_id);
+            continue;
         }
 
-        let distance = distance_to_aabb(
-            camera_position,
-            lod.center - lod.half_extents,
-            lod.center + lod.half_extents,
+        if decision.distance_m > decision.unload_distance_m {
+            decision.target_level = None;
+            selection_cache.remove(chunk_id);
+            continue;
+        }
+
+        if !streaming.lod_enabled || decision.max_level == 0 {
+            decision.target_level = Some(0);
+            selection_cache.insert(chunk_id.clone(), 0);
+            continue;
+        }
+
+        let projected_scale = if projection_valid {
+            projected_error_scale(
+                decision.center_absolute,
+                decision.half_extents,
+                camera_absolute,
+                camera_forward,
+                viewport_height_px,
+                tan_half_fov_y,
+                near_clip_m,
+            )
+        } else {
+            // Without a valid viewport/projection, use the distance-band fallback and avoid
+            // hiding geometry while the camera target is being initialized.
+            0.0
+        };
+        let previous_level = selection_cache
+            .get(chunk_id)
+            .copied()
+            .or(decision.current_level);
+        decision.target_level = select_lod_level(
+            decision.distance_m,
+            decision.near_distance_m,
+            decision.mid_distance_m,
+            decision.far_distance_m,
+            decision.unload_distance_m,
+            decision.max_level,
+            base_geometric_error_m,
+            projected_scale,
+            f64::from(streaming.lod_max_screen_error_px),
+            previous_level,
         );
-        let damaged = damaged_chunks.contains(&lod.chunk_id);
-        let quality_matches = lod_quality_matches(streaming.lod_quality, lod.quality_level);
-        let should_be_visible = quality_matches && lod_visual_is_visible(&lod, distance, damaged);
+        if let Some(level) = decision.target_level {
+            selection_cache.insert(chunk_id.clone(), level);
+        } else {
+            selection_cache.remove(chunk_id);
+        }
+    }
+
+    // A region inherits its most detailed member requirement. Detail propagates into
+    // adjacent regions so neighbouring region levels differ by no more than one step.
+    let mut region_levels = BTreeMap::<GridRegionCoord, u8>::new();
+    for decision in decisions.values() {
+        if decision.damaged {
+            continue;
+        }
+        if let (Some(region), Some(level)) = (decision.region, decision.target_level) {
+            region_levels
+                .entry(region)
+                .and_modify(|current| *current = (*current).min(level))
+                .or_insert(level);
+        }
+    }
+    enforce_neighbor_lod_step(&mut region_levels);
+    for (chunk_id, decision) in decisions.iter_mut() {
+        if !decision.damaged
+            && let Some(region) = decision.region
+        {
+            decision.target_level = region_levels.get(&region).copied();
+            if let Some(level) = decision.target_level {
+                // Region smoothing may refine a neighbour relative to its screen-error target.
+                selection_cache.insert(chunk_id.clone(), level);
+            }
+        }
+    }
+
+    for (mut lod, mut visibility) in &mut visuals {
+        let Some(decision) = decisions.get(&lod.chunk_id) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let should_be_visible = if decision.damaged {
+            lod.fallback_on_damage && decision.target_level.is_some()
+        } else {
+            !lod.fallback_on_damage
+                && lod_quality_matches(streaming.lod_quality, lod.quality_level)
+                && decision.target_level == Some(lod.level)
+        };
         visibility.set_if_neq(if should_be_visible {
             Visibility::Visible
         } else {
             Visibility::Hidden
         });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ChunkLodDecision {
+    center_absolute: DVec3,
+    half_extents: DVec3,
+    near_distance_m: f64,
+    mid_distance_m: f64,
+    far_distance_m: f64,
+    unload_distance_m: f64,
+    max_level: u8,
+    current_level: Option<u8>,
+    distance_m: f64,
+    region: Option<GridRegionCoord>,
+    damaged: bool,
+    target_level: Option<u8>,
+}
+
+fn projected_error_scale(
+    center_absolute: DVec3,
+    half_extents: DVec3,
+    camera_absolute: DVec3,
+    camera_forward: DVec3,
+    viewport_height_px: f64,
+    tan_half_fov_y: f64,
+    near_clip_m: f64,
+) -> f64 {
+    let to_center = center_absolute - camera_absolute;
+    let projected_radius = half_extents.x * camera_forward.x.abs()
+        + half_extents.y * camera_forward.y.abs()
+        + half_extents.z * camera_forward.z.abs();
+    let view_depth = (to_center.dot(camera_forward) - projected_radius).max(near_clip_m);
+    viewport_height_px / (2.0 * view_depth * tan_half_fov_y)
+}
+
+fn select_lod_level(
+    distance_m: f64,
+    near_distance_m: f64,
+    mid_distance_m: f64,
+    far_distance_m: f64,
+    unload_distance_m: f64,
+    max_level: u8,
+    base_geometric_error_m: f64,
+    projected_error_scale: f64,
+    max_screen_error_px: f64,
+    previous_level: Option<u8>,
+) -> Option<u8> {
+    if distance_m > unload_distance_m {
+        return None;
+    }
+
+    let distance_cap = if distance_m <= near_distance_m {
+        0
+    } else if distance_m <= mid_distance_m {
+        1
+    } else if distance_m <= far_distance_m {
+        2
+    } else {
+        3
+    }
+    .min(max_level);
+
+    let mut target = 0;
+    for level in 1..=distance_cap {
+        let error_m = base_geometric_error_m * 2.0_f64.powi(i32::from(level - 1));
+        if error_m * projected_error_scale <= max_screen_error_px {
+            target = level;
+        } else {
+            break;
+        }
+    }
+
+    let Some(previous) = previous_level.filter(|level| *level <= distance_cap) else {
+        return Some(target);
+    };
+
+    if target > previous {
+        // Require extra headroom before switching to a coarser mesh. Multi-level changes
+        // are allowed only while every intermediate level stays inside the tighter band.
+        let mut stable_target = previous;
+        for level in (previous + 1)..=target {
+            let error_m = base_geometric_error_m * 2.0_f64.powi(i32::from(level - 1));
+            if error_m * projected_error_scale <= max_screen_error_px * 0.85 {
+                stable_target = level;
+            } else {
+                break;
+            }
+        }
+        Some(stable_target)
+    } else if target < previous {
+        let current_error_m =
+            base_geometric_error_m * 2.0_f64.powi(i32::from(previous.saturating_sub(1)));
+        if current_error_m * projected_error_scale <= max_screen_error_px * 1.15 {
+            Some(previous)
+        } else {
+            Some(target)
+        }
+    } else {
+        Some(previous)
+    }
+}
+
+fn enforce_neighbor_lod_step(levels: &mut BTreeMap<GridRegionCoord, u8>) {
+    let mut queue = VecDeque::<GridRegionCoord>::new();
+    for (&region, &level) in levels.iter() {
+        if level < 3 {
+            queue.push_back(region);
+        }
+    }
+
+    const NEIGHBOURS: [[i64; 3]; 6] = [
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+    ];
+
+    while let Some(region) = queue.pop_front() {
+        let Some(&level) = levels.get(&region) else {
+            continue;
+        };
+        let maximum_neighbour_level = level.saturating_add(1);
+        for offset in NEIGHBOURS {
+            let Some(neighbour) = region.checked_add(offset) else {
+                continue;
+            };
+            if let Some(neighbour_level) = levels.get_mut(&neighbour)
+                && *neighbour_level > maximum_neighbour_level
+            {
+                *neighbour_level = maximum_neighbour_level;
+                queue.push_back(neighbour);
+            }
+        }
     }
 }
 
@@ -131,6 +422,7 @@ type BodyLodProxies<'w, 's> = Query<
 pub(super) fn update_physics_body_lod(
     mode: Res<State<AppMode>>,
     config: Res<RuntimeConfig>,
+    world_origin: Res<WorldOrigin>,
     camera: Query<&Transform, With<FreeFlyCamera>>,
     mut owners: BodyLodOwners<'_, '_>,
     mut proxies: BodyLodProxies<'_, '_>,
@@ -147,7 +439,11 @@ pub(super) fn update_physics_body_lod(
         }
         return;
     }
-    let Some(camera_position) = camera.iter().next().map(|transform| transform.translation) else {
+    let Some(camera_position) = camera
+        .iter()
+        .next()
+        .map(|transform| world_origin.0 + transform.translation.as_dvec3())
+    else {
         return;
     };
 
@@ -163,10 +459,13 @@ pub(super) fn update_physics_body_lod(
         proxy_transform.rotation = body_transform.rotation;
         proxy_transform.scale = body_transform.scale;
 
-        let distance = camera_position.distance(body_transform.translation);
-        let full_detail_radius = config.engine.streaming.load_radius_chunks as f32 * body.radius_m;
-        let lod_visibility_radius =
-            config.engine.streaming.lod_visibility_distance_chunks as f32 * body.radius_m;
+        let body_absolute = world_origin.0 + body_transform.translation.as_dvec3();
+        let distance = camera_position.distance(body_absolute);
+        let full_detail_radius =
+            f64::from(config.engine.streaming.load_radius_chunks) * f64::from(body.radius_m);
+        let lod_visibility_radius = f64::from(
+            config.engine.streaming.lod_visibility_distance_chunks,
+        ) * f64::from(body.radius_m);
 
         // Hysteresis keeps one representation active through the threshold band. The owner
         // and proxy are switched in one update, so the pair is never rendered simultaneously.
@@ -511,9 +810,9 @@ fn flat_platform_lod_frontier(
 }
 
 fn body_lod_visibility(
-    distance: f32,
-    full_detail_radius: f32,
-    lod_visibility_radius: f32,
+    distance: f64,
+    full_detail_radius: f64,
+    lod_visibility_radius: f64,
     was_full_detail: bool,
     was_lod_visible: bool,
 ) -> (bool, bool) {
@@ -527,11 +826,12 @@ fn lod_quality_matches(active_quality: u8, mesh_quality: u8) -> bool {
     mesh_quality == u8::MAX || mesh_quality == active_quality
 }
 
-fn distance_to_aabb(point: Vec3, min: Vec3, max: Vec3) -> f32 {
+fn distance_to_aabb(point: DVec3, min: DVec3, max: DVec3) -> f64 {
     point.distance(point.clamp(min, max))
 }
 
-fn lod_visual_is_visible(lod: &ChunkLodVisual, distance: f32, damaged: bool) -> bool {
+#[cfg(test)]
+fn lod_visual_is_visible(lod: &ChunkLodVisual, distance: f64, damaged: bool) -> bool {
     if lod.fallback_on_damage {
         damaged && distance <= lod.unload_distance_m
     } else if damaged {
@@ -549,14 +849,15 @@ fn lod_visual_is_visible(lod: &ChunkLodVisual, distance: f32, damaged: bool) -> 
     }
 }
 
+#[cfg(test)]
 fn lod_level_is_visible(
     level: u8,
     max_level: u8,
-    distance: f32,
-    near: f32,
-    mid: f32,
-    far: f32,
-    unload: f32,
+    distance: f64,
+    near: f64,
+    mid: f64,
+    far: f64,
+    unload: f64,
 ) -> bool {
     match level {
         0 if max_level == 0 => distance <= unload,
@@ -573,26 +874,64 @@ fn lod_level_is_visible(
 #[cfg(test)]
 mod tests {
     use super::{
-        ChunkLodVisual, body_lod_visibility, distance_to_aabb, far_platform_camera_cell,
+        ChunkLodVisual, body_lod_visibility, distance_to_aabb, enforce_neighbor_lod_step,
+        far_platform_camera_cell, projected_error_scale, select_lod_level,
         far_platform_local_translation, flat_platform_lod_frontier, flat_platform_lod_rectangles,
         lod_level_is_visible, lod_quality_matches, lod_visual_is_visible,
     };
-    use bevy::prelude::Vec3;
     use bevy::{
         math::DVec3,
         mesh::{Mesh, VertexAttributeValues},
     };
+    use crate::grid::GridRegionCoord;
+    use std::collections::BTreeMap;
 
     #[test]
     fn lod_distance_uses_chunk_bounds_not_only_the_chunk_center() {
-        let min = Vec3::new(-16.0, 0.0, -16.0);
-        let max = Vec3::new(0.0, 16.0, 0.0);
-        assert_eq!(distance_to_aabb(Vec3::new(-1.0, 8.0, -8.0), min, max), 0.0);
-        assert!((distance_to_aabb(Vec3::new(3.0, 8.0, -8.0), min, max) - 3.0).abs() < 1.0e-5);
+        let min = DVec3::new(-16.0, 0.0, -16.0);
+        let max = DVec3::new(0.0, 16.0, 0.0);
+        assert_eq!(distance_to_aabb(DVec3::new(-1.0, 8.0, -8.0), min, max), 0.0);
+        assert!((distance_to_aabb(DVec3::new(3.0, 8.0, -8.0), min, max) - 3.0).abs() < 1.0e-10);
         assert!(
-            (distance_to_aabb(Vec3::new(3.0, 20.0, 4.0), min, max) - 41.0_f32.sqrt()).abs()
-                < 1.0e-5
+            (distance_to_aabb(DVec3::new(3.0, 20.0, 4.0), min, max) - 41.0_f64.sqrt()).abs()
+                < 1.0e-10
         );
+    }
+
+    #[test]
+    fn projected_geometric_error_is_scaled_by_view_depth_and_viewport_height() {
+        let scale = projected_error_scale(
+            DVec3::new(0.0, 0.0, -10.0),
+            DVec3::ZERO,
+            DVec3::ZERO,
+            DVec3::NEG_Z,
+            1080.0,
+            1.0,
+            0.1,
+        );
+        assert!((scale - 54.0).abs() < 1.0e-10);
+        assert!(((0.1 * scale) - 5.4).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn screen_space_lod_selection_respects_pixel_error_and_hysteresis() {
+        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, None), Some(2));
+        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, Some(1)), Some(2));
+        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 11.0, 2.0, Some(2)), Some(2));
+        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 12.0, 2.0, Some(2)), Some(1));
+    }
+
+    #[test]
+    fn adjacent_regions_are_refined_to_a_one_level_transition() {
+        let mut levels = BTreeMap::from([
+            (GridRegionCoord::new(0, 0, 0), 0),
+            (GridRegionCoord::new(1, 0, 0), 3),
+            (GridRegionCoord::new(2, 0, 0), 3),
+        ]);
+        enforce_neighbor_lod_step(&mut levels);
+        assert_eq!(levels[&GridRegionCoord::new(0, 0, 0)], 0);
+        assert_eq!(levels[&GridRegionCoord::new(1, 0, 0)], 1);
+        assert_eq!(levels[&GridRegionCoord::new(2, 0, 0)], 2);
     }
 
     #[test]
@@ -602,8 +941,8 @@ mod tests {
             level: 0,
             max_level: 0,
             quality_level: u8::MAX,
-            center: Vec3::ZERO,
-            half_extents: Vec3::splat(8.0),
+            center_absolute: DVec3::ZERO,
+            half_extents: DVec3::splat(8.0),
             near_distance_m: 16.0,
             mid_distance_m: 28.0,
             far_distance_m: 40.0,
