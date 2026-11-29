@@ -280,6 +280,7 @@ struct SourceTextureHandles {
     albedo: Handle<Image>,
     normal: Handle<Image>,
     specular: Handle<Image>,
+    occlusion: Option<Handle<Image>>,
 }
 
 #[derive(Resource, Default)]
@@ -345,6 +346,16 @@ fn begin_texture_loads(
                         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
                 })
                 .load(definition.textures.specular.clone()),
+            occlusion: definition.textures.occlusion.as_ref().map(|path| {
+                asset_server
+                    .load_builder()
+                    .with_settings(|settings: &mut ImageLoaderSettings| {
+                        settings.is_srgb = false;
+                        settings.asset_usage =
+                            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                    })
+                    .load(path.clone())
+            }),
         };
         pending.sources.insert(id.clone(), handles);
     }
@@ -386,6 +397,10 @@ fn complete_texture_loads(
         !is_resolved(handles.albedo.id())
             || !is_resolved(handles.normal.id())
             || !is_resolved(handles.specular.id())
+            || handles
+                .occlusion
+                .as_ref()
+                .is_some_and(|handle| !is_resolved(handle.id()))
     }) {
         return;
     }
@@ -446,6 +461,18 @@ fn complete_texture_loads(
             continue;
         }
 
+        let occlusion_source = handles.occlusion.as_ref().and_then(|handle| {
+            let image = image_assets.get(handle)?;
+            if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
+                return None;
+            }
+            Some((
+                image.texture_descriptor.size.width,
+                image.texture_descriptor.size.height,
+                image.data.clone()?,
+            ))
+        });
+
         let decoded = match definition.textures.pbr_format {
             PbrTextureFormat::OldPbr => decode_old_pbr_maps(&normal_bytes, &specular_bytes),
             PbrTextureFormat::LabPbr => {
@@ -487,6 +514,31 @@ fn complete_texture_loads(
             usage,
         ));
 
+        let occlusion_map = match occlusion_source {
+            Some((ao_width, ao_height, ao_bytes))
+                if ao_width == width
+                    && ao_height == height
+                    && ao_bytes.len() == width as usize * height as usize * 4 =>
+            {
+                Some(image_assets.add(image_with_rgba8_mip_chain(
+                    extent,
+                    ao_bytes,
+                    TextureFormat::Rgba8Unorm,
+                    MipSemantic::Linear,
+                    usage,
+                )))
+            }
+            Some(_) => {
+                warn!("Block '{id}' occlusion map must be a matching linear RGBA8 image; omitting AO");
+                None
+            }
+            None if handles.occlusion.is_some() => {
+                warn!("Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO");
+                None
+            }
+            None => None,
+        };
+
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
@@ -498,6 +550,7 @@ fn complete_texture_loads(
             metallic_roughness_texture: Some(metallic_roughness_map),
             emissive: bevy::color::LinearRgba::WHITE,
             emissive_texture: Some(emissive_map),
+            occlusion_texture: occlusion_map,
             metallic: 1.0,
             perceptual_roughness: 1.0,
             reflectance: 0.5,
@@ -1389,6 +1442,8 @@ mod tests {
         let catalog: crate::config::schema::BlockCatalog = serde_json::from_str(source).unwrap();
         assert_eq!(catalog.blocks["dirt"].behavior, BlockBehavior::Granular);
         assert_eq!(catalog.blocks["stone"].behavior, BlockBehavior::Solid);
+        assert!(catalog.blocks["dirt"].textures.occlusion.is_none());
+        assert!(catalog.blocks["stone"].textures.occlusion.is_none());
         assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f32::EPSILON);
         assert!((catalog.blocks["stone"].mass_per_placement - 0.25).abs() < f32::EPSILON);
     }
