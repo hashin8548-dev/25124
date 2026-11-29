@@ -13,7 +13,7 @@
     "restitution_iterations": 16,
     "contact_damping_ratio": 10,
     "contact_frequency_factor": 1.5,
-    "max_overlap_solve_speed_m_s": 1.0,
+    "max_overlap_solve_speed_m_s": 4.0,
     "warm_start_coefficient": 1,
     "sleep_linear_threshold_m_s": 0.15,
     "sleep_angular_threshold_rad_s": 0.15,
