@@ -7,7 +7,25 @@ The block catalogue references optional texture files under the Bevy asset root:
 | Dirt | `assets/textures/block/dirt.png` | `assets/textures/block/dirt_n.png` | `assets/textures/block/dirt_s.png` |
 | Stone | `assets/textures/block/stone.png` | `assets/textures/block/stone_n.png` | `assets/textures/block/stone_s.png` |
 
-The runtime expects all three maps for a material to be present and loadable. Missing or failed maps use a neutral fallback material; they do not block world startup. Keep the paths in `data/blocks.json` in sync when using another pack or directory layout.
+The runtime resolves these paths relative to the configured Bevy asset root. With the default project layout, install the six files under:
+
+```text
+assets/
+  textures/
+    block/
+      dirt.png
+      dirt_n.png
+      dirt_s.png
+      stone.png
+      stone_n.png
+      stone_s.png
+```
+
+The files must be present in the asset root used by the running executable. An OptiFine ZIP extracted elsewhere is not discovered automatically. The portable Windows package does not embed this pack. The original source PNGs remain excluded from this repository because the archive readme prohibits redistribution without permission.
+
+The catalogue explicitly loads each block's albedo, normal, and specular maps. It does not parse OptiFine `ctm`, `cem`, random-texture rules, `texture.properties`, or shader-pack programs; those features are separate from the oldPBR map decoder. Keep the paths in `data/blocks.json` synchronized with the files you are authorized to use.
+
+If the albedo loads but a PBR companion map is missing or unsupported, the renderer keeps the authored albedo and generates fallback normal/height maps. If the albedo itself is missing, it uses the generated procedural material. Startup remains non-fatal in either case.
 
 ## Inspected MIEJOJO files
 
@@ -31,6 +49,6 @@ oldPBR does not define a dedicated ambient-occlusion channel. The block texture 
 
 ## Parallax limitations
 
-Bevy 0.20.1's `StandardMaterial` depth map enables perspective-dependent parallax mapping without adding geometry. The configured relief method uses the tangent-space view direction and displaced UVs in Bevy's material shader. Keep depth scales conservative: extreme height discontinuities and intersecting surfaces can still show parallax artifacts, and the actual mesh silhouette is not displaced.
+Bevy 0.20.1's `StandardMaterial` depth map enables perspective-dependent parallax mapping without adding geometry. The configured Relief method uses the tangent-space view direction and binary-search refinement (`max_steps` is currently 5); `max_parallax_layer_count` controls the separate steep/occlusion path, not Relief search iterations. The configured depth scales are measured relative to the world-space size of one texture tile. Test at a close viewing distance and a grazing camera angle: frontal views intentionally show little displacement. Keep depth scales below 0.1 to reduce distortion; the actual mesh silhouette is not displaced.
 
 The depth map is generated from the oldPBR normal alpha channel using Bevy's convention (white = bottom, black = top). Visual confirmation under grazing angles is still required before treating texture rendering as fully validated.
