@@ -505,9 +505,7 @@ impl TerrainMeshBuffers {
     ) {
         let mut quad_indices = [0_u32; 4];
         for index in 0..4 {
-            let vertex_index = if let Some(&cached) =
-                self.shared_top_vertex_indices.get(&vertex_keys[index])
-            {
+            let vertex_index = if let Some(&cached) = self.shared_top_vertex_indices.get(&vertex_keys[index]) {
                 cached
             } else {
                 let vertex_index = self.positions.len() as u32;
@@ -647,8 +645,7 @@ fn build_terrain_meshes(
             ];
             let normals = frame_indices.map(|index| vertex_frames[index].0);
             let tangents = frame_indices.map(|index| vertex_frames[index].1);
-            let vertex_keys = frame_indices
-                .map(|index| terrain_top_vertex_key(index, surface_offset));
+            let vertex_keys = frame_indices.map(|index| terrain_top_vertex_key(index, surface_offset));
             let texture_scale = block_texture_scale(config, block_id);
             let uvs = [
                 world_aligned_uv(
@@ -680,14 +677,17 @@ fn build_terrain_meshes(
                     texture_scale,
                 ),
             ];
-            groups.entry(block_id.to_owned()).or_default().push_shared_quad(
-                positions,
-                normals,
-                tangents,
-                uvs,
-                vertex_keys,
-                QuadWinding::Up,
-            );
+            groups
+                .entry(block_id.to_owned())
+                .or_default()
+                .push_shared_quad(
+                    positions,
+                    normals,
+                    tangents,
+                    uvs,
+                    vertex_keys,
+                    QuadWinding::Up,
+                );
             append_collider_quad_shared(
                 &mut collider_positions,
                 &mut collider_indices,
@@ -1386,10 +1386,7 @@ mod tests {
         );
 
         assert_eq!(buffers.positions.len(), 6);
-        assert_eq!(
-            buffers.indices,
-            vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]
-        );
+        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
 
         let elevated_positions = right_positions.map(|mut position| {
             position[1] += 0.25;
