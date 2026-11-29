@@ -941,10 +941,9 @@ fn lod_level_is_visible(
 mod tests {
     use super::{
         ChunkLodVisual, LodSelectionParams, body_lod_visibility, distance_to_aabb,
-        enforce_neighbor_lod_step,
-        far_platform_camera_cell, far_platform_local_translation, flat_platform_lod_frontier,
-        flat_platform_lod_rectangles, lod_level_is_visible, lod_quality_matches,
-        lod_visual_is_visible, projected_error_scale, select_lod_level,
+        enforce_neighbor_lod_step, far_platform_camera_cell, far_platform_local_translation,
+        flat_platform_lod_frontier, flat_platform_lod_rectangles, lod_level_is_visible,
+        lod_quality_matches, lod_visual_is_visible, projected_error_scale, select_lod_level,
     };
     use crate::grid::GridRegionCoord;
     use bevy::{
@@ -997,7 +996,10 @@ mod tests {
 
         assert_eq!(select_lod_level(base), Some(2));
         assert_eq!(
-            select_lod_level(LodSelectionParams { previous_level: Some(1), ..base }),
+            select_lod_level(LodSelectionParams {
+                previous_level: Some(1),
+                ..base
+            }),
             Some(2)
         );
         assert_eq!(
