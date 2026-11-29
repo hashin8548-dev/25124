@@ -669,8 +669,8 @@ fn generate_procedural_block_maps(
             heights[y * edge + x] = height;
             depth.push((height * 255.0).round() as u8);
 
-            let pigment = (0.88 + broad * 0.17 + medium * 0.13 + fine * 0.085 + grain * 0.05)
-                .clamp(0.5, 1.3);
+            let pigment =
+                (0.88 + broad * 0.17 + medium * 0.13 + fine * 0.085 + grain * 0.05).clamp(0.5, 1.3);
             for channel in 0..3 {
                 let base = base_color_srgba[channel].clamp(0.0, 1.0);
                 albedo.push((base * pigment * 255.0).round().clamp(0.0, 255.0) as u8);
@@ -686,12 +686,8 @@ fn generate_procedural_block_maps(
             let right = heights[y * edge + (x + 1) % edge];
             let up = heights[((y + edge - 1) % edge) * edge + x];
             let down = heights[((y + 1) % edge) * edge + x];
-            let tangent_normal = Vec3::new(
-                -(right - left) * 5.0,
-                1.0,
-                -(down - up) * 5.0,
-            )
-            .normalize_or_zero();
+            let tangent_normal =
+                Vec3::new(-(right - left) * 5.0, 1.0, -(down - up) * 5.0).normalize_or_zero();
             normal.extend_from_slice(&[
                 ((tangent_normal.x * 0.5 + 0.5) * 255.0).round() as u8,
                 ((tangent_normal.y * 0.5 + 0.5) * 255.0).round() as u8,
@@ -1640,12 +1636,23 @@ mod tests {
 
         assert_eq!(first, repeated);
         assert_ne!(first.0, other.0);
-        assert_eq!(first.0.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4);
-        assert_eq!(first.1.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4);
+        assert_eq!(
+            first.0.len(),
+            FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4
+        );
+        assert_eq!(
+            first.1.len(),
+            FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4
+        );
         assert_eq!(first.2.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE);
         assert!(first.0.chunks_exact(4).any(|pixel| pixel[0] != 92));
         assert!(first.2.iter().min() < first.2.iter().max());
-        assert!(first.1.chunks_exact(4).any(|pixel| pixel[0] != 128 || pixel[2] != 255));
+        assert!(
+            first
+                .1
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] != 128 || pixel[2] != 255)
+        );
     }
 
     #[test]
