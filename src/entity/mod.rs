@@ -9,9 +9,9 @@ use avian3d::{
     dynamics::rigid_body::forces::{ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, Forces, GravityScale, LinearDamping,
-        LinearVelocity, LockedAxes, MoveAndSlide, MoveAndSlideConfig,
-        MoveAndSlideHitResponse, RigidBody, ShapeCastConfig, SpatialQueryFilter,
+        Collider, CustomPositionIntegration, Forces, GravityScale, LinearDamping, LinearVelocity,
+        LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
+        ShapeCastConfig, SpatialQueryFilter,
     },
 };
 use bevy::{
