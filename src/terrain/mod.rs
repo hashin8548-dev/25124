@@ -313,10 +313,7 @@ fn stream_terrain_chunks(
         state.loaded.insert(coord, root);
         info!(
             "Streamed terrain chunk {:?}: elevation {:.1}..{:.1} m, {} surface material groups",
-            coord,
-            minimum_height,
-            maximum_height,
-            surface_group_count
+            coord, minimum_height, maximum_height, surface_group_count
         );
         spawned += 1;
     }
