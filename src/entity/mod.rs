@@ -3784,10 +3784,7 @@ fn reset_fall_timers(motion: &mut PlayerMotion) {
 }
 
 fn should_hold_jump_pose(motion: &PlayerMotion) -> bool {
-    motion.jump_active
-        && !motion.fly_enabled
-        && !motion.grounded
-        && !motion.fall_animation_started
+    motion.jump_active && !motion.fly_enabled && !motion.grounded && !motion.fall_animation_started
 }
 
 fn hold_jump_pose_at_endpoint(clock: &mut AnimationClock, clip: &str, duration: f32) {
@@ -4335,11 +4332,7 @@ fn update_player_controller(
                     .get(&config.air_movement.jump_clip)
                     .expect("the configured jump clip is validated before player spawn")
                     .duration;
-                hold_jump_pose_at_endpoint(
-                    &mut clock,
-                    &config.air_movement.jump_clip,
-                    duration,
-                );
+                hold_jump_pose_at_endpoint(&mut clock, &config.air_movement.jump_clip, duration);
             } else {
                 clock.looping = true;
                 let locomotion_clip = animations
@@ -4490,11 +4483,7 @@ fn update_player_controller(
                 intent.0 = Vec3::ZERO;
                 continue;
             };
-            hold_jump_pose_at_endpoint(
-                &mut clock,
-                &config.air_movement.jump_clip,
-                clip.duration,
-            );
+            hold_jump_pose_at_endpoint(&mut clock, &config.air_movement.jump_clip, clip.duration);
             intent.0 = motion.air_horizontal_velocity * dt;
             advance_stationary_transition(&mut clock, dt, config.locomotion.transition_duration_s);
             update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
@@ -4640,11 +4629,8 @@ fn move_player_with_root_motion(
             if motion.grounded && motion.vertical_speed < 0.0 {
                 motion.vertical_speed = 0.0;
             }
-            motion.vertical_speed = integrate_vertical_velocity(
-                motion.vertical_speed,
-                config.player.gravity_m_s2,
-                dt,
-            );
+            motion.vertical_speed =
+                integrate_vertical_velocity(motion.vertical_speed, config.player.gravity_m_s2, dt);
         }
 
         let requested_root_velocity = intent.0 / dt;
@@ -5970,14 +5956,20 @@ mod tests {
             advance_fall_animation_state(&mut motion, 0.1, 0.0, 1.0),
             FallAnimationTransition::None
         );
-        assert!(should_hold_jump_pose(&motion), "hold the takeoff endpoint through ascent");
+        assert!(
+            should_hold_jump_pose(&motion),
+            "hold the takeoff endpoint through ascent"
+        );
 
         motion.vertical_speed = -0.5;
         assert_eq!(
             advance_fall_animation_state(&mut motion, 0.016, 0.0, 1.0),
             FallAnimationTransition::Started
         );
-        assert!(!should_hold_jump_pose(&motion), "fall animation releases jump endpoint");
+        assert!(
+            !should_hold_jump_pose(&motion),
+            "fall animation releases jump endpoint"
+        );
 
         let mut landed = PlayerMotion {
             grounded: true,
@@ -5986,7 +5978,10 @@ mod tests {
         };
         assert!(!should_hold_jump_pose(&landed));
         advance_fall_animation_state(&mut landed, 0.0, 0.0, 1.0);
-        assert!(!landed.jump_active, "ground contact clears jump endpoint hold");
+        assert!(
+            !landed.jump_active,
+            "ground contact clears jump endpoint hold"
+        );
     }
 
     #[test]
@@ -6036,11 +6031,20 @@ mod tests {
         assert_eq!(air.fly_sprint_clip, "fly");
         assert_eq!(air.fly_sprint_speed_multiplier, 1.5);
         for sector in &config.locomotion.sectors {
-            let fly = config.locomotion.fly_sectors.get(&sector.name)
+            let fly = config
+                .locomotion
+                .fly_sectors
+                .get(&sector.name)
                 .unwrap_or_else(|| panic!("fly policy missing '{}'", sector.name));
-            let walk = config.locomotion.walk_sectors.get(&sector.name)
+            let walk = config
+                .locomotion
+                .walk_sectors
+                .get(&sector.name)
                 .expect("walk policy must define every sector");
-            assert!(!fly.reverse_playback, "dedicated flight clips are never time-reversed");
+            assert!(
+                !fly.reverse_playback,
+                "dedicated flight clips are never time-reversed"
+            );
             assert_eq!(fly.face_opposite_travel, walk.face_opposite_travel);
             assert_eq!(fly.track_camera_aim, walk.track_camera_aim);
             assert!(config.locomotion.run_sectors.contains_key(&sector.name));
