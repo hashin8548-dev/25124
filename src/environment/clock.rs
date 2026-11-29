@@ -44,9 +44,9 @@ impl EnvironmentClock {
         (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0)
     }
 
-    /// In-game local time in decimal hours, where phase zero is sunrise.
+    /// In-game clock time in decimal hours: phase zero is 06:00 sunrise.
     pub fn local_hour(&self) -> f64 {
-        self.phase() * 24.0
+        (self.phase() * 24.0 + 6.0).rem_euclid(24.0)
     }
 
     /// Set the in-game clock without changing the current sunrise-to-sunrise duration.
@@ -57,8 +57,8 @@ impl EnvironmentClock {
         }
 
         let day_index = (self.elapsed_seconds / self.day_cycle_seconds).floor();
-        let minutes_since_sunrise = (u16::from(hour) * 60 + u16::from(minute)) as f64;
-        let target_phase = (minutes_since_sunrise / 1440.0).rem_euclid(1.0);
+        let minutes_since_midnight = (u16::from(hour) * 60 + u16::from(minute)) as f64;
+        let target_phase = (minutes_since_midnight / 1440.0 - 0.25).rem_euclid(1.0);
         let updated = day_index * self.day_cycle_seconds
             + target_phase * self.day_cycle_seconds;
         if !updated.is_finite() {
@@ -94,7 +94,7 @@ mod tests {
         clock.advance(900.0);
 
         assert!((clock.phase() - 0.25).abs() < f64::EPSILON);
-        assert!((clock.local_hour() - 6.0).abs() < f64::EPSILON);
+        assert!((clock.local_hour() - 12.0).abs() < f64::EPSILON);
         assert!((clock.elapsed_seconds() - 900.0).abs() < f64::EPSILON);
     }
 
@@ -105,7 +105,25 @@ mod tests {
 
         assert!(clock.set_local_time(12, 30));
         assert!((clock.local_hour() - 12.5).abs() < 1.0e-10);
-        assert!((clock.elapsed_seconds() - (DAY_CYCLE_SECONDS * 1.0 + DAY_CYCLE_SECONDS * 12.5 / 24.0)).abs() < 1.0e-9);
+        assert!(
+            (clock.elapsed_seconds()
+                - (DAY_CYCLE_SECONDS * 1.0 + DAY_CYCLE_SECONDS * (12.5 - 6.0) / 24.0))
+                .abs()
+                < 1.0e-9
+        );
+    }
+
+    #[test]
+    fn in_game_clock_aligns_sunrise_noon_sunset_and_midnight() {
+        let mut clock = EnvironmentClock::default();
+
+        assert!((clock.local_hour() - 6.0).abs() < f64::EPSILON);
+        assert!(clock.set_local_time(12, 0));
+        assert!((clock.phase() - 0.25).abs() < 1.0e-12);
+        assert!(clock.set_local_time(18, 0));
+        assert!((clock.phase() - 0.5).abs() < 1.0e-12);
+        assert!(clock.set_local_time(0, 0));
+        assert!((clock.phase() - 0.75).abs() < 1.0e-12);
     }
 
     #[test]
