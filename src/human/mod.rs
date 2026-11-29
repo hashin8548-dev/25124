@@ -26,7 +26,10 @@ pub struct HumanPlugin;
 impl Plugin for HumanPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, load_human_data)
-            .add_systems(OnEnter(AppMode::Simulation), ragdoll::spawn_human_player)
+            .add_systems(
+                Update,
+                ragdoll::spawn_human_player.run_if(in_state(AppMode::Simulation)),
+            )
             .add_systems(OnExit(AppMode::Simulation), ragdoll::despawn_human_player)
             .add_systems(
                 FixedPostUpdate,
