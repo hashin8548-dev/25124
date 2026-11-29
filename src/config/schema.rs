@@ -310,6 +310,48 @@ pub struct VisualDefinition {
     pub alpha_mode: AlphaMode,
 }
 
+/// Data-driven catalog for terrain materials. This is separate from rigid-body component
+/// definitions because a terrain block is a surface/material behavior, not an ECS body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockCatalog {
+    pub schema_version: u32,
+    pub blocks: BTreeMap<String, BlockDefinition>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDefinition {
+    pub behavior: BlockBehavior,
+    pub material: String,
+    pub mass_per_placement: f32,
+    /// Terrain height contributed by one placement; gameplay mass remains independent.
+    pub height_per_placement_m: f32,
+    pub angle_of_repose_degrees: f32,
+    pub mobility: f32,
+    pub textures: BlockTextureDefinition,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockBehavior {
+    Granular,
+    Solid,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockTextureDefinition {
+    pub albedo: String,
+    /// LabPBR packed normal, occlusion, and height map.
+    pub normal: String,
+    /// LabPBR packed smoothness, metalness, and emission map.
+    pub specular: String,
+    pub texture_scale_m: f32,
+    pub parallax_depth_scale: f32,
+    pub parallax_layers: f32,
+}
+
 /// Declarative world-generation parameters. Generated terrain is materialized only for
 /// chunks requested by the streaming scheduler.
 #[derive(Clone, Debug, Deserialize)]
@@ -319,6 +361,15 @@ pub enum WorldGeneration {
         size_units: u64,
         border_height_units: u32,
         border_thickness_units: u32,
+    },
+    /// Continuous terrain sampled on the absolute-world grid (not the legacy voxel lattice).
+    NaturalTerrain {
+        seed: u64,
+        chunk_size_cells: u32,
+        base_height_m: f32,
+        height_amplitude_m: f32,
+        cliff_strength: f32,
+        erosion_strength: f32,
     },
 }
 

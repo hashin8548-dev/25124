@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "blocks": {
+    "dirt": {
+      "behavior": "granular",
+      "material": "dirt",
+      "mass_per_placement": 0.25,
+      "height_per_placement_m": 0.175,
+      "angle_of_repose_degrees": 35.0,
+      "mobility": 1.0,
+      "textures": {
+        "albedo": "textures/blocks/dirt/albedo.png",
+        "normal": "textures/blocks/dirt/labpbr_normal.png",
+        "specular": "textures/blocks/dirt/labpbr_specular.png",
+        "texture_scale_m": 0.8,
+        "parallax_depth_scale": 0.025,
+        "parallax_layers": 12.0
+      }
+    },
+    "stone": {
+      "behavior": "solid",
+      "material": "stone",
+      "mass_per_placement": 0.25,
+      "height_per_placement_m": 0.25,
+      "angle_of_repose_degrees": 90.0,
+      "mobility": 0.0,
+      "textures": {
+        "albedo": "textures/blocks/stone/albedo.png",
+        "normal": "textures/blocks/stone/labpbr_normal.png",
+        "specular": "textures/blocks/stone/labpbr_specular.png",
+        "texture_scale_m": 1.0,
+        "parallax_depth_scale": 0.018,
+        "parallax_layers": 10.0
+      }
+    }
+  }
+}

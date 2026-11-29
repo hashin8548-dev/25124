@@ -1,6 +1,6 @@
 mod state;
 
-pub use state::{PersistedBodyState, PersistedFragmentState, WorldStateFile};
+pub use state::{PersistedBlockCell, PersistedBodyState, PersistedFragmentState, WorldStateFile};
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use crate::{
     config::{BodyType, RuntimeConfig},
     engine::AppMode,
+    blocks::BlockWorld,
     physics::DestructionJournal,
     ui::{MenuFeedback, MenuFeedbackTone},
     world::WorldOrigin,
@@ -78,6 +79,7 @@ fn save_world_on_f5(
     previous_state: Res<WorldStateFile>,
     origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
+    block_world: Res<BlockWorld>,
     bodies: Query<
         (
             &PersistentObjectId,
@@ -117,6 +119,7 @@ fn save_world_on_f5(
     snapshot.broken_bonds = destruction_journal.broken_bonds.clone();
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
+    snapshot.block_cells = block_world.to_persisted_cells();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
