@@ -61,3 +61,5 @@ head_aim.bones distributes aim over configured torso/chest/head bones. Each bone
 ## Validation
 
 Run ./scripts/validate.ps1 on Windows with the repository's Rust toolchain to check formatting, all-target compilation, tests and Clippy with warnings denied. The model export workflow separately validates the GLB and skeleton map.
+
+The Linux CI gameplay smoke test launches the rendered application under Xvfb and software Vulkan. It binds the authored GLB, then drives forward, forward-diagonal, lateral, backward, and backward-diagonal walk/run scenarios through Bevy ButtonInput. Each scenario checks measured horizontal displacement against camera-relative travel, body-facing yaw, reverse playback, and the configured head-aim target. The final stage checks collision-floor support, camera following, and crosshair visibility. Shader pipeline failures and Bevy B0004 hierarchy warnings fail the job.
