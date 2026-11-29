@@ -158,7 +158,11 @@ impl GridSpec {
             *coordinate = checked_floor_to_i64(scaled, axis)?;
         }
 
-        Ok(GridRegionCoord::new(coordinates[0], coordinates[1], coordinates[2]))
+        Ok(GridRegionCoord::new(
+            coordinates[0],
+            coordinates[1],
+            coordinates[2],
+        ))
     }
 
     /// Converts a rebased local simulation position into an absolute grid coordinate.
@@ -305,11 +309,13 @@ mod tests {
     fn world_regions_use_signed_absolute_coordinates_and_independent_scale() {
         let spec = GridSpec::new(0.25, DVec3::new(10.0, -2.0, 4.0)).unwrap();
         assert_eq!(
-            spec.world_to_region(DVec3::new(9.9, 30.0, 3.9), 32.0).unwrap(),
+            spec.world_to_region(DVec3::new(9.9, 30.0, 3.9), 32.0)
+                .unwrap(),
             GridRegionCoord::new(-1, 1, -1)
         );
         assert_eq!(
-            spec.world_to_region(DVec3::new(42.0, -2.0, 36.0), 32.0).unwrap(),
+            spec.world_to_region(DVec3::new(42.0, -2.0, 36.0), 32.0)
+                .unwrap(),
             GridRegionCoord::new(1, 0, 1)
         );
     }
@@ -318,10 +324,14 @@ mod tests {
     fn world_region_lookup_rejects_invalid_sizes_and_positions() {
         let spec = grid();
         for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(spec.world_to_region(DVec3::ZERO, size).unwrap_err(), GridError::InvalidRegionSize);
+            assert_eq!(
+                spec.world_to_region(DVec3::ZERO, size).unwrap_err(),
+                GridError::InvalidRegionSize
+            );
         }
         assert_eq!(
-            spec.world_to_region(DVec3::splat(f64::NAN), 32.0).unwrap_err(),
+            spec.world_to_region(DVec3::splat(f64::NAN), 32.0)
+                .unwrap_err(),
             GridError::NonFiniteWorldPosition
         );
     }
