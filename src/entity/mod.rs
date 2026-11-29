@@ -4009,16 +4009,213 @@ fn update_player_controller(
             None
         };
         let moving = sector.is_some();
-        let running = moving && key_pressed(&keys, &config.input.run);
-        let sector = sector.unwrap_or("idle");
-        let selected_clip = if !moving {
+
+        // Flight is a toggle and remains available during a fall. Space and Ctrl
+        // become vertical ascent/descent controls while flight is enabled.
+        if key_just_pressed(&keys, &config.input.fly) {
+            motion.fly_enabled = !motion.fly_enabled;
+            reset_fall_timers(&mut motion);
+            if motion.fly_enabled {
+                motion.vertical_speed = 0.0;
+                if let Some(interrupted) = clock.active_action.take() {
+                    action_events.write(AnimationActionEvent {
+                        player: player_entity,
+                        action: interrupted.name,
+                        clip: interrupted.clip,
+                        status: AnimationActionEventStatus::Interrupted,
+                    });
+                }
+            } else if !motion.grounded {
+                motion.vertical_speed = 0.0;
+            }
+        }
+
+        if motion.fly_enabled {
+            if let Some(interrupted) = clock.active_action.take() {
+                action_events.write(AnimationActionEvent {
+                    player: player_entity,
+                    action: interrupted.name,
+                    clip: interrupted.clip,
+                    status: AnimationActionEventStatus::Interrupted,
+                });
+            }
+
+            let target_clip = if !moving {
+                config.air_movement.fly_idle_clip.as_str()
+            } else if input.y < -0.1 {
+                config.air_movement.fly_backward_clip.as_str()
+            } else {
+                config.air_movement.fly_forward_clip.as_str()
+            };
+            let Some(clip) = animations.clips.get(target_clip) else {
+                intent.0 = Vec3::ZERO;
+                motion.vertical_speed = 0.0;
+                warn!("Configured flight clip '{target_clip}' is not loaded.");
+                continue;
+            };
+            if clock.clip != target_clip || !clock.looping {
+                begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
+                clock.clip = target_clip.to_owned();
+                clock.phase = 0.0;
+                clock.reverse = false;
+                clock.looping = true;
+                clock.root_motion_enabled = false;
+                clock.active_action = None;
+                clock.track_camera_aim = true;
+                clock.transition_from_root_motion_enabled = false;
+                clock.transition_from_root_velocity_local = Vec3::ZERO;
+            }
+
+            let travel_direction =
+                (camera_forward * input.y + camera_right * input.x).normalize_or_zero();
+            let horizontal_velocity =
+                travel_direction * config.air_movement.fly_horizontal_speed_m_s;
+            let ascend = if key_pressed(&keys, &config.input.jump) {
+                1.0
+            } else {
+                0.0
+            };
+            let descend = if key_pressed(&keys, &config.input.sneak) {
+                1.0
+            } else {
+                0.0
+            };
+            motion.vertical_speed =
+                (ascend - descend) * config.air_movement.fly_vertical_speed_m_s;
+
+            let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
+            let target_rotation = Quat::from_rotation_y(camera_yaw);
+            transform.rotation = transform
+                .rotation
+                .slerp(target_rotation, turn_alpha)
+                .normalize();
+            clock.body_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
+
+            if dt > 0.0 {
+                clock.phase += dt;
+            }
+            clock.track_camera_aim = true;
+            clock.root_motion_enabled = false;
+            clock.last_root_velocity_local = Vec3::ZERO;
+            intent.0 = horizontal_velocity * dt;
+            advance_stationary_transition(
+                &mut clock,
+                dt,
+                config.locomotion.transition_duration_s,
+            );
+            update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
+            continue;
+        }
+
+        let fall_transition = advance_fall_animation_state(
+            &mut motion,
+            dt,
+            config.air_movement.fall_start_delay_s,
+            config.air_movement.landing_min_fall_animation_s,
+        );
+        match fall_transition {
+            FallAnimationTransition::Started => {
+                if let Some(interrupted) = clock.active_action.take() {
+                    action_events.write(AnimationActionEvent {
+                        player: player_entity,
+                        action: interrupted.name,
+                        clip: interrupted.clip,
+                        status: AnimationActionEventStatus::Interrupted,
+                    });
+                }
+                begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
+                clock.clip = config.air_movement.fall_clip.clone();
+                clock.phase = 0.0;
+                clock.reverse = false;
+                clock.looping = false;
+                clock.root_motion_enabled = false;
+                clock.track_camera_aim = true;
+                clock.active_action = None;
+                clock.transition_from_root_motion_enabled = false;
+                clock.transition_from_root_velocity_local = Vec3::ZERO;
+                info!(
+                    "Human fall animation started after {:.3}s descending.",
+                    motion.fall_elapsed_s
+                );
+            }
+            FallAnimationTransition::Landed => {
+                let landing = internal_animation_action(
+                    "landing",
+                    &config.air_movement.landing_clip,
+                    u8::MAX,
+                );
+                if let Some(interrupted) = start_animation_action(
+                    player_entity,
+                    &mut clock,
+                    &config,
+                    &motion,
+                    &bones,
+                    landing,
+                ) {
+                    action_events.write(AnimationActionEvent {
+                        player: player_entity,
+                        action: interrupted.name,
+                        clip: interrupted.clip,
+                        status: AnimationActionEventStatus::Interrupted,
+                    });
+                }
+                action_events.write(AnimationActionEvent {
+                    player: player_entity,
+                    action: "landing".to_owned(),
+                    clip: config.air_movement.landing_clip.clone(),
+                    status: AnimationActionEventStatus::Started,
+                });
+            }
+            FallAnimationTransition::None => {}
+        }
+
+        let falling = !motion.grounded && motion.vertical_speed < 0.0;
+        let sneaking = motion.grounded && key_pressed(&keys, &config.input.sneak);
+        let running = moving && !sneaking && key_pressed(&keys, &config.input.run);
+        let sector_name = sector.unwrap_or("idle");
+
+        let selected_clip = if falling {
+            if motion.fall_animation_started {
+                config.air_movement.fall_clip.as_str()
+            } else {
+                config.locomotion.idle_clip.as_str()
+            }
+        } else if sneaking {
+            if moving {
+                config.locomotion.sneak_clip.as_str()
+            } else {
+                config.locomotion.sneak_idle_clip.as_str()
+            }
+        } else if !moving {
             config.locomotion.idle_clip.as_str()
         } else if running {
             config.locomotion.run_clip.as_str()
         } else {
             config.locomotion.walk_clip.as_str()
         };
-        let rule = if !moving {
+
+        let rule = if falling {
+            MovementRule {
+                reverse_playback: false,
+                face_opposite_travel: false,
+                track_camera_aim: true,
+            }
+        } else if sneaking {
+            if moving {
+                config
+                    .locomotion
+                    .sneak_sectors
+                    .get(sector_name)
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                MovementRule {
+                    reverse_playback: false,
+                    face_opposite_travel: false,
+                    track_camera_aim: true,
+                }
+            }
+        } else if !moving {
             MovementRule {
                 reverse_playback: false,
                 face_opposite_travel: false,
@@ -4028,14 +4225,14 @@ fn update_player_controller(
             config
                 .locomotion
                 .run_sectors
-                .get(sector)
+                .get(sector_name)
                 .copied()
                 .unwrap_or_default()
         } else {
             config
                 .locomotion
                 .walk_sectors
-                .get(sector)
+                .get(sector_name)
                 .copied()
                 .unwrap_or_default()
         };
@@ -4050,6 +4247,8 @@ fn update_player_controller(
         }) {
             begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.active_action = None;
+            clock.looping = true;
+            clock.root_motion_enabled = true;
             action_events.write(AnimationActionEvent {
                 player: player_entity,
                 action: completed_action.name,
@@ -4059,7 +4258,7 @@ fn update_player_controller(
             let locomotion_clip = animations
                 .clips
                 .get(selected_clip)
-                .expect("configured locomotion clips are validated before player spawn");
+                .expect("configured human movement clips are validated before player spawn");
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
             clock.phase = if rule.reverse_playback {
@@ -4069,16 +4268,26 @@ fn update_player_controller(
             };
         }
 
-        // Trigger requests are not queued. Simultaneous requests resolve by priority,
-        // then stable action-name ordering.
-        if let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+        // Jump is an internally-triggered one-shot. It can only begin from ground.
+        if motion.grounded
+            && !sneaking
+            && key_just_pressed(&keys, &config.input.jump)
+            && !falling
+        {
+            let jump = internal_animation_action("jump", &config.air_movement.jump_clip, 200);
             let may_start = clock
                 .active_action
                 .as_ref()
-                .is_none_or(|active| animation_action_can_interrupt(active, requested));
+                .is_none_or(|active| animation_action_can_interrupt(active, &jump));
             if may_start {
-                begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
-                if let Some(interrupted) = clock.active_action.take() {
+                if let Some(interrupted) = start_animation_action(
+                    player_entity,
+                    &mut clock,
+                    &config,
+                    &motion,
+                    &bones,
+                    jump,
+                ) {
                     action_events.write(AnimationActionEvent {
                         player: player_entity,
                         action: interrupted.name,
@@ -4086,17 +4295,49 @@ fn update_player_controller(
                         status: AnimationActionEventStatus::Interrupted,
                     });
                 }
-                clock.active_action = Some(requested.clone());
-                clock.clip = requested.clip.clone();
-                clock.phase = 0.0;
-                clock.reverse = false;
-                clock.track_camera_aim = requested.track_camera_aim;
+                motion.vertical_speed = config.air_movement.jump_impulse_m_s;
+                motion.grounded = false;
+                reset_fall_timers(&mut motion);
                 action_events.write(AnimationActionEvent {
                     player: player_entity,
-                    action: requested.name.clone(),
-                    clip: requested.clip.clone(),
+                    action: "jump".to_owned(),
+                    clip: config.air_movement.jump_clip.clone(),
                     status: AnimationActionEventStatus::Started,
                 });
+            }
+        }
+
+        // Manual actions are suppressed during descent. The F flight toggle above
+        // remains available and switches immediately to the flight controller.
+        if !falling {
+            if let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+                let may_start = clock
+                    .active_action
+                    .as_ref()
+                    .is_none_or(|active| animation_action_can_interrupt(active, requested));
+                if may_start {
+                    if let Some(interrupted) = start_animation_action(
+                        player_entity,
+                        &mut clock,
+                        &config,
+                        &motion,
+                        &bones,
+                        requested.clone(),
+                    ) {
+                        action_events.write(AnimationActionEvent {
+                            player: player_entity,
+                            action: interrupted.name,
+                            clip: interrupted.clip,
+                            status: AnimationActionEventStatus::Interrupted,
+                        });
+                    }
+                    action_events.write(AnimationActionEvent {
+                        player: player_entity,
+                        action: requested.name.clone(),
+                        clip: requested.clip.clone(),
+                        status: AnimationActionEventStatus::Started,
+                    });
+                }
             }
         }
 
@@ -4109,11 +4350,15 @@ fn update_player_controller(
             clock.track_camera_aim = active_action.track_camera_aim;
             let previous_phase = clock.phase;
             clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
-            let target_root_delta = if active_action.apply_root_motion {
+            let target_root_delta = if active_action.apply_root_motion && !falling {
                 clip.root_motion.delta_once(previous_phase, clock.phase)
             } else {
                 Vec3::ZERO
             };
+            if falling {
+                clock.transition_from_root_motion_enabled = false;
+                clock.transition_from_root_velocity_local = Vec3::ZERO;
+            }
             let root_delta_local = root_motion_delta_with_transition(
                 &mut clock,
                 &animations,
@@ -4121,42 +4366,80 @@ fn update_player_controller(
                 dt,
                 config.locomotion.transition_duration_s,
             );
-            // One-shots own the full-body pose and suppress WASD movement/turning.
-            // Only explicitly enabled authored root displacement reaches the collider.
-            intent.0 = transform.rotation * root_delta_local;
-
-            let target_aim = if clock.track_camera_aim {
-                Vec2::new(
-                    shortest_angle(clock.body_yaw, camera_yaw).clamp(
-                        -config.head_aim.max_yaw_degrees.to_radians(),
-                        config.head_aim.max_yaw_degrees.to_radians(),
-                    ),
-                    camera_pitch.clamp(
-                        -config.head_aim.max_pitch_down_degrees.to_radians(),
-                        config.head_aim.max_pitch_up_degrees.to_radians(),
-                    ),
-                )
+            intent.0 = if falling {
+                Vec3::ZERO
             } else {
-                Vec2::ZERO
+                transform.rotation * root_delta_local
             };
-            let aim_alpha = 1.0 - (-config.head_aim.smoothing * dt).exp();
-            motion.aim_angles = motion.aim_angles.lerp(target_aim, aim_alpha);
+            if falling {
+                clock.last_root_velocity_local = Vec3::ZERO;
+            }
+            update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
+            continue;
+        }
+
+        if falling {
+            // No directional locomotion, root motion, turning, sneaking or manual
+            // action is allowed during descent. The fall clip holds its endpoint pose.
+            if motion.fall_animation_started {
+                let Some(clip) = animations.clips.get(&config.air_movement.fall_clip) else {
+                    intent.0 = Vec3::ZERO;
+                    continue;
+                };
+                if clock.clip != config.air_movement.fall_clip || clock.looping {
+                    begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
+                    clock.clip = config.air_movement.fall_clip.clone();
+                    clock.phase = 0.0;
+                    clock.looping = false;
+                    clock.root_motion_enabled = false;
+                    clock.track_camera_aim = true;
+                    clock.transition_from_root_motion_enabled = false;
+                    clock.transition_from_root_velocity_local = Vec3::ZERO;
+                }
+                clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
+            } else if clock.clip != config.locomotion.idle_clip || !clock.looping {
+                begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
+                clock.clip = config.locomotion.idle_clip.clone();
+                clock.phase = 0.0;
+                clock.reverse = false;
+                clock.looping = true;
+                clock.root_motion_enabled = false;
+                clock.track_camera_aim = true;
+                clock.transition_from_root_motion_enabled = false;
+                clock.transition_from_root_velocity_local = Vec3::ZERO;
+            } else {
+                clock.phase += dt;
+            }
+            intent.0 = Vec3::ZERO;
+            clock.last_root_velocity_local = Vec3::ZERO;
+            clock.track_camera_aim = true;
+            advance_stationary_transition(
+                &mut clock,
+                dt,
+                config.locomotion.transition_duration_s,
+            );
+            update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
             continue;
         }
 
         let Some(clip) = animations.clips.get(selected_clip) else {
             intent.0 = Vec3::ZERO;
             warn!(
-                "Configured human action '{}' is not loaded; movement is stationary.",
+                "Configured human movement clip '{}' is not loaded; movement is stationary.",
                 selected_clip
             );
             continue;
         };
 
-        if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
+        if clock.clip != selected_clip
+            || clock.reverse != rule.reverse_playback
+            || !clock.looping
+        {
             begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
+            clock.looping = true;
+            clock.root_motion_enabled = true;
             clock.phase = if rule.reverse_playback {
                 clip.duration - 0.0001_f32.min(clip.duration * 0.001)
             } else {
@@ -4196,23 +4479,7 @@ fn update_player_controller(
         } else {
             intent.0 = Vec3::ZERO;
         }
-
-        let target_aim = if clock.track_camera_aim {
-            Vec2::new(
-                shortest_angle(clock.body_yaw, camera_yaw).clamp(
-                    -config.head_aim.max_yaw_degrees.to_radians(),
-                    config.head_aim.max_yaw_degrees.to_radians(),
-                ),
-                camera_pitch.clamp(
-                    -config.head_aim.max_pitch_down_degrees.to_radians(),
-                    config.head_aim.max_pitch_up_degrees.to_radians(),
-                ),
-            )
-        } else {
-            Vec2::ZERO
-        };
-        let aim_alpha = 1.0 - (-config.head_aim.smoothing * dt).exp();
-        motion.aim_angles = motion.aim_angles.lerp(target_aim, aim_alpha);
+        update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
     }
 }
 
