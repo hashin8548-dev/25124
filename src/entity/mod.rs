@@ -2853,7 +2853,7 @@ fn run_human_smoke_test(
                 );
                 return;
             };
-            if binding.key.to_ascii_lowercase() != "n"
+            if !binding.key.eq_ignore_ascii_case("n")
                 || binding.clip != "nod"
                 || binding.apply_root_motion
                 || binding.track_camera_aim
