@@ -395,6 +395,15 @@ fn build_terrain_meshes(
     grid: GridSpec,
     parameters: TerrainParameters,
 ) -> (Vec<(String, Mesh)>, Mesh) {
+    let Some(crate::config::WorldGeneration::NaturalTerrain {
+        surface_block_id,
+        rock_block_id,
+        ..
+    }) = config.world.generation.as_ref()
+    else {
+        unreachable!("terrain mesh generation requires a natural-terrain world");
+    };
+
     let cell_size = grid.cell_size_world_units() as f32;
     let mut positions = Vec::with_capacity(129 * 129);
     let mut normals = Vec::with_capacity(129 * 129);
@@ -441,16 +450,15 @@ fn build_terrain_meshes(
         for x in 0..128 {
             let cell_x = data.start_cell[0] + x as i64;
             let cell_z = data.start_cell[1] + z as i64;
+            let generated_block_id = if data.material_sample(x, z) == 1 {
+                rock_block_id.as_str()
+            } else {
+                surface_block_id.as_str()
+            };
             let block_id = block_world
                 .top_block_id(cell_x, cell_z)
                 .filter(|id| config.blocks.blocks.contains_key(*id))
-                .unwrap_or_else(|| {
-                    if data.material_sample(x, z) == 1 {
-                        "stone"
-                    } else {
-                        "dirt"
-                    }
-                });
+                .unwrap_or(generated_block_id);
             let first = (z * 129 + x) as u32;
             let next_z = first + 129;
             let next_x = first + 1;
