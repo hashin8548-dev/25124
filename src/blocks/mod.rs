@@ -749,14 +749,7 @@ fn settle_granular_blocks(
                     .and_then(|column| column.last())
                     .and_then(|parcel| config.blocks.blocks.get(&parcel.block_id))
                     .is_some_and(|target| target.behavior == BlockBehavior::Solid);
-                let target_has_bedrock_surface = snapshot.get(&(nx, nz)).is_none()
-                    && crate::terrain::sample_surface_is_rock(
-                        &config,
-                        grid_cell_world_x(&config, nx),
-                        grid_cell_world_z(&config, nz),
-                    )
-                    .unwrap_or(false);
-                if target_has_solid_overlay || target_has_bedrock_surface {
+                if target_has_solid_overlay {
                     continue;
                 }
 
