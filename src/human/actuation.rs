@@ -169,23 +169,34 @@ pub fn drive_human_action_pose(
         return;
     };
 
-    if runtime.mode != HumanControlMode::Tracking {
+    if runtime.mode == HumanControlMode::Recovering {
         return;
     }
+    let hold_idle_pose = matches!(
+        runtime.mode,
+        HumanControlMode::AwaitingNewAction | HumanControlMode::Ragdoll
+    );
     let Ok((root_transform, stats)) = root_transforms.get(player.root) else {
         return;
     };
 
-    let Some(action) = motions.action(&action_state.action_name) else {
+    let target_action_name = if hold_idle_pose {
+        settings.controls.idle.as_str()
+    } else {
+        action_state.action_name.as_str()
+    };
+    let Some(action) = motions.action(target_action_name) else {
         warn!(
             "Human action '{}' is missing; selecting idle",
-            action_state.action_name
+            target_action_name
         );
         action_state.select("idle", false);
         return;
     };
 
-    let sample_time = if action.looping {
+    let sample_time = if hold_idle_pose {
+        0.0
+    } else if action.looping {
         action_state.elapsed_seconds += time.delta_secs();
         action_state.elapsed_seconds
     } else {
@@ -223,14 +234,14 @@ pub fn drive_human_action_pose(
     let torque_scale = frame.powi(3);
     let damping_scale = frame.powi(4);
     let jump_assist = &settings.temporary_assists.jump_launch;
-    let is_jump = action_state.action_name == settings.controls.jump;
+    let is_jump = !hold_idle_pose && action_state.action_name == settings.controls.jump;
     let jump_leg_scale = if is_jump && jump_assist.enabled {
         jump_assist.strength
     } else {
         1.0
     };
 
-    let wall_grip_force = if action_state.wall_grip_active
+    let wall_grip_force = if !hold_idle_pose && action_state.wall_grip_active
         && action_state.wall_grip_normal.is_finite()
         && action_state.wall_grip_normal.length_squared() > 0.9
     {
@@ -255,7 +266,7 @@ pub fn drive_human_action_pose(
             },
         );
 
-        if part.bone_name == "Root" && action_state.grounded {
+        if part.bone_name == "Root" && action_state.grounded && !hold_idle_pose {
             let drive_force = grounded_locomotion_force(
                 forces.linear_velocity(),
                 action_state.movement_direction,
