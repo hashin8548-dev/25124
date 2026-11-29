@@ -742,7 +742,7 @@ fn mass_for_slope_excess(
     height_per_placement_m: f32,
     mass_per_placement: f32,
     mobility: f32,
-) -> f32 {
+) -> f64 {
     if !excess_height_m.is_finite()
         || !available_mass_units.is_finite()
         || !height_per_placement_m.is_finite()
