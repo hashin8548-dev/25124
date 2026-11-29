@@ -2341,6 +2341,7 @@ fn move_player_with_root_motion(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind_authored_model(
     mut commands: Commands,
     config: Res<ControllerConfig>,
