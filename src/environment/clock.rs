@@ -9,6 +9,7 @@ pub const DAY_CYCLE_SECONDS: f64 = 2.0 * 60.0 * 60.0;
 pub struct EnvironmentClock {
     elapsed_seconds: f64,
     day_cycle_seconds: f64,
+    phase_offset: f64,
 }
 
 impl Default for EnvironmentClock {
@@ -16,6 +17,7 @@ impl Default for EnvironmentClock {
         Self {
             elapsed_seconds: 0.0,
             day_cycle_seconds: DAY_CYCLE_SECONDS,
+            phase_offset: 0.0,
         }
     }
 }
@@ -25,7 +27,10 @@ impl EnvironmentClock {
     /// Invalid values are ignored; validated configuration supplies the supported range.
     pub fn set_day_cycle_seconds(&mut self, seconds: f64) {
         if seconds.is_finite() && (60.0..=86_400.0).contains(&seconds) {
+            let current_phase = self.phase();
             self.day_cycle_seconds = seconds;
+            let unshifted_phase = (self.elapsed_seconds / seconds).rem_euclid(1.0);
+            self.phase_offset = (current_phase - unshifted_phase).rem_euclid(1.0);
         }
     }
 
@@ -41,7 +46,7 @@ impl EnvironmentClock {
 
     /// Normalized sunrise-to-sunrise phase in [0, 1).
     pub fn phase(&self) -> f64 {
-        (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0)
+        (self.elapsed_seconds / self.day_cycle_seconds + self.phase_offset).rem_euclid(1.0)
     }
 
     /// Hours elapsed since sunrise. Solar noon is local hour 6.0.
@@ -50,22 +55,22 @@ impl EnvironmentClock {
     }
 
     /// Set the in-game clock without changing the current sunrise-to-sunrise duration.
-    /// The current day index is preserved so weather time remains monotonic.
+    /// Only the solar phase offset changes; monotonic elapsed time remains untouched.
     pub fn set_local_time(&mut self, hour: u8, minute: u8) -> bool {
         if hour >= 24 || minute >= 60 {
             return false;
         }
 
-        let day_index = (self.elapsed_seconds / self.day_cycle_seconds).floor();
         let minutes_since_midnight = (u16::from(hour) * 60 + u16::from(minute)) as f64;
         let target_phase = (minutes_since_midnight / 1440.0 - 0.25).rem_euclid(1.0);
-        let updated = day_index * self.day_cycle_seconds
-            + target_phase * self.day_cycle_seconds;
-        if !updated.is_finite() {
+        let unshifted_phase =
+            (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0);
+        let phase_offset = (target_phase - unshifted_phase).rem_euclid(1.0);
+        if !phase_offset.is_finite() {
             return false;
         }
 
-        self.elapsed_seconds = updated;
+        self.phase_offset = phase_offset;
         true
     }
 
@@ -99,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn setting_local_time_changes_clock_phase_and_preserves_day_index() {
+    fn setting_local_time_changes_solar_phase_without_rewinding_elapsed_time() {
         let mut clock = EnvironmentClock::default();
         clock.advance(DAY_CYCLE_SECONDS + 900.0);
 
