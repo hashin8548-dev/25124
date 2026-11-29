@@ -2639,8 +2639,44 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
         "generation": {
             "kind": "natural_terrain",
             "seed": timestamp as u64,
-            "surface_block_id": "dirt",
-            "rock_block_id": "stone",
+            "biomes": [
+                {
+                    "id": "alpine",
+                    "priority": 30,
+                    "temperature_range": [-1.0, -0.55],
+                    "moisture_range": [-1.0, 1.0],
+                    "relief_scale": 1.2,
+                    "erosion_scale": 1.25,
+                    "cliff_scale": 1.35,
+                    "soil_depth_m": 0.4,
+                    "surface_block_id": "dirt",
+                    "rock_block_id": "stone"
+                },
+                {
+                    "id": "arid",
+                    "priority": 20,
+                    "temperature_range": [0.15, 1.0],
+                    "moisture_range": [-1.0, -0.25],
+                    "relief_scale": 1.05,
+                    "erosion_scale": 0.7,
+                    "cliff_scale": 1.15,
+                    "soil_depth_m": 0.65,
+                    "surface_block_id": "dirt",
+                    "rock_block_id": "stone"
+                },
+                {
+                    "id": "temperate",
+                    "priority": 10,
+                    "temperature_range": [-0.55, 1.0],
+                    "moisture_range": [-0.25, 1.0],
+                    "relief_scale": 1.0,
+                    "erosion_scale": 1.0,
+                    "cliff_scale": 1.0,
+                    "soil_depth_m": 2.4,
+                    "surface_block_id": "dirt",
+                    "rock_block_id": "stone"
+                }
+            ],
             "chunk_size_cells": 128,
             "base_height_m": 24.0,
             "height_amplitude_m": 52.0,
