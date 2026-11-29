@@ -189,12 +189,17 @@ impl BlockWorld {
     fn deposit(&mut self, coordinate: (i64, i64), definition: &BlockDefinition, block_id: &str) {
         let placement_mass = f64::from(definition.mass_per_placement);
         let available_mass = self.inventory.get(block_id).copied().unwrap_or(0.0);
-        let remaining_inventory = (available_mass - placement_mass).max(0.0);
-        if remaining_inventory <= 0.0 {
-            self.inventory.remove(block_id);
-        } else if available_mass > 0.0 {
-            self.inventory
-                .insert(block_id.to_owned(), remaining_inventory);
+        // Reuse returned material only when the inventory can fund a whole placement.
+        // A partial inventory balance must not be silently consumed while also creating
+        // a full 0.25-unit placement from the player's external supply.
+        if available_mass >= placement_mass {
+            let remaining_inventory = available_mass - placement_mass;
+            if remaining_inventory <= 1.0e-12 {
+                self.inventory.remove(block_id);
+            } else {
+                self.inventory
+                    .insert(block_id.to_owned(), remaining_inventory);
+            }
         }
         self.push_parcel(
             coordinate,
@@ -1304,6 +1309,20 @@ mod tests {
             + world.inventory.values().sum::<f64>();
         assert!((total_after - total_before).abs() < 1.0e-12);
         assert!((world.column(1, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn incomplete_inventory_is_not_consumed_by_a_full_placement() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let dirt = catalog.blocks["dirt"].clone();
+        let mut world = BlockWorld::default();
+        world.inventory.insert("dirt".to_owned(), 0.1);
+
+        world.deposit((0, 0), &dirt, "dirt");
+
+        assert_eq!(world.inventory.get("dirt"), Some(&0.1));
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
     }
 
     #[test]
