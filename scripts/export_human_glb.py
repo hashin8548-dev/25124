@@ -38,6 +38,23 @@ def matrix_rows(matrix):
     return [[float(matrix[row][column]) for column in range(4)] for row in range(4)]
 
 
+def expose_collection_path(layer_collection, target_collection):
+    """Unhide the target collection and every view-layer ancestor containing it."""
+    if layer_collection.collection == target_collection:
+        layer_collection.exclude = False
+        layer_collection.hide_viewport = False
+        target_collection.hide_viewport = False
+        return True
+
+    for child in layer_collection.children:
+        if expose_collection_path(child, target_collection):
+            layer_collection.exclude = False
+            layer_collection.hide_viewport = False
+            layer_collection.collection.hide_viewport = False
+            return True
+    return False
+
+
 def export():
     if not BLEND_PATH.is_file():
         raise FileNotFoundError(BLEND_PATH)
@@ -123,26 +140,38 @@ def export():
         bpy.ops.object.mode_set(mode="OBJECT")
     bpy.ops.object.select_all(action="DESELECT")
 
-    # The source .blend intentionally hides its deformation armature in the viewport.
-    # The glTF exporter filters selected/visible objects, so expose the armature for
-    # this export session only; the source .blend is never saved.
-    if armature.hide_get():
-        armature.hide_set(False)
+    # The source .blend intentionally stores its deformation armature in a hidden
+    # collection. Clearing only Object.hide flags is insufficient: Blender still
+    # reports the object as invisible and refuses to select it while any ancestor
+    # LayerCollection is excluded or hidden. Expose the armature's collection path
+    # for this export process only; the source .blend is never saved.
+    view_layer = bpy.context.view_layer
+    for collection in armature.users_collection:
+        if not expose_collection_path(view_layer.layer_collection, collection):
+            raise RuntimeError(
+                f"Armature collection '{collection.name}' is not present in the active view layer"
+            )
+        collection.hide_viewport = False
+
+    if armature.hide_get(view_layer=view_layer):
+        armature.hide_set(False, view_layer=view_layer)
     if armature.hide_viewport:
         armature.hide_viewport = False
     if armature.hide_select:
         armature.hide_select = False
 
-    armature.select_set(True)
+    armature.select_set(True, view_layer=view_layer)
     for obj in meshes:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
     bpy.context.view_layer.update()
-    if not armature.visible_get() or not armature.select_get():
+    if not armature.visible_get(view_layer=view_layer) or not armature.select_get(view_layer=view_layer):
         raise RuntimeError(
             "The authored armature could not be made visible and selected for glTF export: "
-            f"visible={armature.visible_get()}, selected={armature.select_get()}, "
-            f"hidden={armature.hide_get()}"
+            f"visible={armature.visible_get(view_layer=view_layer)}, "
+            f"selected={armature.select_get(view_layer=view_layer)}, "
+            f"hidden={armature.hide_get(view_layer=view_layer)}, "
+            f"collection_hidden={[collection.name for collection in armature.users_collection if collection.hide_viewport]}"
         )
 
     # Capture the actual export inputs before the glTF operator mutates selection.
