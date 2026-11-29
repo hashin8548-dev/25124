@@ -181,8 +181,15 @@ pub struct MaterialCatalog {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+fn default_material_hardness_index() -> f32 {
+    0.5
+}
+
 pub struct MaterialDefinition {
     pub density_kg_m3: f32,
+    /// Normalized gameplay resistance for future fracture and indentation models (0 = soft, 1 = hard).
+    #[serde(default = "default_material_hardness_index")]
+    pub hardness_index: f32,
     pub static_friction: f32,
     pub dynamic_friction: f32,
     pub restitution: f32,
