@@ -1548,6 +1548,15 @@ struct HumanSmokeTest {
     mouse_aim_body_yaw: f32,
     mouse_yaw_delta_rad: f32,
     mouse_pitch_delta_rad: f32,
+    camera_behind_distance_m: f32,
+    camera_shoulder_offset_m: f32,
+    camera_height_offset_m: f32,
+}
+
+#[derive(Resource, Default)]
+struct HumanSmokeCameraInputGuard {
+    expected_translation: Option<Vec3>,
+    actual_translation_delta_m: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1724,6 +1733,7 @@ enum HumanSmokeStage {
     AwaitAuthoredRig,
     Movement,
     MouseAim,
+    CameraTranslation,
     Collision,
     Verify,
 }
@@ -1736,7 +1746,15 @@ const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
     app.insert_resource(HumanSmokeTest::default())
+        .insert_resource(HumanSmokeCameraInputGuard::default())
         .add_systems(Startup, spawn_human_smoke_floor)
+        .add_systems(
+            Update,
+            verify_human_smoke_camera_translation
+                .after(CameraUpdateSet)
+                .before(update_player_controller)
+                .run_if(in_state(AppMode::Simulation)),
+        )
         .add_systems(
             Update,
             run_human_smoke_test
@@ -1753,6 +1771,21 @@ fn spawn_human_smoke_floor(mut commands: Commands) {
         Transform::from_xyz(0.0, -0.5, 0.0),
         GlobalTransform::default(),
     ));
+}
+
+fn verify_human_smoke_camera_translation(
+    mut guard: ResMut<HumanSmokeCameraInputGuard>,
+    cameras: Query<&Transform, With<FreeFlyCamera>>,
+) {
+    let Some(expected_translation) = guard.expected_translation.take() else {
+        return;
+    };
+    let Some(actual) = cameras.iter().next() else {
+        guard.actual_translation_delta_m = Some(f32::INFINITY);
+        return;
+    };
+    guard.actual_translation_delta_m =
+        Some(actual.translation.distance(expected_translation));
 }
 
 fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
@@ -1816,8 +1849,9 @@ fn run_human_smoke_test(
     bones: Query<&RigBone>,
     children: Query<&Children>,
     mesh_nodes: Query<(), With<Mesh3d>>,
-    cameras: Query<(&Transform, &FreeFlyCamera)>,
-    crosshairs: Query<&Visibility, With<PlayerCameraCrosshair>>,
+    cameras: Query<(&Transform, &FreeFlyCamera, &Projection)>,
+    crosshairs: Query<(&Visibility, &Node, &BackgroundColor), With<PlayerCameraCrosshair>>,
+    mut camera_input_guard: ResMut<HumanSmokeCameraInputGuard>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if menu.visible {
@@ -1961,7 +1995,7 @@ fn run_human_smoke_test(
                 return;
             }
 
-            let Some((_, camera)) = cameras.iter().next() else {
+            let Some((_, camera, _)) = cameras.iter().next() else {
                 report_human_smoke_failure("third-person camera was not present", &mut exit);
                 return;
             };
@@ -2057,7 +2091,7 @@ fn run_human_smoke_test(
                         track_camera_aim: false,
                     },
                 );
-                let Some((_, camera)) = cameras.iter().next() else {
+                let Some((camera_transform, camera, _)) = cameras.iter().next() else {
                     report_human_smoke_failure(
                         "third-person camera was not present before mouse-look verification",
                         &mut exit,
@@ -2077,7 +2111,7 @@ fn run_human_smoke_test(
             }
         }
         HumanSmokeStage::MouseAim => {
-            let (Some(start_aim), Some(start_position), Some((_, camera))) = (
+            let (Some(start_aim), Some(start_position), Some((camera_transform, camera, _))) = (
                 state.mouse_aim_start,
                 state.mouse_aim_start_position,
                 cameras.iter().next(),
@@ -2176,6 +2210,48 @@ fn run_human_smoke_test(
                 aim_error.to_degrees()
             );
 
+            camera_input_guard.expected_translation = Some(camera_transform.translation);
+            camera_input_guard.actual_translation_delta_m = None;
+            keys.press(KeyCode::Space);
+            keys.press(KeyCode::ControlLeft);
+            state.stage = HumanSmokeStage::CameraTranslation;
+            state.stage_elapsed = 0.0;
+        }
+        HumanSmokeStage::CameraTranslation => {
+            let Some(camera_translation_delta_m) =
+                camera_input_guard.actual_translation_delta_m.take()
+            else {
+                if state.stage_elapsed > 1.0 {
+                    report_human_smoke_failure(
+                        "Simulation camera translation guard did not execute",
+                        &mut exit,
+                    );
+                }
+                return;
+            };
+            camera_input_guard.expected_translation = None;
+            if camera_translation_delta_m > 0.001 {
+                report_human_smoke_failure(
+                    &format!(
+                        "Simulation camera moved in response to free-fly vertical input ({camera_translation_delta_m:.4} m)"
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+            keys.release(KeyCode::Space);
+            keys.release(KeyCode::ControlLeft);
+            println!(
+                "HUMAN_SMOKE_STAGE=simulation_camera_translation delta_m={camera_translation_delta_m:.4}"
+            );
+
+            let Some((_, camera, _)) = cameras.iter().next() else {
+                report_human_smoke_failure(
+                    "third-person camera was not present before collision verification",
+                    &mut exit,
+                );
+                return;
+            };
             let barrier_rotation = Quat::from_rotation_y(camera.yaw_radians);
             let barrier_forward = barrier_rotation * Vec3::NEG_Z;
             let mut barrier_translation =
@@ -2229,7 +2305,7 @@ fn run_human_smoke_test(
                 player_transform.translation.z - start.z,
             );
             let distance = horizontal_delta.length();
-            let Some((_, camera)) = cameras.iter().next() else {
+            let Some((_, camera, _)) = cameras.iter().next() else {
                 report_human_smoke_failure(
                     "third-person camera was not present during collision verification",
                     &mut exit,
@@ -2279,7 +2355,7 @@ fn run_human_smoke_test(
                 return;
             }
 
-            let Some((camera_transform, _)) = cameras.iter().next() else {
+            let Some((camera_transform, camera, projection)) = cameras.iter().next() else {
                 report_human_smoke_failure("third-person camera was not present", &mut exit);
                 return;
             };
@@ -2293,22 +2369,117 @@ fn run_human_smoke_test(
                 );
                 return;
             }
-            if !crosshairs
-                .iter()
-                .any(|visibility| *visibility == Visibility::Visible)
+
+            let yaw_rotation = Quat::from_rotation_y(camera.yaw_radians);
+            let camera_forward = yaw_rotation * Vec3::NEG_Z;
+            let camera_right = yaw_rotation * Vec3::X;
+            let camera_offset = camera_transform.translation - player_transform.translation;
+            let behind_distance = -camera_offset.dot(camera_forward);
+            let shoulder_offset = camera_offset.dot(camera_right);
+            let height_offset = camera_offset.y;
+            let expected_height_offset = config.camera.target_height_m + config.camera.height_m
+                - config.player.capsule_height_m * 0.5;
+            let camera_position_tolerance_m = 0.15;
+            if (behind_distance - config.camera.distance_m).abs() > camera_position_tolerance_m
+                || (shoulder_offset - config.camera.shoulder_offset_m).abs()
+                    > camera_position_tolerance_m
+                || (height_offset - expected_height_offset).abs() > camera_position_tolerance_m
             {
                 report_human_smoke_failure(
-                    "gameplay crosshair was not visible in Simulation",
+                    &format!(
+                        "third-person camera offset mismatch (behind={behind_distance:.3}/{:.3} m, shoulder={shoulder_offset:.3}/{:.3} m, height={height_offset:.3}/{expected_height_offset:.3} m)",
+                        config.camera.distance_m,
+                        config.camera.shoulder_offset_m
+                    ),
                     &mut exit,
                 );
                 return;
             }
 
+            let expected_camera_forward =
+                Quat::from_euler(EulerRot::YXZ, camera.yaw_radians, camera.pitch_radians, 0.0)
+                    * Vec3::NEG_Z;
+            if camera_transform
+                .forward()
+                .as_vec3()
+                .dot(expected_camera_forward)
+                < 0.999
+            {
+                report_human_smoke_failure(
+                    "third-person camera orientation did not follow independent yaw/pitch",
+                    &mut exit,
+                );
+                return;
+            }
+
+            let Projection::Perspective(perspective) = projection else {
+                report_human_smoke_failure(
+                    "third-person gameplay camera is not perspective-projected",
+                    &mut exit,
+                );
+                return;
+            };
+            let expected_fov = config.camera.fov_degrees.to_radians();
+            if (perspective.fov - expected_fov).abs() > 0.5_f32.to_radians() {
+                report_human_smoke_failure(
+                    &format!(
+                        "third-person camera FOV mismatch (actual={:.2} deg, expected={:.2} deg)",
+                        perspective.fov.to_degrees(),
+                        config.camera.fov_degrees
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            let Some((crosshair_visibility, crosshair_node, crosshair_background)) = crosshairs
+                .iter()
+                .find(|(visibility, _, _)| **visibility == Visibility::Visible)
+            else {
+                report_human_smoke_failure(
+                    "gameplay crosshair was not visible in Simulation",
+                    &mut exit,
+                );
+                return;
+            };
+            let crosshair_size = config.crosshair.size_px;
+            let crosshair_is_centered = crosshair_node.position_type == PositionType::Absolute
+                && crosshair_node.left == Val::Percent(50.0)
+                && crosshair_node.top == Val::Percent(50.0)
+                && crosshair_node.width == Val::Px(crosshair_size)
+                && crosshair_node.height == Val::Px(crosshair_size)
+                && crosshair_node.margin.left == Val::Px(-crosshair_size * 0.5)
+                && crosshair_node.margin.top == Val::Px(-crosshair_size * 0.5);
+            let expected_crosshair_color = Color::srgba(
+                config.crosshair.color_srgba[0],
+                config.crosshair.color_srgba[1],
+                config.crosshair.color_srgba[2],
+                config.crosshair.color_srgba[3],
+            );
+            if !crosshair_is_centered
+                || config.crosshair.color_srgba != [1.0, 1.0, 1.0, 1.0]
+                || crosshair_background.0 != expected_crosshair_color
+                || *crosshair_visibility != Visibility::Visible
+            {
+                report_human_smoke_failure(
+                    "gameplay crosshair was not a centered white configured-size marker",
+                    &mut exit,
+                );
+                return;
+            }
+
+            state.camera_behind_distance_m = behind_distance;
+            state.camera_shoulder_offset_m = shoulder_offset;
+            state.camera_height_offset_m = height_offset;
+
             println!(
-                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} direction_cases={} mouse_yaw_delta_deg={:.2} mouse_pitch_delta_deg={:.2}",
+                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} camera_behind_m={:.3} camera_shoulder_m={:.3} camera_height_m={:.3} direction_cases={} mouse_yaw_delta_deg={:.2} mouse_pitch_delta_deg={:.2}",
                 player_transform.translation.y,
                 state.walk_distance_m,
                 state.run_distance_m,
+                state.camera_behind_distance_m,
+                state.camera_shoulder_offset_m,
+                state.camera_height_offset_m,
                 state.movement_case_index,
                 state.mouse_yaw_delta_rad.to_degrees(),
                 state.mouse_pitch_delta_rad.to_degrees()
