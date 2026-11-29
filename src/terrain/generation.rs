@@ -110,7 +110,6 @@ pub(super) fn generate_chunk(
             let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
             let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
-            let biome = &parameters.biomes[biome_index];
             let rock = exposed_rock(&parameters, world_x, world_z, surface_height, slope);
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
@@ -238,7 +237,7 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
         parameters.base_height_m + large_relief * parameters.height_amplitude_m * 0.52;
     // Blend climate profiles for continuous geometry. Surface material selection remains
     // categorical per face, but biome boundaries must not introduce height discontinuities.
-    let (relief_scale, erosion_scale, cliff_scale, _) = blended_biome_parameters(
+    let [relief_scale, erosion_scale, cliff_scale, _] = blended_biome_parameters(
         &parameters.biomes,
         climate_fields(parameters, x, z, preliminary_height),
     );
@@ -337,9 +336,9 @@ fn interval_distance(value: f32, interval: [f32; 2]) -> f32 {
 fn blended_biome_parameters(
     biomes: &[TerrainBiomeDefinition],
     climate: (f32, f32),
-) -> (f32, f32, f32, f32) {
+) -> [f32; 4] {
     if biomes.is_empty() {
-        return (1.0, 1.0, 1.0, 1.5);
+        return [1.0, 1.0, 1.0, 1.5];
     }
 
     const TRANSITION_WIDTH: f32 = 0.35;
@@ -368,20 +367,20 @@ fn blended_biome_parameters(
     if total_weight <= f32::EPSILON {
         let nearest = choose_biome_index(biomes, climate.0, climate.1);
         let biome = &biomes[nearest];
-        return (
+        return [
             biome.relief_scale,
             biome.erosion_scale,
             biome.cliff_scale,
             biome.soil_depth_m,
-        );
+        ];
     }
 
-    (
+    [
         relief / total_weight,
         erosion / total_weight,
         cliffs / total_weight,
         soil_depth / total_weight,
-    )
+    ]
 }
 
 fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moisture: f32) -> usize {
@@ -441,7 +440,7 @@ fn exposed_rock(
     );
     let moisture = climate_fields(parameters, x, z, surface_height).1;
     let altitude = surface_height - parameters.base_height_m;
-    let (_, _, cliff_scale, base_soil_depth) = blended_biome_parameters(
+    let [_, _, cliff_scale, base_soil_depth] = blended_biome_parameters(
         &parameters.biomes,
         climate_fields(parameters, x, z, surface_height),
     );
