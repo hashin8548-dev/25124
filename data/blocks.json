@@ -13,7 +13,7 @@
         "normal": "textures/block/dirt_n.png",
         "specular": "textures/block/dirt_s.png",
         "texture_scale_m": 0.8,
-        "parallax_depth_scale": 0.05,
+        "parallax_depth_scale": 0.08,
         "parallax_layers": 12,
         "pbr_format": "old_pbr",
         "normal_map_y_flip": false,
@@ -22,7 +22,8 @@
           0.24,
           0.14,
           1
-        ]
+        ],
+        "parallax_relief_steps": 12
       }
     },
     "stone": {
@@ -37,7 +38,7 @@
         "normal": "textures/block/stone_n.png",
         "specular": "textures/block/stone_s.png",
         "texture_scale_m": 1,
-        "parallax_depth_scale": 0.04,
+        "parallax_depth_scale": 0.07,
         "parallax_layers": 10,
         "pbr_format": "old_pbr",
         "normal_map_y_flip": false,
@@ -46,7 +47,8 @@
           0.33,
           0.34,
           1
-        ]
+        ],
+        "parallax_relief_steps": 10
       }
     }
   },
