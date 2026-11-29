@@ -4,8 +4,9 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings, GridSettings,
-    MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration, WorldManifest,
+    AlphaMode, BlockBehavior, BlockCatalog, BodyType, ChunkFile, ColliderShape, ComponentCatalog,
+    EngineSettings, GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration,
+    WorldManifest,
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -94,6 +95,7 @@ pub fn validate_all(
     engine: &EngineSettings,
     materials: &MaterialCatalog,
     components: &ComponentCatalog,
+    blocks: &BlockCatalog,
     world: &WorldManifest,
     chunks: &[ChunkSource],
 ) -> Result<()> {
@@ -112,6 +114,70 @@ pub fn validate_all(
         "unsupported component catalogue schema version {}",
         components.schema_version
     );
+    ensure!(
+        blocks.schema_version == SCHEMA_VERSION,
+        "unsupported block catalogue schema version {}",
+        blocks.schema_version
+    );
+    let mut selectable_blocks = HashSet::new();
+    for id in &blocks.selection_order {
+        ensure!(
+            blocks.blocks.contains_key(id),
+            "block selection order references unknown block '{id}'"
+        );
+        ensure!(
+            selectable_blocks.insert(id),
+            "block selection order contains duplicate block '{id}'"
+        );
+    }
+    ensure!(!blocks.blocks.is_empty(), "block catalogue is empty");
+    for (id, block) in &blocks.blocks {
+        ensure!(!id.trim().is_empty(), "block ids cannot be empty");
+        ensure!(
+            materials.materials.contains_key(&block.material),
+            "block '{id}' references unknown physical material '{}'",
+            block.material
+        );
+        ensure!(
+            block.mass_per_placement.is_finite() && block.mass_per_placement > 0.0,
+            "block '{id}' mass_per_placement must be positive and finite"
+        );
+        ensure!(
+            block.height_per_placement_m.is_finite()
+                && (0.001..=2.0).contains(&block.height_per_placement_m),
+            "block '{id}' height_per_placement_m must be in [0.001, 2]"
+        );
+        ensure!(
+            block.angle_of_repose_degrees.is_finite()
+                && (0.0..=90.0).contains(&block.angle_of_repose_degrees),
+            "block '{id}' angle_of_repose_degrees must be in [0, 90]"
+        );
+        ensure!(
+            block.mobility.is_finite() && (0.0..=1.0).contains(&block.mobility),
+            "block '{id}' mobility must be in [0, 1]"
+        );
+        ensure!(
+            block.textures.texture_scale_m.is_finite() && block.textures.texture_scale_m > 0.0,
+            "block '{id}' texture_scale_m must be positive and finite"
+        );
+        ensure!(
+            block.textures.parallax_depth_scale.is_finite()
+                && (0.0..=0.1).contains(&block.textures.parallax_depth_scale),
+            "block '{id}' parallax_depth_scale must be in [0, 0.1]"
+        );
+        ensure!(
+            block.textures.parallax_layers.is_finite()
+                && (1.0..=64.0).contains(&block.textures.parallax_layers),
+            "block '{id}' parallax_layers must be in [1, 64]"
+        );
+        validate_asset_path(&block.textures.albedo)?;
+        validate_asset_path(&block.textures.normal)?;
+        validate_asset_path(&block.textures.specular)?;
+        ensure!(
+            matches!(block.behavior, BlockBehavior::Granular) || block.mobility == 0.0,
+            "solid block '{id}' must have zero mobility"
+        );
+    }
     ensure!(
         world.schema_version == SCHEMA_VERSION,
         "unsupported world schema version {}",
@@ -404,6 +470,45 @@ pub fn validate_all(
                 "destructible component definition '{id}' must use a procedural primitive visual"
             );
         }
+    }
+
+    if let Some(WorldGeneration::NaturalTerrain {
+        chunk_size_cells,
+        base_height_m,
+        height_amplitude_m,
+        cliff_strength,
+        erosion_strength,
+        ..
+    }) = &world.generation
+    {
+        ensure!(
+            *chunk_size_cells == 128,
+            "natural-terrain chunk_size_cells must be 128 to match the terrain mesher"
+        );
+        ensure!(
+            (engine.grid.cell_size_world_units - 0.25).abs() <= 1.0e-9,
+            "natural terrain requires the 0.25-unit grid"
+        );
+        ensure!(
+            base_height_m.is_finite() && (8.0..=512.0).contains(base_height_m),
+            "natural terrain base_height_m must be in [8, 512]"
+        );
+        ensure!(
+            height_amplitude_m.is_finite() && (4.0..=256.0).contains(height_amplitude_m),
+            "natural terrain height_amplitude_m must be in [4, 256]"
+        );
+        ensure!(
+            cliff_strength.is_finite() && (0.0..=2.0).contains(cliff_strength),
+            "natural terrain cliff_strength must be in [0, 2]"
+        );
+        ensure!(
+            erosion_strength.is_finite() && (0.0..=2.0).contains(erosion_strength),
+            "natural terrain erosion_strength must be in [0, 2]"
+        );
+        ensure!(
+            world.regions.is_empty(),
+            "procedural natural-terrain worlds cannot also declare authored voxel regions"
+        );
     }
 
     if let Some(WorldGeneration::FlatPlatform {

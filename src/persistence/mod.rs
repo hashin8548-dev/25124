@@ -1,6 +1,6 @@
 mod state;
 
-pub use state::{PersistedBodyState, PersistedFragmentState, WorldStateFile};
+pub use state::{PersistedBlockCell, PersistedBodyState, PersistedFragmentState, WorldStateFile};
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -8,6 +8,7 @@ use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::prelude::*;
 
 use crate::{
+    blocks::BlockWorld,
     config::{BodyType, RuntimeConfig},
     engine::AppMode,
     physics::DestructionJournal,
@@ -62,7 +63,9 @@ impl Plugin for PersistencePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuFeedback>().add_systems(
             Update,
-            save_world_on_f5.after(crate::world::ChunkStreamingUpdateSet),
+            save_world_on_f5
+                .after(crate::world::ChunkStreamingUpdateSet)
+                .after(crate::blocks::BlockUpdateSet),
         );
     }
 }
@@ -78,6 +81,7 @@ fn save_world_on_f5(
     previous_state: Res<WorldStateFile>,
     origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
+    block_world: Res<BlockWorld>,
     bodies: Query<
         (
             &PersistentObjectId,
@@ -117,6 +121,7 @@ fn save_world_on_f5(
     snapshot.broken_bonds = destruction_journal.broken_bonds.clone();
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
+    snapshot.block_cells = block_world.to_persisted_cells();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(

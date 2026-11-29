@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use bevy::{math::DVec3, prelude::*};
 
 use crate::config::{ChunkFile, ChunkLayer, ChunkSource, WorldGeneration};
@@ -73,7 +73,9 @@ pub(crate) fn platform_sources_near(
     generation: &WorldGeneration,
     load_radius_chunks: u32,
 ) -> Vec<ChunkSource> {
-    let WorldGeneration::FlatPlatform { size_units, .. } = generation;
+    let WorldGeneration::FlatPlatform { size_units, .. } = generation else {
+        return Vec::new();
+    };
     let size = *size_units as i64;
     let min_cell = -(size / 2);
     let max_cell = min_cell + size;
@@ -120,7 +122,13 @@ pub(crate) fn generate_platform_chunk(
         size_units,
         border_height_units,
         border_thickness_units,
-    } = generation;
+    } = generation
+    else {
+        bail!(
+            "procedural source '{}' does not use the flat-platform generator",
+            source.id
+        );
+    };
 
     ensure!(source.generated, "source '{}' is not procedural", source.id);
     ensure!(

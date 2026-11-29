@@ -26,6 +26,17 @@ pub struct WorldStateFile {
     pub damaged_bonds: BTreeMap<String, f32>,
     #[serde(default)]
     pub fragments: BTreeMap<String, PersistedFragmentState>,
+    /// Grid-addressed terrain placements. Older save versions deserialize this as empty.
+    #[serde(default)]
+    pub block_cells: Vec<PersistedBlockCell>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedBlockCell {
+    pub coordinate_xz: [i64; 2],
+    pub block_id: String,
+    pub mass_units: f32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -53,7 +64,7 @@ pub struct PersistedFragmentState {
 impl WorldStateFile {
     pub fn new(world_id: String) -> Self {
         Self {
-            format_version: 3,
+            format_version: 4,
             world_id,
             origin_m: [0.0; 3],
             bodies: BTreeMap::new(),
@@ -61,6 +72,7 @@ impl WorldStateFile {
             broken_bonds: BTreeSet::new(),
             damaged_bonds: BTreeMap::new(),
             fragments: BTreeMap::new(),
+            block_cells: Vec::new(),
         }
     }
 
@@ -119,7 +131,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         .with_context(|| format!("invalid save file '{}'", path.display()))?;
 
     ensure!(
-        (1..=3).contains(&state.format_version),
+        (1..=4).contains(&state.format_version),
         "unsupported save format version {} in '{}'",
         state.format_version,
         path.display()
@@ -190,7 +202,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
             "save contains invalid progressive damage for bond '{id}'"
         );
     }
-    state.format_version = 3;
+    state.format_version = 4;
     for (id, fragment) in &mut state.fragments {
         ensure!(!id.trim().is_empty(), "save contains an empty fragment id");
         ensure!(
@@ -234,6 +246,17 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         for component in &mut fragment.rotation_xyzw {
             *component *= inverse_norm;
         }
+    }
+
+    for (index, block) in state.block_cells.iter().enumerate() {
+        ensure!(
+            !block.block_id.trim().is_empty(),
+            "save contains an empty block id at terrain placement {index}"
+        );
+        ensure!(
+            block.mass_units.is_finite() && block.mass_units > 0.0,
+            "save contains invalid mass at terrain placement {index}"
+        );
     }
 
     Ok(Some(state))
@@ -474,8 +497,8 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PersistedBodyState, ReplaceStage, WorldStateFile, atomic_replace_with_hook, backup_path,
-        previous_path, previous_temp_path, temp_path,
+        PersistedBlockCell, PersistedBodyState, ReplaceStage, WorldStateFile,
+        atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -506,6 +529,11 @@ mod tests {
     fn sample_state() -> WorldStateFile {
         let mut state = WorldStateFile::new("test-world".to_owned());
         state.damaged_bonds.insert("bond-a".to_owned(), 0.75);
+        state.block_cells.push(PersistedBlockCell {
+            coordinate_xz: [-8, 17],
+            block_id: "dirt".to_owned(),
+            mass_units: 0.25,
+        });
         state.bodies.insert(
             "body-a".to_owned(),
             PersistedBodyState {
@@ -550,6 +578,10 @@ mod tests {
         assert_eq!(loaded.bodies.len(), 1);
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
         assert_eq!(loaded.damaged_bonds["bond-a"], 0.75);
+        assert_eq!(loaded.block_cells.len(), 1);
+        assert_eq!(loaded.block_cells[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_cells[0].block_id, "dirt");
+        assert_eq!(loaded.block_cells[0].mass_units, 0.25);
 
         cleanup_save_files(&path);
     }
@@ -564,7 +596,7 @@ mod tests {
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 3);
+        assert_eq!(loaded.format_version, 4);
         assert!(loaded.damaged_bonds.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
 

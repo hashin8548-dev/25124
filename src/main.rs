@@ -1,3 +1,4 @@
+mod blocks;
 mod camera;
 mod config;
 mod engine;
@@ -6,6 +7,7 @@ pub mod grid;
 mod persistence;
 mod physics;
 mod rendering;
+mod terrain;
 mod ui;
 mod world;
 

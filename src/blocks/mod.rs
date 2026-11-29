@@ -1,0 +1,1235 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+
+use crate::{
+    config::{BlockBehavior, BlockDefinition, PbrTextureFormat, RuntimeConfig},
+    engine::AppMode,
+    grid::GridSpec,
+    persistence::{PersistedBlockCell, WorldStateFile},
+    ui::MenuState,
+    world::WorldOrigin,
+};
+
+/// One indivisible placement mass. The amount is persisted independently of its rendered height.
+#[derive(Clone, Debug)]
+pub(crate) struct BlockParcel {
+    pub block_id: String,
+    pub mass_units: f32,
+}
+
+#[derive(Resource, Clone, Debug, Default)]
+pub(crate) struct BlockWorld {
+    world_id: String,
+    active_block_id: String,
+    columns: BTreeMap<(i64, i64), Vec<BlockParcel>>,
+    /// Columns changed since the last terrain-mesh refresh.
+    dirty_columns: BTreeSet<(i64, i64)>,
+    revision: u64,
+}
+
+impl BlockWorld {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn dirty_columns(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.dirty_columns.iter().copied()
+    }
+
+    pub(crate) fn clear_dirty_columns(&mut self) {
+        self.dirty_columns.clear();
+    }
+
+    pub(crate) fn column(&self, x: i64, z: i64) -> Option<&[BlockParcel]> {
+        self.columns.get(&(x, z)).map(Vec::as_slice)
+    }
+
+    pub(crate) fn top_block_id(&self, x: i64, z: i64) -> Option<&str> {
+        self.column(x, z)?
+            .last()
+            .map(|parcel| parcel.block_id.as_str())
+    }
+
+    pub(crate) fn column_height(&self, x: i64, z: i64, catalog: &RuntimeConfig) -> f32 {
+        self.columns.get(&(x, z)).map_or(0.0, |parcels| {
+            parcels.iter().fold(0.0, |height, parcel| {
+                let Some(definition) = catalog.blocks.blocks.get(&parcel.block_id) else {
+                    return height;
+                };
+                let placements = parcel.mass_units / definition.mass_per_placement;
+                height + definition.height_per_placement_m * placements
+            })
+        })
+    }
+
+    pub(crate) fn to_persisted_cells(&self) -> Vec<PersistedBlockCell> {
+        self.columns
+            .iter()
+            .flat_map(|(&(x, z), parcels)| {
+                parcels.iter().map(move |parcel| PersistedBlockCell {
+                    coordinate_xz: [x, z],
+                    block_id: parcel.block_id.clone(),
+                    mass_units: parcel.mass_units,
+                })
+            })
+            .collect()
+    }
+
+    fn load_state(&mut self, world_id: &str, state: &WorldStateFile, config: &RuntimeConfig) {
+        self.dirty_columns.clear();
+        self.dirty_columns.extend(self.columns.keys().copied());
+        self.columns.clear();
+        for cell in &state.block_cells {
+            if !config.blocks.blocks.contains_key(&cell.block_id) {
+                warn!(
+                    "Ignoring saved terrain block '{}' because it is not in the active block catalog",
+                    cell.block_id
+                );
+                continue;
+            }
+            let coordinate = (cell.coordinate_xz[0], cell.coordinate_xz[1]);
+            self.columns
+                .entry(coordinate)
+                .or_default()
+                .push(BlockParcel {
+                    block_id: cell.block_id.clone(),
+                    mass_units: cell.mass_units,
+                });
+            self.dirty_columns.insert(coordinate);
+        }
+        self.world_id = world_id.to_owned();
+        if !config.blocks.blocks.contains_key(&self.active_block_id) {
+            self.active_block_id = config
+                .blocks
+                .selectable_block_id(0)
+                .unwrap_or_default()
+                .to_owned();
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn push_parcel(&mut self, coordinate: (i64, i64), parcel: BlockParcel) {
+        let column = self.columns.entry(coordinate).or_default();
+        if let Some(top) = column
+            .last_mut()
+            .filter(|top| top.block_id == parcel.block_id)
+        {
+            top.mass_units += parcel.mass_units;
+        } else {
+            column.push(parcel);
+        }
+    }
+
+    fn transfer_top_mass(
+        &mut self,
+        from: (i64, i64),
+        to: (i64, i64),
+        requested_mass_units: f32,
+    ) -> bool {
+        const MASS_EPSILON: f32 = 1.0e-6;
+
+        if from == to || !requested_mass_units.is_finite() || requested_mass_units <= 0.0 {
+            return false;
+        }
+
+        let moved = {
+            let Some(column) = self.columns.get_mut(&from) else {
+                return false;
+            };
+            let Some(top) = column.last_mut() else {
+                return false;
+            };
+            let moved_mass_units = requested_mass_units.min(top.mass_units);
+            if moved_mass_units <= MASS_EPSILON {
+                return false;
+            }
+
+            top.mass_units -= moved_mass_units;
+            let block_id = top.block_id.clone();
+            if top.mass_units <= 0.0 {
+                column.pop();
+            }
+            BlockParcel {
+                block_id,
+                mass_units: moved_mass_units,
+            }
+        };
+
+        if self.columns.get(&from).is_some_and(Vec::is_empty) {
+            self.columns.remove(&from);
+        }
+        self.push_parcel(to, moved);
+        self.dirty_columns.insert(from);
+        self.dirty_columns.insert(to);
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    fn deposit(&mut self, coordinate: (i64, i64), definition: &BlockDefinition, block_id: &str) {
+        self.push_parcel(
+            coordinate,
+            BlockParcel {
+                block_id: block_id.to_owned(),
+                mass_units: definition.mass_per_placement,
+            },
+        );
+        self.dirty_columns.insert(coordinate);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn remove_top(&mut self, coordinate: (i64, i64)) -> bool {
+        let Some(parcels) = self.columns.get_mut(&coordinate) else {
+            return false;
+        };
+        let removed = parcels.pop().is_some();
+        if parcels.is_empty() {
+            self.columns.remove(&coordinate);
+        }
+        if removed {
+            self.dirty_columns.insert(coordinate);
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
+    }
+}
+
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BlockUpdateSet;
+
+#[derive(Resource, Default)]
+pub(crate) struct BlockMaterials {
+    pub(crate) materials: BTreeMap<String, Handle<StandardMaterial>>,
+    ready: bool,
+}
+
+impl BlockMaterials {
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready
+    }
+}
+
+#[derive(Clone)]
+struct SourceTextureHandles {
+    albedo: Handle<Image>,
+    normal: Handle<Image>,
+    specular: Handle<Image>,
+}
+
+#[derive(Resource, Default)]
+struct PendingBlockTextures {
+    sources: BTreeMap<String, SourceTextureHandles>,
+    started: bool,
+    completed: bool,
+}
+
+pub struct BlockPlugin;
+
+impl Plugin for BlockPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<BlockWorld>()
+            .init_resource::<BlockMaterials>()
+            .init_resource::<PendingBlockTextures>()
+            .add_systems(Startup, begin_texture_loads)
+            .add_systems(
+                Update,
+                (
+                    sync_block_world,
+                    complete_texture_loads,
+                    choose_active_block,
+                    interact_with_terrain,
+                )
+                    .chain()
+                    .after(crate::camera::CameraUpdateSet)
+                    .after(crate::world::ChunkStreamingUpdateSet)
+                    .in_set(BlockUpdateSet),
+            )
+            .add_systems(FixedUpdate, settle_granular_blocks);
+    }
+}
+
+fn begin_texture_loads(
+    config: Res<RuntimeConfig>,
+    asset_server: Res<AssetServer>,
+    mut pending: ResMut<PendingBlockTextures>,
+) {
+    for (id, definition) in &config.blocks.blocks {
+        let handles = SourceTextureHandles {
+            albedo: asset_server.load(definition.textures.albedo.clone()),
+            normal: asset_server
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = false;
+                    settings.asset_usage =
+                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                })
+                .load(definition.textures.normal.clone()),
+            specular: asset_server
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = false;
+                    settings.asset_usage =
+                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                })
+                .load(definition.textures.specular.clone()),
+        };
+        pending.sources.insert(id.clone(), handles);
+    }
+    pending.started = true;
+}
+
+fn sync_block_world(
+    config: Res<RuntimeConfig>,
+    save: Res<WorldStateFile>,
+    mut world: ResMut<BlockWorld>,
+) {
+    // Settings edits also mark RuntimeConfig changed; only a world switch or save-resource
+    // replacement should reload the persisted block snapshot and discard no live edits.
+    if world.world_id != config.world.id {
+        world.load_state(&config.world.id, &save, &config);
+    }
+}
+
+fn complete_texture_loads(
+    config: Res<RuntimeConfig>,
+    asset_server: Res<AssetServer>,
+    mut image_assets: ResMut<Assets<Image>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
+    mut pending: ResMut<PendingBlockTextures>,
+    mut output: ResMut<BlockMaterials>,
+) {
+    if !pending.started || pending.completed {
+        return;
+    }
+
+    let is_resolved = |id| {
+        asset_server.is_loaded_with_dependencies(id)
+            || matches!(
+                asset_server.load_state(id),
+                bevy::asset::LoadState::Failed(_)
+            )
+    };
+    if pending.sources.values().any(|handles| {
+        !is_resolved(handles.albedo.id())
+            || !is_resolved(handles.normal.id())
+            || !is_resolved(handles.specular.id())
+    }) {
+        return;
+    }
+
+    for (id, definition) in &config.blocks.blocks {
+        let Some(handles) = pending.sources.get(id) else {
+            continue;
+        };
+        {
+            let Some(mut albedo) = image_assets.get_mut(&handles.albedo) else {
+                warn!("Block '{id}' albedo texture could not be loaded; using fallback PBR");
+                continue;
+            };
+            if !ensure_rgba8_mip_chain(
+                &mut albedo,
+                MipSemantic::SrgbColor,
+                TextureFormat::Rgba8UnormSrgb,
+            ) {
+                warn!(
+                    "Block '{id}' albedo texture does not expose supported RGBA8 sRGB data; using linear filtering without generated mipmaps"
+                );
+                albedo.sampler = terrain_texture_sampler();
+            }
+        }
+
+        let source_maps = image_assets.get(&handles.normal).and_then(|normal| {
+            let specular = image_assets.get(&handles.specular)?;
+            if normal.texture_descriptor.format != TextureFormat::Rgba8Unorm
+                || specular.texture_descriptor.format != TextureFormat::Rgba8Unorm
+            {
+                return None;
+            }
+            Some((
+                normal.texture_descriptor.size.width,
+                normal.texture_descriptor.size.height,
+                normal.data.clone()?,
+                specular.data.clone()?,
+                specular.texture_descriptor.size.width,
+                specular.texture_descriptor.size.height,
+            ))
+        });
+        let Some((width, height, normal_bytes, specular_bytes, specular_width, specular_height)) =
+            source_maps
+        else {
+            warn!(
+                "Block '{id}' normal/specular maps must load as CPU-readable linear RGBA8 images"
+            );
+            continue;
+        };
+        if width == 0
+            || height == 0
+            || specular_width != width
+            || specular_height != height
+            || normal_bytes.len() != width as usize * height as usize * 4
+            || specular_bytes.len() != width as usize * height as usize * 4
+        {
+            warn!("Block '{id}' normal and specular maps must be matching RGBA8 textures");
+            continue;
+        }
+
+        let decoded = match definition.textures.pbr_format {
+            PbrTextureFormat::OldPbr => decode_old_pbr_maps(&normal_bytes, &specular_bytes),
+            PbrTextureFormat::LabPbr => {
+                warn!("Block '{id}' declares LabPBR, which is not yet supported by this decoder");
+                None
+            }
+        };
+        let Some(decoded) = decoded else {
+            warn!("Block '{id}' PBR maps could not be decoded; using fallback PBR");
+            continue;
+        };
+
+        let extent = Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+        let normal_map = image_assets.add(image_with_rgba8_mip_chain(
+            extent,
+            decoded.normal,
+            TextureFormat::Rgba8Unorm,
+            MipSemantic::TangentNormal,
+            usage,
+        ));
+        let depth_map = image_assets.add(image_with_r8_mip_chain(extent, decoded.depth, usage));
+        let metallic_roughness_map = image_assets.add(image_with_rgba8_mip_chain(
+            extent,
+            decoded.metallic_roughness,
+            TextureFormat::Rgba8Unorm,
+            MipSemantic::Linear,
+            usage,
+        ));
+        let emissive_map = image_assets.add(image_with_rgba8_mip_chain(
+            extent,
+            decoded.emissive,
+            TextureFormat::Rgba8Unorm,
+            MipSemantic::Linear,
+            usage,
+        ));
+
+        let material = standard_materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(handles.albedo.clone()),
+            normal_map_texture: Some(normal_map),
+            flip_normal_map_y: definition.textures.normal_map_y_flip,
+            metallic_roughness_texture: Some(metallic_roughness_map),
+            emissive: bevy::color::LinearRgba::WHITE,
+            emissive_texture: Some(emissive_map),
+            metallic: 1.0,
+            perceptual_roughness: 1.0,
+            reflectance: 0.5,
+            depth_map: Some(depth_map),
+            parallax_depth_scale: definition.textures.parallax_depth_scale,
+            parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 5 },
+            max_parallax_layer_count: definition.textures.parallax_layers,
+            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
+                1.0 / definition.textures.texture_scale_m,
+            )),
+            ..default()
+        });
+        output.materials.insert(id.clone(), material);
+    }
+
+    for id in config.blocks.blocks.keys() {
+        if output.materials.contains_key(id) {
+            continue;
+        }
+        warn!(
+            "Block '{id}' is using a fallback PBR material because its texture maps are unavailable or unsupported"
+        );
+        let material = standard_materials.add(StandardMaterial {
+            base_color: if id == "stone" {
+                Color::srgb(0.32, 0.33, 0.34)
+            } else {
+                Color::srgb(0.36, 0.24, 0.14)
+            },
+            perceptual_roughness: 0.92,
+            ..default()
+        });
+        output.materials.insert(id.clone(), material);
+    }
+
+    output.ready = true;
+    pending.completed = true;
+    info!(
+        "Loaded {} terrain block PBR material sets",
+        output.materials.len()
+    );
+}
+
+fn choose_active_block(
+    keys: Res<ButtonInput<KeyCode>>,
+    mode: Res<State<AppMode>>,
+    menu: Res<MenuState>,
+    config: Res<RuntimeConfig>,
+    mut world: ResMut<BlockWorld>,
+) {
+    if *mode.get() != AppMode::Simulation || menu.visible {
+        return;
+    }
+    let selected_index = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .iter()
+    .position(|key| keys.just_pressed(*key));
+    if let Some(id) = selected_index
+        .and_then(|index| config.blocks.selectable_block_id(index))
+        .filter(|id| config.blocks.blocks.contains_key(*id))
+    {
+        world.active_block_id = id.to_owned();
+        info!("Selected terrain block '{id}'");
+    }
+}
+
+/// Input resources are injected individually by Bevy's system parameter model.
+#[allow(clippy::too_many_arguments)]
+fn interact_with_terrain(
+    buttons: Res<ButtonInput<MouseButton>>,
+    mode: Res<State<AppMode>>,
+    menu: Res<MenuState>,
+    config: Res<RuntimeConfig>,
+    grid: Res<GridSpec>,
+    origin: Res<WorldOrigin>,
+    mut world: ResMut<BlockWorld>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<crate::camera::FreeFlyCamera>>,
+) {
+    if *mode.get() != AppMode::Simulation || menu.visible {
+        return;
+    }
+    let placing = buttons.just_pressed(MouseButton::Left);
+    let removing = buttons.just_pressed(MouseButton::Middle);
+    if !placing && !removing {
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let Some((camera, camera_transform)) = cameras.iter().next() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
+        return;
+    };
+
+    let absolute_origin = origin.0 + ray.origin.as_dvec3();
+    let direction = ray.direction.as_vec3().as_dvec3().normalize_or_zero();
+    if direction == bevy::math::DVec3::ZERO {
+        return;
+    }
+
+    // The terrain is a deterministic heightfield. A bounded ray march avoids allocating a
+    // collider query per cell and resolves the exact absolute grid coordinate for placement.
+    let mut hit = None;
+    let mut previous_clearance = f64::INFINITY;
+    for step in 0..=4_096 {
+        let distance = step as f64 * 0.25;
+        let point = absolute_origin + direction * distance;
+        let Ok(cell) = grid.world_to_cell(point) else {
+            break;
+        };
+        let Some(base_height) = crate::terrain::sample_surface_height(&config, point.x, point.z)
+        else {
+            break;
+        };
+        let overlay = f64::from(world.column_height(cell.x, cell.z, &config));
+        let clearance = point.y - (base_height + overlay);
+        if clearance <= 0.0 && (previous_clearance > 0.0 || step == 0) {
+            hit = Some((cell.x, cell.z));
+            break;
+        }
+        previous_clearance = clearance;
+    }
+
+    let Some(coordinate) = hit else {
+        return;
+    };
+    if placing {
+        let Some(definition) = config.blocks.blocks.get(&world.active_block_id).cloned() else {
+            return;
+        };
+        let active_block_id = world.active_block_id.clone();
+        world.deposit(coordinate, &definition, &active_block_id);
+    } else if removing && world.remove_top(coordinate) {
+        info!(
+            "Removed the top terrain parcel at grid column {:?}",
+            coordinate
+        );
+    }
+}
+
+#[derive(Clone)]
+struct TransferProposal {
+    from: (i64, i64),
+    to: (i64, i64),
+    excess_slope: f32,
+    mass_units: f32,
+}
+
+fn settle_granular_blocks(
+    time: Res<Time<Fixed>>,
+    config: Res<RuntimeConfig>,
+    mut elapsed: Local<f32>,
+    mut world: ResMut<BlockWorld>,
+) {
+    *elapsed += time.delta_secs();
+    if *elapsed < 0.05 {
+        return;
+    }
+    *elapsed %= 0.05;
+    if !matches!(
+        config.world.generation.as_ref(),
+        Some(crate::config::WorldGeneration::NaturalTerrain { .. })
+    ) {
+        return;
+    }
+
+    const NEIGHBORS: [(i64, i64); 8] = [
+        (-1, 0),
+        (1, 0),
+        (0, -1),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+    ];
+
+    // Read one immutable snapshot to make transfer proposals independent of iteration order.
+    // The borrow ends before the live block map is mutated; no full BTreeMap clone is needed.
+    let mut proposals = {
+        let snapshot = &world.columns;
+        let mut proposals = Vec::new();
+
+        for (&from, parcels) in snapshot {
+            let Some(parcel) = parcels.last() else {
+                continue;
+            };
+            let Some(definition) = config.blocks.blocks.get(&parcel.block_id) else {
+                continue;
+            };
+            if definition.behavior != BlockBehavior::Granular || definition.mobility <= 0.0 {
+                continue;
+            }
+
+            let source_base = crate::terrain::sample_surface_height(
+                &config,
+                grid_cell_world_x(&config, from.0),
+                grid_cell_world_z(&config, from.1),
+            )
+            .unwrap_or(0.0);
+            let source_height =
+                source_base as f32 + column_height_from_snapshot(snapshot, from, &config);
+
+            let mut best: Option<((i64, i64), f32)> = None;
+            for (dx, dz) in NEIGHBORS {
+                let Some(nx) = from.0.checked_add(dx) else {
+                    continue;
+                };
+                let Some(nz) = from.1.checked_add(dz) else {
+                    continue;
+                };
+                let target_has_solid_overlay = snapshot
+                    .get(&(nx, nz))
+                    .and_then(|column| column.last())
+                    .and_then(|parcel| config.blocks.blocks.get(&parcel.block_id))
+                    .is_some_and(|target| target.behavior == BlockBehavior::Solid);
+                let target_has_bedrock_surface = snapshot.get(&(nx, nz)).is_none()
+                    && crate::terrain::sample_surface_is_stone(
+                        &config,
+                        grid_cell_world_x(&config, nx),
+                        grid_cell_world_z(&config, nz),
+                    )
+                    .unwrap_or(false);
+                if target_has_solid_overlay || target_has_bedrock_surface {
+                    continue;
+                }
+
+                let target_base = crate::terrain::sample_surface_height(
+                    &config,
+                    grid_cell_world_x(&config, nx),
+                    grid_cell_world_z(&config, nz),
+                )
+                .unwrap_or(0.0);
+                let target_height =
+                    target_base as f32 + column_height_from_snapshot(snapshot, (nx, nz), &config);
+                let distance = if dx != 0 && dz != 0 { 0.3535534 } else { 0.25 };
+                let allowed_drop = definition.angle_of_repose_degrees.to_radians().tan() * distance;
+                let excess = source_height - target_height - allowed_drop;
+                if excess > 0.001 && best.as_ref().is_none_or(|(_, current)| excess > *current) {
+                    best = Some(((nx, nz), excess));
+                }
+            }
+            if let Some((to, excess_slope)) = best {
+                let mass_units = mass_for_slope_excess(
+                    excess_slope,
+                    parcel.mass_units,
+                    definition.height_per_placement_m,
+                    definition.mass_per_placement,
+                    definition.mobility,
+                );
+                if mass_units > 1.0e-6 {
+                    proposals.push(TransferProposal {
+                        from,
+                        to,
+                        excess_slope: excess_slope * definition.mobility,
+                        mass_units,
+                    });
+                }
+            }
+        }
+
+        proposals
+    };
+
+    proposals.sort_by(|left, right| {
+        right
+            .excess_slope
+            .total_cmp(&left.excess_slope)
+            .then_with(|| left.from.cmp(&right.from))
+            .then_with(|| left.to.cmp(&right.to))
+    });
+
+    let mut claimed_cells = std::collections::BTreeSet::new();
+    let mut accepted = Vec::new();
+    for proposal in proposals {
+        // A cell participates in at most one transfer per tick. Claim both endpoints so
+        // concurrent moves cannot remove and refill the same column in an order-dependent way.
+        if claimed_cells.contains(&proposal.from) || claimed_cells.contains(&proposal.to) {
+            continue;
+        }
+        claimed_cells.insert(proposal.from);
+        claimed_cells.insert(proposal.to);
+        accepted.push(proposal);
+        if accepted.len() >= 512 {
+            break;
+        }
+    }
+
+    for proposal in accepted {
+        // Split only the live top parcel. Partial mass stays in the source column, while the
+        // transferred fraction is merged into the destination when its top material matches.
+        world.transfer_top_mass(proposal.from, proposal.to, proposal.mass_units);
+    }
+}
+
+fn mass_for_slope_excess(
+    excess_height_m: f32,
+    available_mass_units: f32,
+    height_per_placement_m: f32,
+    mass_per_placement: f32,
+    mobility: f32,
+) -> f32 {
+    if !excess_height_m.is_finite()
+        || !available_mass_units.is_finite()
+        || !height_per_placement_m.is_finite()
+        || !mass_per_placement.is_finite()
+        || height_per_placement_m <= 0.0
+        || mass_per_placement <= 0.0
+        || available_mass_units <= 0.0
+        || mobility <= 0.0
+    {
+        return 0.0;
+    }
+
+    // Moving m units lowers the source and raises the destination by the same amount.
+    // Divide the excess by twice the material's height-per-mass ratio to avoid overshooting.
+    let height_per_mass = height_per_placement_m / mass_per_placement;
+    (excess_height_m * mobility / (2.0 * height_per_mass)).clamp(0.0, available_mass_units)
+}
+fn column_height_from_snapshot(
+    columns: &BTreeMap<(i64, i64), Vec<BlockParcel>>,
+    coordinate: (i64, i64),
+    config: &RuntimeConfig,
+) -> f32 {
+    columns.get(&coordinate).map_or(0.0, |parcels| {
+        parcels.iter().fold(0.0, |height, parcel| {
+            let Some(definition) = config.blocks.blocks.get(&parcel.block_id) else {
+                return height;
+            };
+            height
+                + definition.height_per_placement_m
+                    * (parcel.mass_units / definition.mass_per_placement)
+        })
+    })
+}
+
+fn grid_cell_world_x(config: &RuntimeConfig, coordinate: i64) -> f64 {
+    config.engine.grid.origin_absolute_world_units[0]
+        + (coordinate as f64 + 0.5) * config.engine.grid.cell_size_world_units
+}
+
+fn grid_cell_world_z(config: &RuntimeConfig, coordinate: i64) -> f64 {
+    config.engine.grid.origin_absolute_world_units[2]
+        + (coordinate as f64 + 0.5) * config.engine.grid.cell_size_world_units
+}
+
+#[derive(Clone, Copy)]
+enum MipSemantic {
+    SrgbColor,
+    TangentNormal,
+    Linear,
+}
+
+fn terrain_texture_sampler() -> ImageSampler {
+    let mut descriptor = ImageSamplerDescriptor::linear();
+    descriptor.set_address_mode(ImageAddressMode::Repeat);
+    descriptor.set_anisotropic_filter(4);
+    ImageSampler::Descriptor(descriptor)
+}
+
+fn ensure_rgba8_mip_chain(
+    image: &mut Image,
+    semantic: MipSemantic,
+    expected_format: TextureFormat,
+) -> bool {
+    if image.texture_descriptor.format != expected_format {
+        return false;
+    }
+    image.sampler = terrain_texture_sampler();
+    if image.texture_descriptor.mip_level_count > 1 {
+        return true;
+    }
+    let Some(base_level) = image.data.clone() else {
+        return false;
+    };
+    let width = image.texture_descriptor.size.width;
+    let height = image.texture_descriptor.size.height;
+    let Some((data, mip_level_count)) =
+        generate_rgba8_mip_chain(&base_level, width, height, semantic)
+    else {
+        return false;
+    };
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    true
+}
+
+fn image_with_rgba8_mip_chain(
+    extent: Extent3d,
+    base_level: Vec<u8>,
+    format: TextureFormat,
+    semantic: MipSemantic,
+    usage: RenderAssetUsages,
+) -> Image {
+    let (data, mip_level_count) =
+        generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic)
+            .unwrap_or((base_level, 1));
+    let mut image = Image::new(extent, TextureDimension::D2, data, format, usage);
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    image.sampler = terrain_texture_sampler();
+    image
+}
+
+fn image_with_r8_mip_chain(
+    extent: Extent3d,
+    base_level: Vec<u8>,
+    usage: RenderAssetUsages,
+) -> Image {
+    let (data, mip_level_count) =
+        generate_r8_mip_chain(&base_level, extent.width, extent.height).unwrap_or((base_level, 1));
+    let mut image = Image::new(
+        extent,
+        TextureDimension::D2,
+        data,
+        TextureFormat::R8Unorm,
+        usage,
+    );
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    image.sampler = terrain_texture_sampler();
+    image
+}
+
+fn generate_rgba8_mip_chain(
+    base_level: &[u8],
+    width: u32,
+    height: u32,
+    semantic: MipSemantic,
+) -> Option<(Vec<u8>, u32)> {
+    let expected_bytes = width.checked_mul(height)?.checked_mul(4)? as usize;
+    if width == 0 || height == 0 || base_level.len() != expected_bytes {
+        return None;
+    }
+
+    let mut current = base_level.to_vec();
+    let mut combined = current.clone();
+    let mut current_width = width;
+    let mut current_height = height;
+    let mut mip_level_count = 1;
+
+    while current_width > 1 || current_height > 1 {
+        let next_width = (current_width / 2).max(1);
+        let next_height = (current_height / 2).max(1);
+        let mut next = Vec::with_capacity(next_width as usize * next_height as usize * 4);
+
+        for y in 0..next_height {
+            for x in 0..next_width {
+                let x0 = (x * 2).min(current_width - 1);
+                let x1 = (x0 + 1).min(current_width - 1);
+                let y0 = (y * 2).min(current_height - 1);
+                let y1 = (y0 + 1).min(current_height - 1);
+                let offsets = [
+                    ((y0 * current_width + x0) * 4) as usize,
+                    ((y0 * current_width + x1) * 4) as usize,
+                    ((y1 * current_width + x0) * 4) as usize,
+                    ((y1 * current_width + x1) * 4) as usize,
+                ];
+
+                match semantic {
+                    MipSemantic::SrgbColor => {
+                        for channel in 0..3 {
+                            let average = offsets
+                                .iter()
+                                .map(|offset| srgb_to_linear(current[channel + offset]))
+                                .sum::<f32>()
+                                * 0.25;
+                            next.push(linear_to_srgb(average));
+                        }
+                        let alpha = offsets
+                            .iter()
+                            .map(|offset| f32::from(current[offset + 3]))
+                            .sum::<f32>()
+                            * 0.25;
+                        next.push(alpha.round().clamp(0.0, 255.0) as u8);
+                    }
+                    MipSemantic::TangentNormal => {
+                        let mut normal = Vec3::ZERO;
+                        for offset in offsets {
+                            normal += Vec3::new(
+                                f32::from(current[offset]) / 127.5 - 1.0,
+                                f32::from(current[offset + 1]) / 127.5 - 1.0,
+                                f32::from(current[offset + 2]) / 127.5 - 1.0,
+                            );
+                        }
+                        let normal = normal.try_normalize().unwrap_or(Vec3::Z);
+                        next.push(((normal.x * 0.5 + 0.5) * 255.0).round() as u8);
+                        next.push(((normal.y * 0.5 + 0.5) * 255.0).round() as u8);
+                        next.push(((normal.z * 0.5 + 0.5) * 255.0).round() as u8);
+                        let alpha = offsets
+                            .iter()
+                            .map(|offset| f32::from(current[offset + 3]))
+                            .sum::<f32>()
+                            * 0.25;
+                        next.push(alpha.round().clamp(0.0, 255.0) as u8);
+                    }
+                    MipSemantic::Linear => {
+                        for channel in 0..4 {
+                            let average = offsets
+                                .iter()
+                                .map(|offset| f32::from(current[offset + channel]))
+                                .sum::<f32>()
+                                * 0.25;
+                            next.push(average.round().clamp(0.0, 255.0) as u8);
+                        }
+                    }
+                }
+            }
+        }
+
+        combined.extend_from_slice(&next);
+        current = next;
+        current_width = next_width;
+        current_height = next_height;
+        mip_level_count += 1;
+    }
+
+    Some((combined, mip_level_count))
+}
+
+fn generate_r8_mip_chain(base_level: &[u8], width: u32, height: u32) -> Option<(Vec<u8>, u32)> {
+    let expected_bytes = width.checked_mul(height)? as usize;
+    if width == 0 || height == 0 || base_level.len() != expected_bytes {
+        return None;
+    }
+
+    let mut current = base_level.to_vec();
+    let mut combined = current.clone();
+    let mut current_width = width;
+    let mut current_height = height;
+    let mut mip_level_count = 1;
+
+    while current_width > 1 || current_height > 1 {
+        let next_width = (current_width / 2).max(1);
+        let next_height = (current_height / 2).max(1);
+        let mut next = Vec::with_capacity(next_width as usize * next_height as usize);
+        for y in 0..next_height {
+            for x in 0..next_width {
+                let x0 = (x * 2).min(current_width - 1);
+                let x1 = (x0 + 1).min(current_width - 1);
+                let y0 = (y * 2).min(current_height - 1);
+                let y1 = (y0 + 1).min(current_height - 1);
+                let values = [
+                    current[(y0 * current_width + x0) as usize],
+                    current[(y0 * current_width + x1) as usize],
+                    current[(y1 * current_width + x0) as usize],
+                    current[(y1 * current_width + x1) as usize],
+                ];
+                let average =
+                    values.iter().map(|value| u32::from(*value)).sum::<u32>() as f32 * 0.25;
+                next.push(average.round().clamp(0.0, 255.0) as u8);
+            }
+        }
+        combined.extend_from_slice(&next);
+        current = next;
+        current_width = next_width;
+        current_height = next_height;
+        mip_level_count += 1;
+    }
+
+    Some((combined, mip_level_count))
+}
+
+fn srgb_to_linear(value: u8) -> f32 {
+    let value = f32::from(value) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let srgb = if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[derive(Debug)]
+struct DecodedOldPbrMaps {
+    normal: Vec<u8>,
+    depth: Vec<u8>,
+    metallic_roughness: Vec<u8>,
+    emissive: Vec<u8>,
+}
+
+fn decode_old_pbr_maps(normal: &[u8], specular: &[u8]) -> Option<DecodedOldPbrMaps> {
+    if normal.is_empty() || normal.len() != specular.len() {
+        return None;
+    }
+    let (normal_pixels, normal_remainder) = normal.as_chunks::<4>();
+    let (specular_pixels, specular_remainder) = specular.as_chunks::<4>();
+    if !normal_remainder.is_empty() || !specular_remainder.is_empty() {
+        return None;
+    }
+
+    let pixel_count = normal_pixels.len();
+    let mut decoded_normal = vec![255_u8; normal.len()];
+    let mut depth = vec![255_u8; pixel_count];
+    let mut metallic_roughness = vec![255_u8; normal.len()];
+    let mut emissive = vec![255_u8; normal.len()];
+
+    for (index, (normal_pixel, specular_pixel)) in
+        normal_pixels.iter().zip(specular_pixels.iter()).enumerate()
+    {
+        let offset = index * 4;
+
+        // oldPBR stores the complete tangent-space normal in RGB and height in alpha.
+        decoded_normal[offset..offset + 3].copy_from_slice(&normal_pixel[..3]);
+        decoded_normal[offset + 3] = 255;
+        // Bevy relief mapping expects white at the bottom and black at the top.
+        depth[index] = 255_u8.saturating_sub(normal_pixel[3]);
+
+        // Bevy reads perceptual roughness from G and metallic from B.
+        metallic_roughness[offset] = 255;
+        metallic_roughness[offset + 1] = 255_u8.saturating_sub(specular_pixel[0]);
+        metallic_roughness[offset + 2] = specular_pixel[1];
+        metallic_roughness[offset + 3] = 255;
+
+        // The oldPBR blue channel is emission; Bevy's emissive map is greyscale.
+        let emission = specular_pixel[2];
+        emissive[offset] = emission;
+        emissive[offset + 1] = emission;
+        emissive[offset + 2] = emission;
+        emissive[offset + 3] = 255;
+    }
+
+    Some(DecodedOldPbrMaps {
+        normal: decoded_normal,
+        depth,
+        metallic_roughness,
+        emissive,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srgba_mipmaps_filter_in_linear_light() {
+        let base = [
+            0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let (mips, count) = generate_rgba8_mip_chain(&base, 2, 2, MipSemantic::SrgbColor).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(mips.len(), 20);
+        assert!((i16::from(mips[16]) - 188).abs() <= 1);
+    }
+
+    #[test]
+    fn tangent_normal_mipmaps_are_renormalized() {
+        let base = [
+            128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255,
+        ];
+        let (mips, count) =
+            generate_rgba8_mip_chain(&base, 2, 2, MipSemantic::TangentNormal).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(&mips[16..20], &[128, 128, 255, 255]);
+    }
+
+    #[test]
+    fn single_channel_depth_mips_are_appended_and_averaged() {
+        let (mips, count) = generate_r8_mip_chain(&[0, 0, 0, 255], 2, 2).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(mips, [0, 0, 0, 255, 64]);
+    }
+
+    #[test]
+    fn old_pbr_channels_map_to_bevy_material_inputs() {
+        let normal = [128, 64, 240, 200];
+        let specular = [32, 96, 48, 255];
+        let decoded = decode_old_pbr_maps(&normal, &specular).unwrap();
+
+        assert_eq!(decoded.normal, [128, 64, 240, 255]);
+        assert_eq!(decoded.depth, [55]);
+        assert_eq!(decoded.metallic_roughness, [255, 223, 96, 255]);
+        assert_eq!(decoded.emissive, [48, 48, 48, 255]);
+    }
+
+    #[test]
+    fn old_pbr_decoder_rejects_mismatched_and_empty_images() {
+        assert!(decode_old_pbr_maps(&[], &[]).is_none());
+        assert!(decode_old_pbr_maps(&[1, 2, 3], &[1, 2, 3]).is_none());
+        assert!(decode_old_pbr_maps(&[1, 2, 3, 4], &[1, 2, 3, 4, 5, 6, 7, 8]).is_none());
+    }
+
+    #[test]
+    fn fractional_transfer_splits_and_conserves_material_mass() {
+        let mut world = BlockWorld::default();
+        world.push_parcel(
+            (0, 0),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.25,
+            },
+        );
+
+        assert!(world.transfer_top_mass((0, 0), (1, 0), 0.0625));
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-6);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-6);
+        let total_mass: f32 = world
+            .columns
+            .values()
+            .flatten()
+            .map(|parcel| parcel.mass_units)
+            .sum();
+        assert!((total_mass - 0.25).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn fractional_transfers_merge_matching_top_materials() {
+        let mut world = BlockWorld::default();
+        world.push_parcel(
+            (0, 0),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.25,
+            },
+        );
+        world.push_parcel(
+            (1, 0),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.05,
+            },
+        );
+
+        assert!(world.transfer_top_mass((0, 0), (1, 0), 0.10));
+        assert_eq!(world.column(1, 0).unwrap().len(), 1);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.15).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn slope_excess_is_converted_to_a_fractional_conserved_mass() {
+        let moved = mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 1.0);
+        assert!((moved - 0.05).abs() < 1.0e-6);
+        assert!(moved < 0.25);
+        assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
+    }
+
+    #[test]
+    fn block_catalog_distinguishes_granular_dirt_from_immobile_stone() {
+        let source = include_str!("../../data/blocks.json");
+        let catalog: crate::config::schema::BlockCatalog = serde_json::from_str(source).unwrap();
+        assert_eq!(catalog.blocks["dirt"].behavior, BlockBehavior::Granular);
+        assert_eq!(catalog.blocks["stone"].behavior, BlockBehavior::Solid);
+        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f32::EPSILON);
+        assert!((catalog.blocks["stone"].mass_per_placement - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn granular_transfer_reservations_keep_every_cell_exclusive() {
+        let mut claimed_sources = std::collections::BTreeSet::new();
+        let mut claimed_destinations = std::collections::BTreeSet::new();
+        let proposals = [((0, 0), (1, 0)), ((2, 0), (1, 0)), ((1, 0), (2, 0))];
+        let mut accepted = Vec::new();
+        for (from, to) in proposals {
+            if claimed_sources.contains(&from)
+                || claimed_sources.contains(&to)
+                || claimed_destinations.contains(&from)
+                || claimed_destinations.contains(&to)
+            {
+                continue;
+            }
+            claimed_sources.insert(from);
+            claimed_destinations.insert(from);
+            claimed_sources.insert(to);
+            claimed_destinations.insert(to);
+            accepted.push((from, to));
+        }
+        assert_eq!(accepted, vec![((0, 0), (1, 0))]);
+    }
+
+    #[test]
+    fn persisted_columns_round_trip_without_losing_mass() {
+        let config: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let mut state = BlockWorld {
+            active_block_id: "dirt".to_owned(),
+            ..Default::default()
+        };
+        let dirt = config.blocks["dirt"].clone();
+        state.deposit((10, -4), &dirt, "dirt");
+        let records = state.to_persisted_cells();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].coordinate_xz, [10, -4]);
+        assert!((records[0].mass_units - 0.25).abs() < f32::EPSILON);
+    }
+}

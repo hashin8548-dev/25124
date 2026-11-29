@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{
     schema::{
-        ComponentCatalog, EngineSettings, MaterialCatalog, RegionManifest, WorldManifest,
-        WorldObjectInstance,
+        BlockCatalog, ComponentCatalog, EngineSettings, MaterialCatalog, RegionManifest,
+        WorldManifest, WorldObjectInstance,
     },
     validate::validate_all,
 };
@@ -50,6 +50,7 @@ pub struct RuntimeConfig {
     pub engine: EngineSettings,
     pub materials: MaterialCatalog,
     pub components: ComponentCatalog,
+    pub blocks: BlockCatalog,
     pub world: WorldManifest,
     pub chunks: Vec<ChunkSource>,
     pub object_chunks: Vec<ObjectChunkSource>,
@@ -140,6 +141,7 @@ impl RuntimeConfig {
         let engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
         let materials: MaterialCatalog = read_json(&data_dir.join("materials.json"))?;
         let components: ComponentCatalog = read_json(&data_dir.join("components.json"))?;
+        let blocks: BlockCatalog = read_json(&data_dir.join("blocks.json"))?;
         let world = WorldManifest {
             schema_version: 1,
             id: "__world_library__".to_owned(),
@@ -153,7 +155,7 @@ impl RuntimeConfig {
             objects: Vec::new(),
         };
         let chunks = Vec::new();
-        validate_all(&engine, &materials, &components, &world, &chunks)
+        validate_all(&engine, &materials, &components, &blocks, &world, &chunks)
             .context("shared project configuration validation failed")?;
         let project_root = data_dir
             .parent()
@@ -164,6 +166,7 @@ impl RuntimeConfig {
             engine,
             materials,
             components,
+            blocks,
             world,
             chunks,
             object_chunks: Vec::new(),
@@ -187,6 +190,7 @@ impl RuntimeConfig {
         let engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
         let materials: MaterialCatalog = read_json(&data_dir.join("materials.json"))?;
         let components: ComponentCatalog = read_json(&data_dir.join("components.json"))?;
+        let blocks: BlockCatalog = read_json(&data_dir.join("blocks.json"))?;
         let world: WorldManifest = read_json(&world_manifest_path)?;
         bevy::log::debug!(
             "Loaded world '{}' presentation metadata: description={} chars, preview_asset={}, metadata_fields={}",
@@ -199,7 +203,7 @@ impl RuntimeConfig {
         let object_chunks =
             build_object_chunks(&world.objects, engine.streaming.object_chunk_size_m)?;
 
-        validate_all(&engine, &materials, &components, &world, &chunks)
+        validate_all(&engine, &materials, &components, &blocks, &world, &chunks)
             .context("configuration validation failed")?;
 
         let world_state_path = world_manifest_path.with_file_name("state.json");
@@ -212,6 +216,7 @@ impl RuntimeConfig {
             engine,
             materials,
             components,
+            blocks,
             world,
             chunks,
             object_chunks,

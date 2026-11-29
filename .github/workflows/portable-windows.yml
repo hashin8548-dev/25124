@@ -66,6 +66,7 @@ jobs:
                   "data/engine.json",
                   "data/materials.json",
                   "data/components.json",
+                  "data/blocks.json",
                   "assets/ui/main_menu.json",
                   "worlds/.gitkeep"
               )) {
