@@ -381,10 +381,10 @@ pub fn drive_human_action_pose(
         };
 
         let desired_parent_rotation =
-            (heading * root_target.rotation_engine.inverse() * parent_target.rotation_engine)
+            (heading * player.idle_root_rotation_engine.inverse() * parent_target.rotation_engine)
                 .normalize();
         let desired_child_rotation =
-            (heading * root_target.rotation_engine.inverse() * child_target.rotation_engine)
+            (heading * player.idle_root_rotation_engine.inverse() * child_target.rotation_engine)
                 .normalize();
 
         let is_leg_joint = matches!(
