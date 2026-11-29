@@ -3528,6 +3528,47 @@ mod tests {
     }
 
     #[test]
+    fn root_motion_inference_rejects_non_periodic_foot_trajectories() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+        let mut one_shot = animations
+            .clips
+            .get(&config.locomotion.walk_clip)
+            .expect("the configured walk clip must load")
+            .clone();
+        let foot_name = &config.root_motion.foot_bones[0];
+        let foot_track = one_shot
+            .tracks
+            .get_mut(foot_name)
+            .expect("the configured walk clip must animate every contact foot");
+        let final_key = foot_track
+            .transforms
+            .last_mut()
+            .expect("the contact foot track must have a final key");
+        // Action matrices are row-major, so index 3 is the local X translation.
+        // This turns the last cycle pose into a one-shot endpoint discontinuity.
+        final_key[3] += 0.25;
+
+        assert!(
+            infer_root_motion_from_feet(&one_shot, &config).is_none(),
+            "a foot trajectory that does not close at the cycle boundary must be rejected"
+        );
+        let curve = build_root_motion(&one_shot, &config, &config.locomotion.walk_clip);
+        assert_eq!(
+            curve.source,
+            RootMotionSource::Stationary,
+            "a non-periodic one-shot gait must not receive synthesized locomotion"
+        );
+        assert_eq!(curve.cycle_delta, Vec3::ZERO);
+    }
+
+    #[test]
     fn root_curve_integrates_cycles_without_losing_wrap_motion() {
         let curve = RootMotionCurve {
             duration: 1.0,
@@ -3538,6 +3579,8 @@ mod tests {
         };
         assert!((curve.delta(0.9, 1.1).z + 0.2).abs() < 0.001);
         assert!((curve.delta(1.9, 2.1).z + 0.2).abs() < 0.001);
+        assert!((curve.delta(0.1, 2.1).z + 2.0).abs() < 0.001);
+        assert!((curve.delta(0.1, -0.1).z - 0.2).abs() < 0.001);
     }
 
     #[test]
