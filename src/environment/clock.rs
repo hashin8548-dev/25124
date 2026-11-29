@@ -44,9 +44,9 @@ impl EnvironmentClock {
         (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0)
     }
 
-    /// In-game clock time in decimal hours: phase zero is 06:00 sunrise.
+    /// Hours elapsed since sunrise. Solar noon is local hour 6.0.
     pub fn local_hour(&self) -> f64 {
-        (self.phase() * 24.0 + 6.0).rem_euclid(24.0)
+        self.phase() * 24.0
     }
 
     /// Set the in-game clock without changing the current sunrise-to-sunrise duration.
@@ -94,7 +94,7 @@ mod tests {
         clock.advance(900.0);
 
         assert!((clock.phase() - 0.25).abs() < f64::EPSILON);
-        assert!((clock.local_hour() - 12.0).abs() < f64::EPSILON);
+        assert!((clock.local_hour() - 6.0).abs() < f64::EPSILON);
         assert!((clock.elapsed_seconds() - 900.0).abs() < f64::EPSILON);
     }
 
@@ -104,7 +104,7 @@ mod tests {
         clock.advance(DAY_CYCLE_SECONDS + 900.0);
 
         assert!(clock.set_local_time(12, 30));
-        assert!((clock.local_hour() - 12.5).abs() < 1.0e-10);
+        assert!((clock.local_hour() - 6.5).abs() < 1.0e-10);
         assert!(
             (clock.elapsed_seconds()
                 - (DAY_CYCLE_SECONDS * 1.0 + DAY_CYCLE_SECONDS * (12.5 - 6.0) / 24.0))
@@ -114,10 +114,12 @@ mod tests {
     }
 
     #[test]
-    fn in_game_clock_aligns_sunrise_noon_sunset_and_midnight() {
+    fn in_game_clock_aligns_civil_time_with_sunrise_noon_sunset_and_midnight() {
         let mut clock = EnvironmentClock::default();
 
-        assert!((clock.local_hour() - 6.0).abs() < f64::EPSILON);
+        assert!((clock.local_hour() - 0.0).abs() < f64::EPSILON);
+        assert!(clock.set_local_time(6, 0));
+        assert!(clock.phase().abs() < 1.0e-12);
         assert!(clock.set_local_time(12, 0));
         assert!((clock.phase() - 0.25).abs() < 1.0e-12);
         assert!(clock.set_local_time(18, 0));
