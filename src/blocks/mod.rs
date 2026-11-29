@@ -450,11 +450,12 @@ fn complete_texture_loads(
             "Block '{id}' is using a fallback PBR material because its texture maps are unavailable or unsupported"
         );
         let material = standard_materials.add(StandardMaterial {
-            base_color: if id == "stone" {
-                Color::srgb(0.32, 0.33, 0.34)
-            } else {
-                Color::srgb(0.36, 0.24, 0.14)
-            },
+            base_color: Color::srgba(
+                definition.textures.fallback_color_srgba[0],
+                definition.textures.fallback_color_srgba[1],
+                definition.textures.fallback_color_srgba[2],
+                definition.textures.fallback_color_srgba[3],
+            ),
             perceptual_roughness: 0.92,
             ..default()
         });
@@ -658,7 +659,7 @@ fn settle_granular_blocks(
                     .and_then(|parcel| config.blocks.blocks.get(&parcel.block_id))
                     .is_some_and(|target| target.behavior == BlockBehavior::Solid);
                 let target_has_bedrock_surface = snapshot.get(&(nx, nz)).is_none()
-                    && crate::terrain::sample_surface_is_stone(
+                    && crate::terrain::sample_surface_is_rock(
                         &config,
                         grid_cell_world_x(&config, nx),
                         grid_cell_world_z(&config, nz),
