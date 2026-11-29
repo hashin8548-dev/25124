@@ -250,7 +250,8 @@ fn execute_time_command<'a>(
 }
 
 fn format_world_time(clock: &EnvironmentClock) -> String {
-    let total_minutes = (clock.local_hour().rem_euclid(24.0) * 60.0).round() as u32;
+    let total_minutes =
+        ((clock.local_hour() + 6.0).rem_euclid(24.0) * 60.0).round() as u32;
     format!(
         "{:02}:{:02}",
         (total_minutes / 60) % 24,
