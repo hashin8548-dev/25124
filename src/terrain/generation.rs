@@ -42,7 +42,7 @@ pub(super) struct TerrainChunkData {
     pub start_cell: [i64; 2],
     /// 131x131 vertex-height halo around the 129x129 visible vertex patch.
     pub heights: Vec<f32>,
-    /// One material id per face cell: 0 = dirt, 1 = exposed stone.
+    /// Palette index per face: 0 = configured surface block, 1 = configured exposed-rock block.
     pub surface_materials: Vec<u8>,
 }
 
