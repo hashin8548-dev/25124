@@ -2213,7 +2213,6 @@ fn run_human_smoke_test(
             camera_input_guard.expected_translation = Some(camera_transform.translation);
             camera_input_guard.actual_translation_delta_m = None;
             keys.press(KeyCode::Space);
-            keys.press(KeyCode::ControlLeft);
             state.stage = HumanSmokeStage::CameraTranslation;
             state.stage_elapsed = 0.0;
         }
@@ -2240,7 +2239,6 @@ fn run_human_smoke_test(
                 return;
             }
             keys.release(KeyCode::Space);
-            keys.release(KeyCode::ControlLeft);
             println!(
                 "HUMAN_SMOKE_STAGE=simulation_camera_translation delta_m={camera_translation_delta_m:.4}"
             );
