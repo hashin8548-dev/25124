@@ -1784,8 +1784,7 @@ fn verify_human_smoke_camera_translation(
         guard.actual_translation_delta_m = Some(f32::INFINITY);
         return;
     };
-    guard.actual_translation_delta_m =
-        Some(actual.translation.distance(expected_translation));
+    guard.actual_translation_delta_m = Some(actual.translation.distance(expected_translation));
 }
 
 fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
@@ -2386,8 +2385,7 @@ fn run_human_smoke_test(
                 report_human_smoke_failure(
                     &format!(
                         "third-person camera offset mismatch (behind={behind_distance:.3}/{:.3} m, shoulder={shoulder_offset:.3}/{:.3} m, height={height_offset:.3}/{expected_height_offset:.3} m)",
-                        config.camera.distance_m,
-                        config.camera.shoulder_offset_m
+                        config.camera.distance_m, config.camera.shoulder_offset_m
                     ),
                     &mut exit,
                 );
