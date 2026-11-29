@@ -63,8 +63,7 @@ impl EnvironmentClock {
 
         let minutes_since_midnight = (u16::from(hour) * 60 + u16::from(minute)) as f64;
         let target_phase = (minutes_since_midnight / 1440.0 - 0.25).rem_euclid(1.0);
-        let unshifted_phase =
-            (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0);
+        let unshifted_phase = (self.elapsed_seconds / self.day_cycle_seconds).rem_euclid(1.0);
         let phase_offset = (target_phase - unshifted_phase).rem_euclid(1.0);
         if !phase_offset.is_finite() {
             return false;
