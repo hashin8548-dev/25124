@@ -76,6 +76,7 @@ impl RuntimeConfig {
                 "--data" => data_override = Some(next_path(&mut args, "--data")?),
                 "--assets" => assets_override = Some(next_path(&mut args, "--assets")?),
                 "--world" => world_override = Some(next_path(&mut args, "--world")?),
+                "--human-smoke-test" => {}
                 unknown => bail!("unknown argument '{unknown}'. Run with --help for usage."),
             }
         }
