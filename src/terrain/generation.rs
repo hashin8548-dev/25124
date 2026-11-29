@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::{
     config::{TerrainBiomeDefinition, WorldGeneration},
     grid::GridSpec,
@@ -8,17 +10,18 @@ pub(super) const SAMPLE_EDGE: usize = CHUNK_CELLS as usize + 3;
 pub(super) const FACE_EDGE: usize = CHUNK_CELLS as usize;
 
 #[derive(Clone, Debug)]
-pub(super) struct TerrainParameters {
+pub(super) struct TerrainParameters<'a> {
     pub seed: u64,
     pub base_height_m: f32,
     pub height_amplitude_m: f32,
     pub cliff_strength: f32,
     pub erosion_strength: f32,
-    pub biomes: Vec<TerrainBiomeDefinition>,
+    pub biomes: Cow<'a, [TerrainBiomeDefinition]>,
 }
 
-impl TerrainParameters {
-    pub fn from_generation(generation: &WorldGeneration) -> Option<Self> {
+impl<'a> TerrainParameters<'a> {
+    /// Borrow static world-generation data for synchronous sampling without per-sample allocation.
+    pub fn from_generation(generation: &'a WorldGeneration) -> Option<Self> {
         let WorldGeneration::NaturalTerrain {
             seed,
             base_height_m,
@@ -37,8 +40,20 @@ impl TerrainParameters {
             height_amplitude_m: *height_amplitude_m,
             cliff_strength: *cliff_strength,
             erosion_strength: *erosion_strength,
-            biomes: biomes.clone(),
+            biomes: Cow::Borrowed(biomes.as_slice()),
         })
+    }
+
+    /// Create the owned snapshot required by worker tasks after the RuntimeConfig borrow ends.
+    pub fn owned_clone(&self) -> TerrainParameters<'static> {
+        TerrainParameters {
+            seed: self.seed,
+            base_height_m: self.base_height_m,
+            height_amplitude_m: self.height_amplitude_m,
+            cliff_strength: self.cliff_strength,
+            erosion_strength: self.erosion_strength,
+            biomes: Cow::Owned(self.biomes.to_vec()),
+        }
     }
 }
 
@@ -72,7 +87,7 @@ impl TerrainChunkData {
 /// therefore sample the exact same shared edge even after the simulation origin is rebased.
 pub(super) fn generate_chunk(
     coord: [i64; 2],
-    parameters: TerrainParameters,
+    parameters: TerrainParameters<'_>,
     grid: GridSpec,
 ) -> Result<TerrainChunkData, String> {
     let start_x = coord[0]
@@ -143,7 +158,7 @@ pub(crate) fn sample_surface_height(
     Some(f64::from(terrain_height(&parameters, world_x, world_z)))
 }
 
-fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
+fn terrain_height(parameters: &TerrainParameters<'_>, x: f64, z: f64) -> f32 {
     let seed = parameters.seed;
     // Low-frequency domain warping breaks the mechanical symmetry of regular noise lattices.
     // Noise coordinates remain f64 so cell detail survives at very large absolute positions.
@@ -245,10 +260,9 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
         parameters.base_height_m + large_relief * parameters.height_amplitude_m * 0.52;
     // Blend climate profiles for continuous geometry. Surface material selection remains
     // categorical per face, but biome boundaries must not introduce height discontinuities.
-    let [relief_scale, erosion_scale, cliff_scale, _] = blended_biome_parameters(
-        &parameters.biomes,
-        climate_fields(parameters, x, z, preliminary_height),
-    );
+    let climate = climate_fields(parameters, x, z, preliminary_height);
+    let [relief_scale, erosion_scale, cliff_scale, _] =
+        blended_biome_parameters(&parameters.biomes, climate);
 
     let shoulder = shelf * parameters.height_amplitude_m * 0.095 * relief_scale;
     let escarpment = (cliff_mask - 0.25).max(0.0)
@@ -278,7 +292,7 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
         &[2048.0, 1024.0, 512.0, 256.0, 128.0],
         &[0.5, 0.25, 0.125, 0.0625, 0.03125],
     );
-    let moisture = climate_fields(parameters, x, z, preliminary_height).1;
+    let moisture = climate.1;
     let channel_mask = 1.0 - smoothstep(0.025, 0.14, drainage.abs());
     let moisture_gate = smoothstep(-0.55, 0.15, moisture);
     let river_carve =
@@ -288,7 +302,7 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
 }
 
 fn climate_fields(
-    parameters: &TerrainParameters,
+    parameters: &TerrainParameters<'_>,
     x: f64,
     z: f64,
     surface_height: f32,
@@ -413,7 +427,7 @@ fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moist
 }
 
 fn exposed_rock(
-    parameters: &TerrainParameters,
+    parameters: &TerrainParameters<'_>,
     x: f64,
     z: f64,
     surface_height: f32,
@@ -524,14 +538,14 @@ mod tests {
     use super::*;
     use bevy::math::DVec3;
 
-    fn params() -> TerrainParameters {
+    fn params() -> TerrainParameters<'static> {
         TerrainParameters {
             seed: 25124,
             base_height_m: 24.0,
             height_amplitude_m: 52.0,
             cliff_strength: 1.0,
             erosion_strength: 1.0,
-            biomes: vec![
+            biomes: Cow::Owned(vec![
                 TerrainBiomeDefinition {
                     id: "alpine".to_owned(),
                     priority: 30,
@@ -568,7 +582,7 @@ mod tests {
                     surface_block_id: "dirt".to_owned(),
                     rock_block_id: "stone".to_owned(),
                 },
-            ],
+            ]),
         }
     }
 
