@@ -797,41 +797,53 @@ fn append_boundary_wall(
         handedness,
         winding,
     ) = match edge {
-            TerrainCellEdge::PositiveX => {
-                let start_z = local_z as f32 * grid.cell_size_world_units() as f32;
-                let end_z = (local_z + 1) as f32 * grid.cell_size_world_units() as f32;
-                let sign = if high_is_current { 1.0 } else { -1.0 };
-                (
-                    [((local_x + 1) as f32 * grid.cell_size_world_units() as f32), 0.0, start_z],
-                    [((local_x + 1) as f32 * grid.cell_size_world_units() as f32), 0.0, end_z],
-                    data.height_sample(local_x + 2, local_z + 1),
-                    data.height_sample(local_x + 2, local_z + 2),
-                    chunk_origin_z + local_z as f64 * grid.cell_size_world_units(),
-                    chunk_origin_z + (local_z + 1) as f64 * grid.cell_size_world_units(),
-                    Vec3::X * sign,
-                    Vec3::Z,
-                    -sign,
-                    if sign > 0.0 { QuadWinding::PositiveX } else { QuadWinding::NegativeX },
-                )
-            }
-            TerrainCellEdge::PositiveZ => {
-                let start_x = local_x as f32 * grid.cell_size_world_units() as f32;
-                let end_x = (local_x + 1) as f32 * grid.cell_size_world_units() as f32;
-                let sign = if high_is_current { 1.0 } else { -1.0 };
-                (
-                    [start_x, 0.0, ((local_z + 1) as f32 * grid.cell_size_world_units() as f32)],
-                    [end_x, 0.0, ((local_z + 1) as f32 * grid.cell_size_world_units() as f32)],
-                    data.height_sample(local_x + 1, local_z + 2),
-                    data.height_sample(local_x + 2, local_z + 2),
-                    chunk_origin_x + local_x as f64 * grid.cell_size_world_units(),
-                    chunk_origin_x + (local_x + 1) as f64 * grid.cell_size_world_units(),
-                    Vec3::Z * sign,
-                    Vec3::X,
-                    sign,
-                    if sign > 0.0 { QuadWinding::PositiveZ } else { QuadWinding::NegativeZ },
-                )
-            }
-        };
+        TerrainCellEdge::PositiveX => {
+            let cell_size = grid.cell_size_world_units() as f32;
+            let edge_x = (local_x + 1) as f32 * cell_size;
+            let start_z = local_z as f32 * cell_size;
+            let end_z = (local_z + 1) as f32 * cell_size;
+            let sign = if high_is_current { 1.0 } else { -1.0 };
+            (
+                [edge_x, 0.0, start_z],
+                [edge_x, 0.0, end_z],
+                data.height_sample(local_x + 2, local_z + 1),
+                data.height_sample(local_x + 2, local_z + 2),
+                chunk_origin_z + local_z as f64 * grid.cell_size_world_units(),
+                chunk_origin_z + (local_z + 1) as f64 * grid.cell_size_world_units(),
+                Vec3::X * sign,
+                Vec3::Z,
+                -sign,
+                if sign > 0.0 {
+                    QuadWinding::PositiveX
+                } else {
+                    QuadWinding::NegativeX
+                },
+            )
+        }
+        TerrainCellEdge::PositiveZ => {
+            let cell_size = grid.cell_size_world_units() as f32;
+            let start_x = local_x as f32 * cell_size;
+            let end_x = (local_x + 1) as f32 * cell_size;
+            let edge_z = (local_z + 1) as f32 * cell_size;
+            let sign = if high_is_current { 1.0 } else { -1.0 };
+            (
+                [start_x, 0.0, edge_z],
+                [end_x, 0.0, edge_z],
+                data.height_sample(local_x + 1, local_z + 2),
+                data.height_sample(local_x + 2, local_z + 2),
+                chunk_origin_x + local_x as f64 * grid.cell_size_world_units(),
+                chunk_origin_x + (local_x + 1) as f64 * grid.cell_size_world_units(),
+                Vec3::Z * sign,
+                Vec3::X,
+                sign,
+                if sign > 0.0 {
+                    QuadWinding::PositiveZ
+                } else {
+                    QuadWinding::NegativeZ
+                },
+            )
+        }
+    };
 
     for (block_id, bottom_offset, top_offset) in segments {
         let bottom_start_y = base_start + bottom_offset - parameters.base_height_m;
