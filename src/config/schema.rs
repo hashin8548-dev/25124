@@ -368,6 +368,8 @@ pub struct BlockTextureDefinition {
     pub normal: String,
     pub specular: String,
     pub pbr_format: PbrTextureFormat,
+    /// Fallback base color used only when this block's configured texture set is unavailable.
+    pub fallback_color_srgba: [f32; 4],
     /// Normal-map Y convention is pack-specific; true flips the tangent-space green axis.
     pub normal_map_y_flip: bool,
     pub texture_scale_m: f32,
@@ -388,6 +390,9 @@ pub enum WorldGeneration {
     /// Continuous terrain sampled on the absolute-world grid (not the legacy voxel lattice).
     NaturalTerrain {
         seed: u64,
+        /// Data-driven block IDs used for soil surface and exposed geological rock.
+        surface_block_id: String,
+        rock_block_id: String,
         chunk_size_cells: u32,
         base_height_m: f32,
         height_amplitude_m: f32,
