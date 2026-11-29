@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use avian3d::prelude::{
     AngularVelocity, Collider, ColliderDensity, CollisionEventsEnabled, CollisionLayers, Friction,
     JointCollisionDisabled, JointDamping, LinearVelocity, Restitution, RevoluteJoint, RigidBody,
-    SphericalJoint,
+    SphericalJoint, SpatialQuery, SpatialQueryFilter,
 };
 use bevy::{gltf::prelude::GltfAssetLabel, math::Isometry3d, prelude::*};
 use serde::Deserialize;
@@ -973,6 +973,7 @@ pub fn spawn_human_player(
     settings: Option<Res<HumanPhysicsSettings>>,
     asset_server: Res<AssetServer>,
     existing: Query<(), With<HumanPlayerRoot>>,
+    spatial_query: SpatialQuery,
 ) {
     if !existing.is_empty() {
         return;
@@ -986,7 +987,30 @@ pub fn spawn_human_player(
         return;
     };
 
-    let spawn_offset = Vec3::Y * human_spawn_surface_height_m(config.world.generation.as_ref());
+    let spawn_surface_height = human_spawn_surface_height_m(config.world.generation.as_ref());
+    if config.world.generation.is_some() {
+        // The platform chunk is streamed asynchronously. Do not create dynamic bodies
+        // until its actual top surface exists, otherwise gravity can carry the feet
+        // through the not-yet-loaded floor and the later overlap solver ejects the rig.
+        let ray_origin = (Vec3::new(0.0, spawn_surface_height + 5.0, 0.0).as_dvec3()
+            - origin.0)
+            .as_vec3();
+        let filter = SpatialQueryFilter::default();
+        let Some(hit) = spatial_query.cast_ray(
+            ray_origin,
+            Dir3::NEG_Y,
+            10.0,
+            true,
+            &filter,
+        ) else {
+            return;
+        };
+        let hit_height = ray_origin.y - hit.distance;
+        if hit.normal.dot(Vec3::Y) < 0.55 || (hit_height - spawn_surface_height).abs() > 0.15 {
+            return;
+        }
+    }
+    let spawn_offset = Vec3::Y * spawn_surface_height;
 
     let source_pose = match rig.sample_source_world_pose(idle, 0.0, false) {
         Ok(pose) => pose,
