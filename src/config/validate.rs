@@ -481,8 +481,7 @@ pub fn validate_all(
     }
 
     if let Some(WorldGeneration::NaturalTerrain {
-        surface_block_id,
-        rock_block_id,
+        biomes,
         chunk_size_cells,
         base_height_m,
         height_amplitude_m,
@@ -491,22 +490,75 @@ pub fn validate_all(
         ..
     }) = &world.generation
     {
-        let surface_block = blocks
-            .blocks
-            .get(surface_block_id)
-            .ok_or_else(|| anyhow::anyhow!("natural terrain references unknown surface block '{surface_block_id}'"))?;
-        let rock_block = blocks
-            .blocks
-            .get(rock_block_id)
-            .ok_or_else(|| anyhow::anyhow!("natural terrain references unknown rock block '{rock_block_id}'"))?;
         ensure!(
-            surface_block.behavior == BlockBehavior::Granular,
-            "natural terrain surface block '{surface_block_id}' must have granular behavior"
+            !biomes.is_empty() && biomes.len() <= usize::from(u8::MAX),
+            "natural terrain must define between 1 and 255 biome profiles"
         );
-        ensure!(
-            rock_block.behavior == BlockBehavior::Solid,
-            "natural terrain rock block '{rock_block_id}' must have solid behavior"
-        );
+        let mut biome_ids = HashSet::new();
+        for biome in biomes {
+            ensure!(
+                !biome.id.trim().is_empty() && biome_ids.insert(&biome.id),
+                "natural terrain biome ids must be non-empty and unique"
+            );
+            ensure!(
+                biome.temperature_range.iter().all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                    && biome.temperature_range[0] <= biome.temperature_range[1],
+                "biome '{}' temperature_range must be an ordered interval in [-1, 1]",
+                biome.id
+            );
+            ensure!(
+                biome.moisture_range.iter().all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                    && biome.moisture_range[0] <= biome.moisture_range[1],
+                "biome '{}' moisture_range must be an ordered interval in [-1, 1]",
+                biome.id
+            );
+            ensure!(
+                biome.relief_scale.is_finite() && (0.25..=2.5).contains(&biome.relief_scale),
+                "biome '{}' relief_scale must be in [0.25, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.erosion_scale.is_finite() && (0.0..=2.5).contains(&biome.erosion_scale),
+                "biome '{}' erosion_scale must be in [0, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.cliff_scale.is_finite() && (0.25..=2.5).contains(&biome.cliff_scale),
+                "biome '{}' cliff_scale must be in [0.25, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.soil_depth_m.is_finite() && (0.1..=8.0).contains(&biome.soil_depth_m),
+                "biome '{}' soil_depth_m must be in [0.1, 8]",
+                biome.id
+            );
+            let surface_block = blocks.blocks.get(&biome.surface_block_id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "biome '{}' references unknown surface block '{}'",
+                    biome.id,
+                    biome.surface_block_id
+                )
+            })?;
+            let rock_block = blocks.blocks.get(&biome.rock_block_id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "biome '{}' references unknown rock block '{}'",
+                    biome.id,
+                    biome.rock_block_id
+                )
+            })?;
+            ensure!(
+                surface_block.behavior == BlockBehavior::Granular,
+                "biome '{}' surface block '{}' must have granular behavior",
+                biome.id,
+                biome.surface_block_id
+            );
+            ensure!(
+                rock_block.behavior == BlockBehavior::Solid,
+                "biome '{}' rock block '{}' must have solid behavior",
+                biome.id,
+                biome.rock_block_id
+            );
+        }
         ensure!(
             *chunk_size_cells == 128,
             "natural-terrain chunk_size_cells must be 128 to match the terrain mesher"
