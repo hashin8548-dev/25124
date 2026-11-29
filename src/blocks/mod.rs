@@ -686,8 +686,8 @@ fn complete_texture_loads(
             depth_map: Some(depth_map),
             parallax_depth_scale: definition.textures.parallax_depth_scale,
             parallax_mapping_method: ParallaxMappingMethod::Relief {
-            max_steps: definition.textures.parallax_relief_steps,
-        },
+                max_steps: definition.textures.parallax_relief_steps,
+            },
             max_parallax_layer_count: definition.textures.parallax_layers,
             ..default()
         });
@@ -778,8 +778,8 @@ fn procedural_fallback_material(
         depth_map: Some(depth),
         parallax_depth_scale: definition.textures.parallax_depth_scale,
         parallax_mapping_method: ParallaxMappingMethod::Relief {
-                max_steps: definition.textures.parallax_relief_steps,
-            },
+            max_steps: definition.textures.parallax_relief_steps,
+        },
         max_parallax_layer_count: definition.textures.parallax_layers,
         metallic: 0.0,
         perceptual_roughness: 0.94,
