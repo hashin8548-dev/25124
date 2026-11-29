@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use avian3d::{
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
@@ -183,8 +183,6 @@ impl Default for CrosshairSettings {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ModelSettings {
@@ -536,10 +534,13 @@ fn visual(
 impl ControllerConfig {
     fn load(directory: &Path) -> Result<Self> {
         let path = directory.join("controller.json");
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("could not read '{}'", path.display()))?;
-        let file: ControllerFile = serde_json::from_str(&content)
-            .with_context(|| format!("invalid controller configuration '{}'", path.display()))?;
+        let content = anyhow::Context::with_context(fs::read_to_string(&path), || {
+            format!("could not read '{}'", path.display())
+        })?;
+        let file: ControllerFile = anyhow::Context::with_context(
+            serde_json::from_str(&content),
+            || format!("invalid controller configuration '{}'", path.display()),
+        )?;
         let config = Self {
             schema_version: file.schema_version,
             player: file.player,
@@ -884,8 +885,15 @@ struct ActionTrackFile {
 impl AnimationLibrary {
     fn load(actions_directory: &Path, config: &ControllerConfig) -> Result<Self> {
         let mut files = Vec::new();
-        collect_json_files(actions_directory, &mut files)
-            .with_context(|| format!("could not discover animation JSONs in '{}'", actions_directory.display()))?;
+        anyhow::Context::with_context(
+            collect_json_files(actions_directory, &mut files),
+            || {
+                format!(
+                    "could not discover animation JSONs in '{}'",
+                    actions_directory.display()
+                )
+            },
+        )?;
         files.sort();
 
         let mut library = Self::default();
@@ -1007,7 +1015,6 @@ fn rig_space_rotation(config: &ControllerConfig) -> Quat {
 fn build_root_motion(clip: &AnimationClip, config: &ControllerConfig, clip_name: &str) -> RootMotionCurve {
     let settings = &config.root_motion;
     let up = Vec3::from_array(settings.up_axis).normalize();
-    let forward = Vec3::from_array(settings.forward_axis).normalize();
     if let Some(root_track) = clip.tracks.get(&settings.root_bone) {
         let start = root_track.sample(root_track.times[0]).translation;
         let end = root_track.sample(*root_track.times.last().unwrap()).translation;
@@ -1478,6 +1485,7 @@ fn spawn_crosshair(mut commands: Commands, config: Res<ControllerConfig>) {
             width: Val::Px(config.crosshair.size_px),
             height: Val::Px(config.crosshair.size_px),
             margin: UiRect::all(Val::Px(-config.crosshair.size_px * 0.5)),
+            border_radius: BorderRadius::MAX,
             ..default()
         },
         BackgroundColor(Color::srgba(
@@ -1486,7 +1494,6 @@ fn spawn_crosshair(mut commands: Commands, config: Res<ControllerConfig>) {
             config.crosshair.color_srgba[2],
             config.crosshair.color_srgba[3],
         )),
-        BorderRadius::MAX,
         Visibility::Hidden,
     ));
 }
@@ -1705,7 +1712,7 @@ fn bind_authored_model(
             .map(|bone| bone.name.as_str())
             .collect::<HashSet<_>>();
         let mut found = HashMap::<String, (Entity, Transform)>::new();
-        let mut pending = Vec::new();
+        let mut pending: Vec<Entity> = Vec::new();
         if let Ok(root_children) = children.get(model_entity) {
             pending.extend(root_children.iter().copied());
         }
