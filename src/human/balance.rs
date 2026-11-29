@@ -95,7 +95,7 @@ pub(super) fn probe_foot_support(
     })
 }
 
-pub(super) fn upright_pd_torque(
+pub(super) fn root_pose_pd_torque(
     root_rotation: Quat,
     root_angular_velocity: Vec3,
     target_rotation: Quat,
@@ -137,8 +137,19 @@ pub(super) fn apply_human_balance(
     if !settings.balance.enabled {
         return;
     }
+    let hold_idle_pose = runtime.as_ref().is_some_and(|runtime| {
+        matches!(
+            runtime.mode,
+            HumanControlMode::AwaitingNewAction | HumanControlMode::Ragdoll
+        )
+    });
+    let balance_action_name = if hold_idle_pose {
+        settings.controls.idle.as_str()
+    } else {
+        action_state.action_name.as_str()
+    };
     let action_balance_mode = motions
-        .action(&action_state.action_name)
+        .action(balance_action_name)
         .map(|action| action.balance_mode);
     if action_balance_mode.is_none() {
         action_state.grounded = false;
@@ -184,8 +195,8 @@ pub(super) fn apply_human_balance(
 
     action_state.grounded = !supports.is_empty();
 
-    // Upright stabilization is a persistent posture controller, not an action-specific
-    // ground reaction. Keep it active during jumps, falls, climbing and safety fallback.
+    // The root motor follows the authored Root track relative to the idle basis. In
+    // fallback modes that target is idle/upright; recovery owns its own checkpoint motor.
     let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
     let recovering = runtime
         .as_ref()
@@ -199,17 +210,7 @@ pub(super) fn apply_human_balance(
             0.0
         };
         let heading = Quat::from_rotation_y(heading_yaw);
-        let hold_idle_pose = runtime.as_ref().is_some_and(|runtime| {
-            matches!(
-                runtime.mode,
-                HumanControlMode::AwaitingNewAction | HumanControlMode::Ragdoll
-            )
-        });
-        let target_action_name = if hold_idle_pose {
-            settings.controls.idle.as_str()
-        } else {
-            action_state.action_name.as_str()
-        };
+        let target_action_name = balance_action_name;
         let target_rotation = motions
             .action(target_action_name)
             .and_then(|action| {
@@ -235,7 +236,7 @@ pub(super) fn apply_human_balance(
                     .normalize()
             })
             .unwrap_or_else(|| Quat::from_rotation_y(heading_yaw));
-        let torque = upright_pd_torque(
+        let torque = root_pose_pd_torque(
             root_rotation,
             root_angular_velocity,
             target_rotation,
@@ -295,11 +296,11 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn upright_assistance_corrects_root_tilt_and_damps_root_rotation_only() {
+    fn root_pose_motor_tracks_authored_rotation_and_damps_root_rotation() {
         let yaw = 0.6;
         let upright = Quat::from_rotation_y(yaw);
         assert!(
-            super::upright_pd_torque(upright, Vec3::ZERO, upright, 100.0, 30.0, 80.0,).length()
+            super::root_pose_pd_torque(upright, Vec3::ZERO, upright, 100.0, 30.0, 80.0,).length()
                 < 1.0e-5
         );
 
