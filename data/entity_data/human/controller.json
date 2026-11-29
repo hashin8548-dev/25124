@@ -718,7 +718,7 @@
     "fall_clip": "fall",
     "landing_clip": "landing",
     "fly_idle_clip": "creative_idle",
-    "fly_forward_clip": "fly",
+    "fly_forward_clip": "creative_fly_forward",
     "fly_backward_clip": "creative_fly_backward",
     "fall_start_delay_s": 1,
     "landing_min_fall_animation_s": 1,

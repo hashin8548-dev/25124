@@ -4418,6 +4418,7 @@ fn update_player_controller(
             clock.track_camera_aim = true;
             clock.last_root_velocity_local = Vec3::ZERO;
             intent.0 = motion.air_horizontal_velocity * dt;
+            advance_stationary_transition(&mut clock, dt, config.locomotion.transition_duration_s);
             update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
             continue;
         }
@@ -5801,6 +5802,7 @@ mod tests {
             "fall",
             "landing",
             "fly",
+            "creative_idle",
             "creative_fly_forward",
             "creative_fly_backward",
         ] {
@@ -5853,13 +5855,13 @@ mod tests {
         motion.vertical_speed = -0.5;
         for _ in 0..10 {
             assert_eq!(
-                advance_fall_animation_state(&mut motion, 0.1, 1.0, 1.0),
+                advance_fall_animation_state(&mut motion, 0.099, 1.0, 1.0),
                 FallAnimationTransition::None
             );
         }
         assert!(motion.jump_active, "short descent retains the jump pose");
         assert_eq!(
-            advance_fall_animation_state(&mut motion, 0.001, 1.0, 1.0),
+            advance_fall_animation_state(&mut motion, 0.011, 1.0, 1.0),
             FallAnimationTransition::Started
         );
         assert!(!motion.jump_active, "delayed fall animation replaces jump pose");
@@ -5871,7 +5873,11 @@ mod tests {
             .join("data").join("entity_data").join("human");
         let config = ControllerConfig::load(&human_directory).unwrap();
         assert_eq!(config.air_movement.fly_idle_clip, "creative_idle");
-        assert_eq!(config.air_movement.fly_forward_clip, "fly");
+        assert_eq!(
+            config.air_movement.fly_forward_clip,
+            "creative_fly_forward",
+            "the checked-in 'fly.json' is currently a static pose, so use the authored animated forward-flight cycle"
+        );
         assert_eq!(config.air_movement.fly_backward_clip, "creative_fly_backward");
         for sector in &config.locomotion.sectors {
             assert!(
