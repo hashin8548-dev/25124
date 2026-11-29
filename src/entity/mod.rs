@@ -3815,7 +3815,10 @@ mod tests {
             let first_pose = track.sample(0.0);
             let pose_before_wrap = track.sample_looping(clip.duration - 0.0001, clip.duration);
             assert!(
-                pose_before_wrap.translation.distance(first_pose.translation) < 0.01,
+                pose_before_wrap
+                    .translation
+                    .distance(first_pose.translation)
+                    < 0.01,
                 "run track '{bone_name}' translation must close at the loop boundary"
             );
             assert!(
