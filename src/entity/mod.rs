@@ -4106,7 +4106,9 @@ fn update_player_controller(
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
-                commands.entity(player_entity).insert(CustomPositionIntegration);
+                commands
+                    .entity(player_entity)
+                    .insert(CustomPositionIntegration);
                 gravity_scale.0 = 0.0;
                 motion.jump_active = false;
                 motion.air_horizontal_velocity = Vec3::ZERO;
@@ -4121,7 +4123,9 @@ fn update_player_controller(
                     });
                 }
             } else if !motion.grounded {
-                commands.entity(player_entity).remove::<CustomPositionIntegration>();
+                commands
+                    .entity(player_entity)
+                    .remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
                 forces.linear_velocity_mut().y = 0.0;
                 motion.vertical_speed = 0.0;
