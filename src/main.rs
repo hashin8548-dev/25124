@@ -27,6 +27,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    let human_smoke_test = std::env::args().any(|argument| argument == "--human-smoke-test");
     let Some(config) = RuntimeConfig::from_environment()? else {
         return Ok(());
     };
@@ -58,8 +59,11 @@ fn run() -> Result<()> {
         }))
         .add_plugins(EnginePlugin);
 
-    if !start_in_library {
+    if !start_in_library || human_smoke_test {
         app.insert_resource(NextState::Pending(AppMode::Simulation));
+    }
+    if human_smoke_test {
+        entity::enable_human_smoke_test(&mut app);
     }
     app.run();
 
