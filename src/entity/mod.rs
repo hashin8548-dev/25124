@@ -3806,6 +3806,10 @@ fn integrate_vertical_velocity(vertical_speed: f32, gravity_m_s2: f32, dt: f32) 
     vertical_speed - gravity_m_s2 * dt.max(0.0)
 }
 
+fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) -> bool {
+    ground_contact && vertical_velocity <= 0.0
+}
+
 fn advance_fall_animation_state(
     motion: &mut PlayerMotion,
     dt: f32,
@@ -4644,7 +4648,8 @@ fn move_player_with_root_motion(
         }
 
         let requested_root_velocity = intent.0 / dt;
-        let requested_velocity = requested_root_velocity + Vec3::Y * motion.vertical_speed;
+        let requested_vertical_speed = motion.vertical_speed;
+        let requested_velocity = requested_root_velocity + Vec3::Y * requested_vertical_speed;
         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let output = move_and_slide.move_and_slide(
             collider,
@@ -4666,9 +4671,13 @@ fn move_player_with_root_motion(
             &ground_probe,
             &filter,
         );
-        let grounded = ground_hit.is_some_and(|hit| {
+        let ground_contact = ground_hit.is_some_and(|hit| {
             (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
         });
+        // The shape cast also reaches the floor during the first few centimeters
+        // of a jump. It is ground support only while not moving upward; otherwise
+        // it would clear jump_active and resume locomotion in midair.
+        let grounded = ground_probe_confirms_ground(ground_contact, requested_vertical_speed);
 
         motion.grounded = grounded;
         if grounded && output.projected_velocity.y <= 0.0 {
@@ -5835,6 +5844,15 @@ mod tests {
             FallAnimationTransition::Landed
         );
         assert!(!motion.fall_animation_started);
+    }
+
+    #[test]
+    fn upward_motion_cannot_be_mistaken_for_ground_contact_by_the_probe() {
+        assert!(!ground_probe_confirms_ground(true, 4.3));
+        assert!(!ground_probe_confirms_ground(true, 0.001));
+        assert!(ground_probe_confirms_ground(true, 0.0));
+        assert!(ground_probe_confirms_ground(true, -0.1));
+        assert!(!ground_probe_confirms_ground(false, -0.1));
     }
 
     #[test]
