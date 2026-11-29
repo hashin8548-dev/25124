@@ -6251,9 +6251,9 @@ mod tests {
             .expect("the takeoff clip must contain its root track");
         let start_root = root.sample(root.times[0]).translation;
         assert!(
-            root.times.iter().all(|time| {
-                root.sample(*time).translation.distance(start_root) < 1.0e-4
-            }),
+            root.times
+                .iter()
+                .all(|time| { root.sample(*time).translation.distance(start_root) < 1.0e-4 }),
             "the jump root track must remain in place at every authored keyframe"
         );
 
