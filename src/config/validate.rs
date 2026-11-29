@@ -170,6 +170,14 @@ pub fn validate_all(
                 && (1.0..=64.0).contains(&block.textures.parallax_layers),
             "block '{id}' parallax_layers must be in [1, 64]"
         );
+        ensure!(
+            block
+                .textures
+                .fallback_color_srgba
+                .iter()
+                .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel)),
+            "block '{id}' fallback_color_srgba channels must be finite and in [0, 1]"
+        );
         validate_asset_path(&block.textures.albedo)?;
         validate_asset_path(&block.textures.normal)?;
         validate_asset_path(&block.textures.specular)?;
@@ -473,6 +481,8 @@ pub fn validate_all(
     }
 
     if let Some(WorldGeneration::NaturalTerrain {
+        surface_block_id,
+        rock_block_id,
         chunk_size_cells,
         base_height_m,
         height_amplitude_m,
@@ -481,6 +491,22 @@ pub fn validate_all(
         ..
     }) = &world.generation
     {
+        let surface_block = blocks
+            .blocks
+            .get(surface_block_id)
+            .ok_or_else(|| anyhow::anyhow!("natural terrain references unknown surface block '{surface_block_id}'"))?;
+        let rock_block = blocks
+            .blocks
+            .get(rock_block_id)
+            .ok_or_else(|| anyhow::anyhow!("natural terrain references unknown rock block '{rock_block_id}'"))?;
+        ensure!(
+            surface_block.behavior == BlockBehavior::Granular,
+            "natural terrain surface block '{surface_block_id}' must have granular behavior"
+        );
+        ensure!(
+            rock_block.behavior == BlockBehavior::Solid,
+            "natural terrain rock block '{rock_block_id}' must have solid behavior"
+        );
         ensure!(
             *chunk_size_cells == 128,
             "natural-terrain chunk_size_cells must be 128 to match the terrain mesher"
