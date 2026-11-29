@@ -2001,6 +2001,7 @@ fn bone_global_matrix(
 
 #[derive(Resource, Default)]
 struct HumanSmokeTest {
+    mouse_radians_per_pixel: f32,
     stage: HumanSmokeStage,
     stage_elapsed: f32,
     total_elapsed: f32,
@@ -2261,7 +2262,16 @@ const HUMAN_SMOKE_BARRIER_HALF_DEPTH_M: f32 = 0.10;
 const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
-    app.insert_resource(HumanSmokeTest::default())
+    let mouse_radians_per_pixel = app
+        .world()
+        .resource::<RuntimeConfig>()
+        .engine
+        .camera
+        .mouse_radians_per_pixel;
+    app.insert_resource(HumanSmokeTest {
+        mouse_radians_per_pixel,
+        ..default()
+    })
         .add_systems(Startup, spawn_human_smoke_floor)
         .add_systems(
             Update,
@@ -2410,7 +2420,6 @@ fn run_human_smoke_test(
     mut commands: Commands,
     time: Res<Time>,
     config: Res<ControllerConfig>,
-    runtime: Res<RuntimeConfig>,
     menu: Res<MenuState>,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -2760,7 +2769,7 @@ fn run_human_smoke_test(
                 return;
             };
 
-            let sensitivity = runtime.engine.camera.mouse_radians_per_pixel;
+            let sensitivity = state.mouse_radians_per_pixel;
             let expected_yaw_delta = -80.0 * sensitivity;
             let expected_pitch_delta = 40.0 * sensitivity;
             let yaw_delta = shortest_angle(start_aim.x, camera.yaw_radians);
