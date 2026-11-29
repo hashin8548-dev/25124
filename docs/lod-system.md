@@ -16,7 +16,7 @@ Selection has asymmetric hysteresis: a coarser level must remain below 85% of th
 
 ## Spatial continuity
 
-Each resident chunk center maps to a `GridRegionCoord` using `GridSpec::world_to_region` and `streaming.lod_region_size_world_units`. All chunks assigned to one region use that region's most detailed requested level. A neighbour propagation pass then refines coarse neighbours until face-adjacent regions differ by at most one level.
+Each resident chunk center maps to a `GridRegionCoord` using `GridSpec::world_to_region`. The effective region width is the greater of `streaming.lod_region_size_world_units` and the largest authored or resident chunk extent, so adjacent chunks of different dimensions still land in adjacent or shared region coordinates. All chunks assigned to one region use that region's most detailed requested level. A neighbour propagation pass then refines coarse neighbours until face-adjacent regions differ by at most one level.
 
 Region coordinates provide spatial grouping only. They do not snap the camera, alter terrain voxels, or quantize the screen-space error calculation. The 0.25-unit base cell size remains independent of voxel size, chunk dimensions, and the selected LOD region width.
 
