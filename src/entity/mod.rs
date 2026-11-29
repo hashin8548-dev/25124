@@ -1161,6 +1161,12 @@ impl AnimationLibrary {
                     );
                     continue;
                 }
+                ensure!(
+                    !tracks.contains_key(&track.name),
+                    "animation '{}' contains duplicate bone track '{}'",
+                    path.display(),
+                    track.name
+                );
                 duration = duration.max(*track.time.last().unwrap_or(&0.0));
                 tracks.insert(
                     track.name.clone(),
@@ -1183,6 +1189,11 @@ impl AnimationLibrary {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default()
                 .to_owned();
+            ensure!(
+                !library.clips.contains_key(&name),
+                "multiple action JSON files resolve to clip name '{}' (filename stems must be globally unique)",
+                name
+            );
             let mut clip = AnimationClip {
                 duration,
                 tracks,
@@ -3574,6 +3585,85 @@ mod tests {
             "idle must never receive synthesized locomotion"
         );
         assert_eq!(idle.root_motion.cycle_delta, Vec3::ZERO);
+    }
+
+    fn temporary_action_test_directory() -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "physics_sandbox_action_test_{}_{}",
+            std::process::id(),
+            NEXT_DIRECTORY_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&directory).expect("temporary action directory must be created");
+        directory
+    }
+
+    #[test]
+    fn action_library_rejects_duplicate_bone_tracks() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let source = fs::read_to_string(human_directory.join("actions/idle.json"))
+            .expect("the checked-in idle action must be readable");
+        let mut action: serde_json::Value =
+            serde_json::from_str(&source).expect("the checked-in idle action must be valid JSON");
+        let tracks = action["animation"]
+            .as_array_mut()
+            .expect("an action must contain an animation array");
+        let duplicate_root_track = tracks
+            .iter()
+            .find(|track| track["name"] == "Root")
+            .expect("idle action must contain its Root track")
+            .clone();
+        tracks.push(duplicate_root_track);
+
+        let temporary_directory = temporary_action_test_directory();
+        fs::write(
+            temporary_directory.join("idle.json"),
+            serde_json::to_vec(&action).expect("duplicate test action must serialize"),
+        )
+        .expect("duplicate test action must be written");
+        let result = AnimationLibrary::load(&temporary_directory, &config);
+        fs::remove_dir_all(&temporary_directory)
+            .expect("temporary duplicate-track action directory must be removed");
+
+        assert!(
+            result.is_err(),
+            "duplicate bone tracks must be rejected instead of silently overwriting each other"
+        );
+    }
+
+    #[test]
+    fn action_library_rejects_duplicate_clip_names_across_recursive_directories() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let source = human_directory.join("actions/idle.json");
+        let temporary_directory = temporary_action_test_directory();
+        let nested_directory = temporary_directory.join("nested");
+        fs::create_dir_all(&nested_directory)
+            .expect("nested action directory must be created");
+        fs::copy(&source, temporary_directory.join("idle.json"))
+            .expect("root action fixture must be copied");
+        fs::copy(&source, nested_directory.join("idle.json"))
+            .expect("nested action fixture must be copied");
+
+        let result = AnimationLibrary::load(&temporary_directory, &config);
+        fs::remove_dir_all(&temporary_directory)
+            .expect("temporary duplicate-clip action directory must be removed");
+
+        assert!(
+            result.is_err(),
+            "duplicate filename stems in recursively discovered actions must be rejected"
+        );
     }
 
     #[test]

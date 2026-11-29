@@ -1,6 +1,6 @@
 # Human character controller
 
-The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. The configured idle, walk and run clip names must resolve during player spawn.
+The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. Filename stems must be globally unique across the recursive directory, and each action may contain only one track per bone; ambiguous clips/tracks are rejected instead of silently replacing HashMap entries. The configured idle, walk and run clip names must resolve during player spawn.
 
 ## Controls and camera
 
