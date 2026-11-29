@@ -111,8 +111,7 @@ pub(super) fn generate_chunk(
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
             let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
             let biome = &parameters.biomes[biome_index];
-            let rock =
-                exposed_rock(&parameters, biome, world_x, world_z, surface_height, slope);
+            let rock = exposed_rock(&parameters, biome, world_x, world_z, surface_height, slope);
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
             surface_materials[index] = u8::from(rock);
