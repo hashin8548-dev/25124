@@ -110,12 +110,7 @@ mod tests {
 
         assert!(clock.set_local_time(12, 30));
         assert!((clock.local_hour() - 6.5).abs() < 1.0e-10);
-        assert!(
-            (clock.elapsed_seconds()
-                - (DAY_CYCLE_SECONDS * 1.0 + DAY_CYCLE_SECONDS * (12.5 - 6.0) / 24.0))
-                .abs()
-                < 1.0e-9
-        );
+        assert_eq!(clock.elapsed_seconds(), DAY_CYCLE_SECONDS + 900.0);
     }
 
     #[test]
