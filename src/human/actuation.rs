@@ -254,12 +254,9 @@ pub fn drive_human_action_pose(
             Some(root_transform.translation.as_dvec3() + origin.0);
     }
     if action_state.root_motion_reference_y.is_none() {
-        let Ok(initial_pose) = rig.sample_engine_body_pose_scaled(
-            action,
-            0.0,
-            action_state.reverse,
-            stats.frame,
-        ) else {
+        let Ok(initial_pose) =
+            rig.sample_engine_body_pose_scaled(action, 0.0, action_state.reverse, stats.frame)
+        else {
             return;
         };
         let Some(initial_root) = initial_pose.get("Root") else {
@@ -434,7 +431,10 @@ mod tests {
         BodyAngularState, HumanActionState, HumanLocomotionSettings, JointMotorTuning,
         joint_relative_pd_torque, project_joint_motor_torque, root_motion_pd_force,
     };
-    use bevy::{math::DVec3, prelude::{Quat, Vec3}};
+    use bevy::{
+        math::DVec3,
+        prelude::{Quat, Vec3},
+    };
 
     #[test]
     fn root_motion_servo_tracks_authored_vertical_displacement_with_a_finite_force_cap() {
