@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use avian3d::prelude::{
     AngularVelocity, Collider, ColliderDensity, CollisionEventsEnabled, CollisionLayers, Friction,
     JointCollisionDisabled, JointDamping, LinearVelocity, Restitution, RevoluteJoint, RigidBody,
-    SphericalJoint, SpatialQuery, SpatialQueryFilter,
+    SpatialQuery, SpatialQueryFilter, SphericalJoint,
 };
 use bevy::{gltf::prelude::GltfAssetLabel, math::Isometry3d, prelude::*};
 use serde::Deserialize;
@@ -994,17 +994,10 @@ pub fn spawn_human_player(
         // The platform chunk is streamed asynchronously. Do not create dynamic bodies
         // until its actual top surface exists, otherwise gravity can carry the feet
         // through the not-yet-loaded floor and the later overlap solver ejects the rig.
-        let ray_origin = (Vec3::new(0.0, spawn_surface_height + 5.0, 0.0).as_dvec3()
-            - origin.0)
-            .as_vec3();
+        let ray_origin =
+            (Vec3::new(0.0, spawn_surface_height + 5.0, 0.0).as_dvec3() - origin.0).as_vec3();
         let filter = SpatialQueryFilter::default();
-        let Some(hit) = spatial_query.cast_ray(
-            ray_origin,
-            Dir3::NEG_Y,
-            10.0,
-            true,
-            &filter,
-        ) else {
+        let Some(hit) = spatial_query.cast_ray(ray_origin, Dir3::NEG_Y, 10.0, true, &filter) else {
             return;
         };
         let hit_height = ray_origin.y - hit.distance;
@@ -1059,8 +1052,8 @@ pub fn spawn_human_player(
             error!("Human body track '{name}' has no target pose");
             return;
         };
-        let translation = (pose.center_engine.as_dvec3() + spawn_offset.as_dvec3() - origin.0)
-            .as_vec3();
+        let translation =
+            (pose.center_engine.as_dvec3() + spawn_offset.as_dvec3() - origin.0).as_vec3();
         let Some(mass_kg) = settings.body_mass_kg_for_frame(name, settings.stats.frame) else {
             error!("Human body '{name}' has no configured segment mass");
             return;
