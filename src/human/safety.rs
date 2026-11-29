@@ -34,6 +34,8 @@ pub enum HumanInterruptionReason {
     NoStableCheckpoint,
     ExpiredCheckpoint,
     CheckpointOutOfReach,
+    MissingPhysicsBody,
+    NonFinitePhysicsState,
 }
 
 #[derive(Clone, Debug)]
@@ -239,6 +241,25 @@ fn measured_bodies(
         .collect()
 }
 
+fn rigid_body_state_is_finite(
+    transform: &Transform,
+    linear_velocity: Vec3,
+    angular_velocity: Vec3,
+) -> bool {
+    transform.translation.is_finite()
+        && transform.rotation.is_finite()
+        && linear_velocity.is_finite()
+        && angular_velocity.is_finite()
+}
+
+fn measured_body_is_finite(body: &MeasuredBody) -> bool {
+    rigid_body_state_is_finite(
+        &body.transform,
+        body.linear_velocity,
+        body.angular_velocity,
+    )
+}
+
 fn capture_checkpoint(
     runtime: &HumanControlRuntime,
     rig: &HumanRig,
@@ -335,6 +356,23 @@ pub(super) fn monitor_human_action(
         return;
     };
     let body_states = measured_bodies(&bodies);
+    if player
+        .bodies
+        .keys()
+        .any(|name| !body_states.contains_key(name))
+    {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interrupted_action = Some(action_state.action_name.clone());
+        runtime.interruption_reason = Some(HumanInterruptionReason::MissingPhysicsBody);
+        return;
+    }
+    if body_states.values().any(|body| !measured_body_is_finite(body)) {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interrupted_action = Some(action_state.action_name.clone());
+        runtime.interruption_reason = Some(HumanInterruptionReason::NonFinitePhysicsState);
+        return;
+    }
+
     let heading_yaw = if action_state.heading_yaw_radians.is_finite() {
         action_state.heading_yaw_radians
     } else {
@@ -432,6 +470,23 @@ pub(super) fn apply_human_recovery(
             ),
         );
     }
+    if player
+        .bodies
+        .keys()
+        .any(|name| !body_states.contains_key(name))
+    {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interruption_reason = Some(HumanInterruptionReason::MissingPhysicsBody);
+        return;
+    }
+    if body_states.values().any(|(_, transform, linear, angular)| {
+        !rigid_body_state_is_finite(transform, *linear, *angular)
+    }) {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interruption_reason = Some(HumanInterruptionReason::NonFinitePhysicsState);
+        return;
+    }
+
     let Some((root_entity, root_transform, root_linear_velocity, root_angular_velocity)) =
         body_states.get("Root").copied()
     else {
@@ -596,10 +651,34 @@ pub(super) fn apply_human_recovery(
 mod tests {
     use super::{
         HumanInterruptionReason, JointMotorTuning, PoseDeviation, quaternion_angle,
-        root_rotation_pd_torque, root_translation_pd_force, update_deviation_timer,
+        root_rotation_pd_torque, root_translation_pd_force, rigid_body_state_is_finite,
+        update_deviation_timer,
     };
     use crate::human::HumanActionSafetySettings;
-    use bevy::prelude::{Quat, Vec3};
+    use bevy::prelude::{Quat, Transform, Vec3};
+
+    #[test]
+    fn non_finite_rigid_body_state_is_rejected() {
+        assert!(rigid_body_state_is_finite(
+            &Transform::IDENTITY,
+            Vec3::ZERO,
+            Vec3::ZERO,
+        ));
+
+        let mut invalid_transform = Transform::IDENTITY;
+        invalid_transform.translation.x = f32::NAN;
+        assert!(!rigid_body_state_is_finite(
+            &invalid_transform,
+            Vec3::ZERO,
+            Vec3::ZERO,
+        ));
+
+        assert!(!rigid_body_state_is_finite(
+            &Transform::IDENTITY,
+            Vec3::ZERO,
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+        ));
+    }
 
     #[test]
     fn hard_angular_deviation_interrupts_immediately() {
