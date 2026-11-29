@@ -535,9 +535,7 @@ fn complete_texture_loads(
                 None
             }
             None if handles.occlusion.is_some() => {
-                warn!(
-                    "Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO"
-                );
+                warn!("Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO");
                 None
             }
             None => None,
