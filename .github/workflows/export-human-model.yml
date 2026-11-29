@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: human-model-export-entity-foundation
+  group: human-model-export-entity-foundation-diagnostics
   cancel-in-progress: false
 
 jobs:
