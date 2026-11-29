@@ -108,6 +108,16 @@ def export():
         obj.matrix_parent_inverse = armature.matrix_world.inverted()
         obj.matrix_world = world_matrix
 
+    # Source mesh objects share names with several deform joints (Head, Torso,
+    # Arm_L/R, Leg_L/R). Prefix mesh node names during export so runtime name-based
+    # animation binding can only resolve the actual skeleton joints.
+    mesh_names = [
+        {"source_name": obj.name, "export_name": f"Mesh_{obj.name}"}
+        for obj in meshes
+    ]
+    for obj, name in zip(meshes, mesh_names, strict=True):
+        obj.name = name["export_name"]
+
     active_object = bpy.context.object
     if active_object and active_object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -145,11 +155,18 @@ def export():
         raise RuntimeError(f"Blender glTF export did not finish successfully: {result}")
 
     gltf = read_glb_json(OUTPUT_PATH)
-    node_names = {node.get("name") for node in gltf.get("nodes", []) if node.get("name")}
-    missing_nodes = sorted(expected_bones - node_names)
+    node_names = [node.get("name") for node in gltf.get("nodes", []) if node.get("name")]
+    node_name_counts = {name: node_names.count(name) for name in expected_bones}
+    missing_nodes = sorted(name for name, count in node_name_counts.items() if count == 0)
+    duplicate_nodes = sorted(name for name, count in node_name_counts.items() if count > 1)
     if missing_nodes:
         raise RuntimeError(
             "Exported GLB is missing controller bone nodes: " + ", ".join(missing_nodes)
+        )
+    if duplicate_nodes:
+        raise RuntimeError(
+            "Exported GLB contains ambiguous controller node names: "
+            + ", ".join(duplicate_nodes)
         )
     if not gltf.get("skins"):
         raise RuntimeError("Exported GLB contains no glTF skin; the model would not deform")
@@ -161,7 +178,7 @@ def export():
         "output_glb": str(OUTPUT_PATH.relative_to(ROOT)).replace("\\", "/"),
         "glb_bytes": OUTPUT_PATH.stat().st_size,
         "armature_object": armature.name,
-        "mesh_objects": [obj.name for obj in meshes],
+        "mesh_objects": mesh_names,
         "expected_controller_bones": sorted(expected_bones),
         "armature_bones": [
             {
