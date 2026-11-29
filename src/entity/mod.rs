@@ -3334,7 +3334,6 @@ fn spawn_player(
             PlayerCharacter,
             PlayerPhysicsController,
             RigidBody::Dynamic,
-            CustomPositionIntegration,
             LockedAxes::ROTATION_LOCKED,
             LinearDamping(0.0),
             GravityScale(1.0),
@@ -4035,6 +4034,7 @@ fn sample_animation_bone_pose(
 
 #[allow(clippy::too_many_arguments)]
 fn update_player_controller(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     menu: Res<MenuState>,
     time: Res<Time>,
@@ -4106,6 +4106,7 @@ fn update_player_controller(
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
+                commands.entity(player_entity).insert(CustomPositionIntegration);
                 gravity_scale.0 = 0.0;
                 motion.jump_active = false;
                 motion.air_horizontal_velocity = Vec3::ZERO;
@@ -4120,10 +4121,12 @@ fn update_player_controller(
                     });
                 }
             } else if !motion.grounded {
+                commands.entity(player_entity).remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
                 forces.linear_velocity_mut().y = 0.0;
                 motion.vertical_speed = 0.0;
             } else {
+                commands.entity(player_entity).remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
             }
         }
@@ -4676,33 +4679,52 @@ fn move_player_with_root_motion(
     for (entity, collider, mut transform, mut intent, mut motion, mut linear_velocity) in
         &mut players
     {
-        let was_grounded = motion.grounded;
         if motion.fly_enabled {
-            // Flight is direct velocity control; ballistic movement uses Avian.
-            linear_velocity.y = motion.vertical_speed;
-        } else if motion.grounded && linear_velocity.y < 0.0 {
-            linear_velocity.y = 0.0;
+            // MoveAndSlide is deliberately flight-only. Flight owns its velocity and
+            // custom position integration; ballistic movement never enters this branch.
+            let requested_velocity = intent.0 / dt + Vec3::Y * linear_velocity.y;
+            let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+            let output = move_and_slide.move_and_slide(
+                collider,
+                transform.translation.real(),
+                transform.rotation,
+                requested_velocity,
+                delta,
+                &MoveAndSlideConfig::default(),
+                &filter,
+                |_| MoveAndSlideHitResponse::Accept,
+            );
+            transform.translation = output.position.f32();
+            linear_velocity.0 = output.projected_velocity;
+            motion.vertical_speed = output.projected_velocity.y;
+            let ground_hit = move_and_slide.spatial_query.cast_shape(
+                collider,
+                output.position,
+                transform.rotation,
+                Dir3::NEG_Y,
+                &ground_probe,
+                &filter,
+            );
+            motion.grounded = ground_hit.is_some_and(|hit| {
+                (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
+            });
+            intent.0 = Vec3::ZERO;
+            continue;
         }
 
-        let requested_root_velocity = intent.0 / dt;
-        let requested_vertical_speed = linear_velocity.y;
-        let requested_velocity = requested_root_velocity + Vec3::Y * requested_vertical_speed;
-        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-        let output = move_and_slide.move_and_slide(
-            collider,
-            transform.translation.real(),
-            transform.rotation,
-            requested_velocity,
-            delta,
-            &MoveAndSlideConfig::default(),
-            &filter,
-            |_| MoveAndSlideHitResponse::Accept,
-        );
-        transform.translation = output.position.f32();
+        // Ground locomotion is authored root motion converted to horizontal velocity.
+        // Once airborne, this system does not write velocity or position: Avian alone
+        // integrates the impulse, gravity, contacts, and ballistic trajectory.
+        if motion.grounded {
+            let root_velocity = intent.0 / dt;
+            linear_velocity.x = root_velocity.x;
+            linear_velocity.z = root_velocity.z;
+        }
 
+        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let ground_hit = move_and_slide.spatial_query.cast_shape(
             collider,
-            output.position,
+            transform.translation.as_dvec3(),
             transform.rotation,
             Dir3::NEG_Y,
             &ground_probe,
@@ -4711,23 +4733,15 @@ fn move_player_with_root_motion(
         let ground_contact = ground_hit.is_some_and(|hit| {
             (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
         });
-        // The shape cast also reaches the floor during the first few centimeters
-        // of a jump. It is ground support only while not moving upward; otherwise
-        // it would clear jump_active and resume locomotion in midair.
-        let grounded = ground_probe_confirms_ground(ground_contact, requested_vertical_speed);
-
+        let grounded = ground_probe_confirms_ground(ground_contact, linear_velocity.y);
         motion.grounded = grounded;
-        linear_velocity.0 = output.projected_velocity;
-        if grounded && output.projected_velocity.y <= 0.0 {
-            linear_velocity.y = 0.0;
-            motion.vertical_speed = 0.0;
+        motion.vertical_speed = linear_velocity.y;
+
+        if grounded {
+            motion.jump_active = false;
             motion.air_horizontal_velocity = Vec3::ZERO;
-        } else {
-            motion.vertical_speed = output.projected_velocity.y;
-            if was_grounded && !grounded {
-                // Walking/running off an edge transfers the final grounded gait
-                // velocity into the airborne state instead of stopping abruptly.
-                motion.air_horizontal_velocity = requested_root_velocity;
+            if linear_velocity.y <= 0.0 {
+                motion.vertical_speed = 0.0;
             }
         }
         intent.0 = Vec3::ZERO;
