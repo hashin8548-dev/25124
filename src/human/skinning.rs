@@ -173,7 +173,6 @@ pub fn sync_human_skinned_mesh(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::sync_human_skinned_mesh;
