@@ -219,7 +219,7 @@ impl Default for InputSettings {
             backward: "s".to_owned(),
             left: "a".to_owned(),
             right: "d".to_owned(),
-            run: "shift_left".to_owned(),
+            run: "shift".to_owned(),
         }
     }
 }
