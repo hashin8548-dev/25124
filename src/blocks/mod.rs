@@ -214,7 +214,7 @@ impl BlockWorld {
     fn remove_top(
         &mut self,
         coordinate: (i64, i64),
-        catalog: &RuntimeConfig,
+        catalog: &BTreeMap<String, BlockDefinition>,
     ) -> Option<BlockParcel> {
         const MASS_EPSILON: f64 = 1.0e-12;
 
@@ -222,8 +222,6 @@ impl BlockWorld {
             let parcels = self.columns.get_mut(&coordinate)?;
             let top = parcels.last_mut()?;
             let mass_per_placement = catalog
-                .blocks
-                .blocks
                 .get(&top.block_id)
                 .map_or(top.mass_units, |definition| {
                     f64::from(definition.mass_per_placement)
@@ -630,7 +628,7 @@ fn interact_with_terrain(
         let active_block_id = world.active_block_id.clone();
         world.deposit(coordinate, &definition, &active_block_id);
     } else if removing {
-        if let Some(removed) = world.remove_top(coordinate, &config) {
+        if let Some(removed) = world.remove_top(coordinate, &config.blocks.blocks) {
             let block_id = removed.block_id.clone();
             let mass_units = removed.mass_units;
             world.add_to_inventory(removed);
@@ -1294,7 +1292,7 @@ mod tests {
             .sum::<f64>()
             + world.inventory.values().sum::<f64>();
 
-        let removed = world.remove_top((0, 0), &RuntimeConfig::default()).unwrap();
+        let removed = world.remove_top((0, 0), &catalog.blocks).unwrap();
         assert!((removed.mass_units - 0.25).abs() < 1.0e-12);
         world.add_to_inventory(removed);
 
