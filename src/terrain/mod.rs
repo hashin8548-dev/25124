@@ -560,7 +560,9 @@ mod tests {
         for axis in 0..2 {
             let left_phase = (left_edge[axis] / scale).rem_euclid(1.0);
             let right_phase = (right_edge[axis] / scale).rem_euclid(1.0);
-            assert!((left_phase - right_phase).abs() < 1.0e-6);
+            let phase_delta = (left_phase - right_phase).abs();
+            let wrapped_delta = phase_delta.min(1.0 - phase_delta);
+            assert!(wrapped_delta < 1.0e-6);
         }
     }
 
