@@ -46,9 +46,17 @@ jobs:
       - name: Apply Rust formatting
         run: cargo fmt --all
 
-      - name: Validate Rust sources
-        shell: pwsh
-        run: ./scripts/validate.ps1
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Type-check all targets
+        run: cargo check --locked --all-targets --profile ci
+
+      - name: Run all tests
+        run: cargo test --locked --all-targets --profile ci
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --locked --all-targets --profile ci -- -D warnings
 
       - name: Commit formatted Rust source
         shell: pwsh
