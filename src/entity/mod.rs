@@ -2538,8 +2538,7 @@ fn run_human_smoke_test(
                             compute_contact_on_penetration: true,
                             ..default()
                         };
-                        let filter =
-                            SpatialQueryFilter::from_excluded_entities([player_entity]);
+                        let filter = SpatialQueryFilter::from_excluded_entities([player_entity]);
                         let hit = spatial_query.cast_shape(
                             collider,
                             player_transform.translation,
@@ -2558,9 +2557,7 @@ fn run_human_smoke_test(
                         });
                         info!(
                             "HUMAN_SMOKE_GROUND_WAIT player_y={:.3} vertical_velocity={:.4} probe_distance_m={:.3} probe_hit={hit_state:?}",
-                            player_transform.translation.y,
-                            linear_velocity.y,
-                            probe_distance,
+                            player_transform.translation.y, linear_velocity.y, probe_distance,
                         );
                         state.stage_elapsed = 0.0;
                     }
