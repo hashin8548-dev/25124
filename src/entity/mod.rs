@@ -4130,7 +4130,9 @@ fn update_player_controller(
                 forces.linear_velocity_mut().y = 0.0;
                 motion.vertical_speed = 0.0;
             } else {
-                commands.entity(player_entity).remove::<CustomPositionIntegration>();
+                commands
+                    .entity(player_entity)
+                    .remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
             }
         }
