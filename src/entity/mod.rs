@@ -1533,7 +1533,7 @@ struct HumanSmokeTest {
     walk_distance_m: f32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum HumanSmokeStage {
     #[default]
     AwaitAuthoredRig,
