@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn grid_configuration_requires_positive_finite_cell_size_and_finite_origin() {
-        use crate::config::GridSettings;
+        use super::GridSettings;
 
         assert!(validate_grid_settings(&GridSettings::default()).is_ok());
 
