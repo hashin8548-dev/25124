@@ -1771,6 +1771,12 @@ struct HumanSmokeTest {
     camera_height_offset_m: f32,
     camera_translation_expected: Option<Vec3>,
     camera_translation_delta_m: Option<f32>,
+    action_start_position: Option<Vec3>,
+    action_start_head_rotation: Option<Quat>,
+    action_started: bool,
+    action_completed: bool,
+    action_head_motion_verified: bool,
+    action_head_delta_rad: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -1994,6 +2000,8 @@ enum HumanSmokeStage {
     CameraTranslation,
     Collision,
     Verify,
+    ActionTrigger,
+    ActionPlayback,
 }
 
 const HUMAN_SMOKE_BARRIER_OFFSET_M: f32 = 0.85;
@@ -2005,6 +2013,12 @@ const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
     app.insert_resource(HumanSmokeTest::default())
         .add_systems(Startup, spawn_human_smoke_floor)
+        .add_systems(
+            Update,
+            prepare_human_smoke_action_input
+                .before(update_player_controller)
+                .run_if(in_state(AppMode::Simulation)),
+        )
         .add_systems(
             Update,
             verify_human_smoke_camera_translation
@@ -2047,6 +2061,32 @@ fn verify_human_smoke_camera_translation(
 fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
     eprintln!("HUMAN_SMOKE_FAILURE={reason}");
     exit.write(AppExit::error());
+}
+
+fn prepare_human_smoke_action_input(
+    mut state: ResMut<HumanSmokeTest>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    if !matches!(state.stage, HumanSmokeStage::ActionTrigger) {
+        return;
+    }
+
+    for key in [
+        KeyCode::KeyW,
+        KeyCode::KeyA,
+        KeyCode::KeyS,
+        KeyCode::KeyD,
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::Space,
+        KeyCode::KeyN,
+    ] {
+        keys.release(key);
+    }
+    keys.press(KeyCode::KeyN);
+    state.stage = HumanSmokeStage::ActionPlayback;
+    state.stage_elapsed = 0.0;
+    println!("HUMAN_SMOKE_STAGE=nod_trigger key=N");
 }
 
 fn apply_human_smoke_case_input(keys: &mut ButtonInput<KeyCode>, movement: HumanSmokeMovementCase) {
@@ -2100,9 +2140,11 @@ fn run_human_smoke_test(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
+    mut action_events: MessageReader<AnimationActionEvent>,
     players: Query<(Entity, &Transform, &AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<&RigBone>,
+    bone_poses: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
     mesh_nodes: Query<(), With<Mesh3d>>,
     cameras: Query<(&Transform, &FreeFlyCamera, &Projection)>,
@@ -2723,7 +2765,7 @@ fn run_human_smoke_test(
             state.camera_height_offset_m = height_offset;
 
             println!(
-                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} camera_behind_m={:.3} camera_shoulder_m={:.3} camera_height_m={:.3} direction_cases={} mouse_yaw_delta_deg={:.2} mouse_pitch_delta_deg={:.2}",
+                "HUMAN_SMOKE_BASELINE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} camera_behind_m={:.3} camera_shoulder_m={:.3} camera_height_m={:.3} direction_cases={} mouse_yaw_delta_deg={:.2} mouse_pitch_delta_deg={:.2}",
                 player_transform.translation.y,
                 state.walk_distance_m,
                 state.run_distance_m,
@@ -2734,7 +2776,199 @@ fn run_human_smoke_test(
                 state.mouse_yaw_delta_rad.to_degrees(),
                 state.mouse_pitch_delta_rad.to_degrees()
             );
-            exit.write(AppExit::Success);
+
+            let Some((_, head_transform)) = bone_poses
+                .iter()
+                .find(|(bone, _)| bone.player == player_entity && bone.name == "Head")
+            else {
+                report_human_smoke_failure(
+                    "authored Head bone was unavailable before the one-shot action test",
+                    &mut exit,
+                );
+                return;
+            };
+            state.action_start_position = Some(player_transform.translation);
+            state.action_start_head_rotation = Some(head_transform.rotation);
+            state.action_started = false;
+            state.action_completed = false;
+            state.action_head_motion_verified = false;
+            state.action_head_delta_rad = 0.0;
+            state.stage = HumanSmokeStage::ActionTrigger;
+            state.stage_elapsed = 0.0;
+        }
+        HumanSmokeStage::ActionTrigger => {}
+        HumanSmokeStage::ActionPlayback => {
+            for event in action_events.read() {
+                if event.player != player_entity || event.action != "nod" {
+                    continue;
+                }
+                if event.clip != "nod" {
+                    report_human_smoke_failure(
+                        &format!(
+                            "nod action emitted an event for unexpected clip '{}'",
+                            event.clip
+                        ),
+                        &mut exit,
+                    );
+                    return;
+                }
+                match event.status {
+                    AnimationActionEventStatus::Started => state.action_started = true,
+                    AnimationActionEventStatus::Completed => state.action_completed = true,
+                    AnimationActionEventStatus::Interrupted => {
+                        report_human_smoke_failure(
+                            "nod action was interrupted during its uninterrupted playback test",
+                            &mut exit,
+                        );
+                        return;
+                    }
+                }
+            }
+
+            let Some(binding) = config.action_bindings.iter().find(|binding| binding.name == "nod")
+            else {
+                report_human_smoke_failure(
+                    "the controller did not load the configured nod action binding",
+                    &mut exit,
+                );
+                return;
+            };
+            if binding.key.to_ascii_lowercase() != "n"
+                || binding.clip != "nod"
+                || binding.apply_root_motion
+                || binding.track_camera_aim
+            {
+                report_human_smoke_failure(
+                    "nod action binding must use N, disable root motion, and disable camera aim",
+                    &mut exit,
+                );
+                return;
+            }
+
+            let Some(start_position) = state.action_start_position else {
+                report_human_smoke_failure(
+                    "nod action test did not capture its starting player transform",
+                    &mut exit,
+                );
+                return;
+            };
+            let Some(start_head_rotation) = state.action_start_head_rotation else {
+                report_human_smoke_failure(
+                    "nod action test did not capture its starting Head pose",
+                    &mut exit,
+                );
+                return;
+            };
+            let horizontal_root_delta = Vec2::new(
+                player_transform.translation.x - start_position.x,
+                player_transform.translation.z - start_position.z,
+            )
+            .length();
+            if horizontal_root_delta > 0.02 {
+                report_human_smoke_failure(
+                    &format!(
+                        "root-motion-disabled nod displaced the player by {horizontal_root_delta:.4} m"
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            if let Some(active) = clock.active_action.as_ref() {
+                if active.name != "nod" || active.clip != "nod" || clock.clip != "nod" {
+                    report_human_smoke_failure(
+                        &format!(
+                            "N triggered an unexpected action (action={}, clip={})",
+                            active.name, clock.clip
+                        ),
+                        &mut exit,
+                    );
+                    return;
+                }
+                if clock.track_camera_aim || clock.reverse {
+                    report_human_smoke_failure(
+                        "nod playback did not preserve its camera-aim and forward-playback policy",
+                        &mut exit,
+                    );
+                    return;
+                }
+
+                let Some((_, head_transform)) = bone_poses
+                    .iter()
+                    .find(|(bone, _)| bone.player == player_entity && bone.name == "Head")
+                else {
+                    report_human_smoke_failure(
+                        "authored Head bone disappeared during nod playback",
+                        &mut exit,
+                    );
+                    return;
+                };
+                let dot = start_head_rotation
+                    .dot(head_transform.rotation)
+                    .abs()
+                    .clamp(0.0, 1.0);
+                state.action_head_delta_rad = 2.0 * dot.acos();
+                if clock.phase >= 0.28 && state.action_head_delta_rad >= 0.08 {
+                    state.action_head_motion_verified = true;
+                }
+                if state.stage_elapsed > 2.5 && !state.action_head_motion_verified {
+                    report_human_smoke_failure(
+                        &format!(
+                            "nod clip advanced without a measurable Head pose change (delta_deg={:.2})",
+                            state.action_head_delta_rad.to_degrees()
+                        ),
+                        &mut exit,
+                    );
+                }
+                return;
+            }
+
+            if state.action_completed {
+                if !state.action_started {
+                    report_human_smoke_failure(
+                        "nod completion was observed without a Started event",
+                        &mut exit,
+                    );
+                    return;
+                }
+                if !state.action_head_motion_verified {
+                    report_human_smoke_failure(
+                        "nod completed without the expected animated Head pose change",
+                        &mut exit,
+                    );
+                    return;
+                }
+                if clock.clip != config.locomotion.idle_clip
+                    || clock.reverse
+                    || !clock.track_camera_aim
+                {
+                    report_human_smoke_failure(
+                        &format!(
+                            "nod did not return to idle locomotion (clip={}, reverse={}, track_aim={})",
+                            clock.clip, clock.reverse, clock.track_camera_aim
+                        ),
+                        &mut exit,
+                    );
+                    return;
+                }
+
+                println!(
+                    "HUMAN_SMOKE_STAGE=one_shot_nod started={} completed={} head_delta_deg={:.2} root_delta_m={:.4} return_clip={}",
+                    state.action_started,
+                    state.action_completed,
+                    state.action_head_delta_rad.to_degrees(),
+                    horizontal_root_delta,
+                    clock.clip
+                );
+                println!("HUMAN_SMOKE_SUCCESS action=nod key=N");
+                exit.write(AppExit::Success);
+            } else if state.stage_elapsed > 2.5 {
+                report_human_smoke_failure(
+                    "nod did not complete and return to idle within 2.5 seconds",
+                    &mut exit,
+                );
+            }
+        }
         }
     }
 }
@@ -4760,6 +4994,53 @@ mod tests {
         ];
         let selected = requested_animation_action(&keys, &bindings).unwrap();
         assert_eq!(selected.name, "alpha");
+    }
+
+    #[test]
+    fn checked_in_nod_action_is_bound_and_animates_the_head_without_root_motion() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let binding = config
+            .action_bindings
+            .iter()
+            .find(|binding| binding.name == "nod")
+            .expect("the default controller must bind the nod action");
+        assert_eq!(binding.key.to_ascii_lowercase(), "n");
+        assert_eq!(binding.clip, "nod");
+        assert!(!binding.apply_root_motion);
+        assert!(!binding.track_camera_aim);
+
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+        validate_action_assets(&config, &animations)
+            .expect("the configured nod action must pass action asset validation");
+        let nod = animations
+            .clips
+            .get("nod")
+            .expect("the configured nod clip must load");
+        assert_eq!(nod.root_motion.source, RootMotionSource::Stationary);
+        assert_eq!(nod.root_motion.cycle_delta, Vec3::ZERO);
+        let head = nod
+            .tracks
+            .get("Head")
+            .expect("the nod clip must contain an authored Head track");
+        let start = head.sample_once(0.0, nod.duration);
+        let nod_peak = head.sample_once(0.25, nod.duration);
+        let angular_delta = 2.0
+            * start
+                .rotation
+                .dot(nod_peak.rotation)
+                .abs()
+                .clamp(0.0, 1.0)
+                .acos();
+        assert!(
+            angular_delta > 0.1,
+            "the checked-in nod must produce a visible Head rotation, got {angular_delta:.4} rad"
+        );
     }
 
     #[test]
