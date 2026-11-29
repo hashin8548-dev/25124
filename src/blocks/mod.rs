@@ -321,7 +321,14 @@ fn begin_texture_loads(
 ) {
     for (id, definition) in &config.blocks.blocks {
         let handles = SourceTextureHandles {
-            albedo: asset_server.load(definition.textures.albedo.clone()),
+            albedo: asset_server
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = true;
+                    settings.asset_usage =
+                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                })
+                .load(definition.textures.albedo.clone()),
             normal: asset_server
                 .load_builder()
                 .with_settings(|settings: &mut ImageLoaderSettings| {
