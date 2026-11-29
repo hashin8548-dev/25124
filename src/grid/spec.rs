@@ -42,13 +42,17 @@ pub enum GridError {
 impl fmt::Display for GridError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidCellSize => formatter.write_str("grid cell size must be positive and finite"),
+            Self::InvalidCellSize => {
+                formatter.write_str("grid cell size must be positive and finite")
+            }
             Self::NonFiniteGridOrigin => formatter.write_str("absolute grid origin must be finite"),
             Self::NonFiniteWorldPosition => formatter.write_str("world position must be finite"),
             Self::CoordinateOutOfRange { axis } => {
                 write!(formatter, "grid coordinate on axis {axis} exceeds the i64 range")
             }
-            Self::CoordinateOverflow => formatter.write_str("grid coordinate arithmetic overflowed"),
+            Self::CoordinateOverflow => {
+                formatter.write_str("grid coordinate arithmetic overflowed")
+            }
             Self::WorldPositionOutOfRange { axis } => {
                 write!(formatter, "world-space cell position on axis {axis} is not finite")
             }

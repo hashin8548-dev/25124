@@ -29,9 +29,15 @@ impl GridCoord {
     /// Adds a cell-space displacement without allowing integer wraparound.
     pub fn checked_add(self, displacement: Self) -> Result<Self, GridCoordinateOverflow> {
         Ok(Self::new(
-            self.x.checked_add(displacement.x).ok_or(GridCoordinateOverflow)?,
-            self.y.checked_add(displacement.y).ok_or(GridCoordinateOverflow)?,
-            self.z.checked_add(displacement.z).ok_or(GridCoordinateOverflow)?,
+            self.x
+                .checked_add(displacement.x)
+                .ok_or(GridCoordinateOverflow)?,
+            self.y
+                .checked_add(displacement.y)
+                .ok_or(GridCoordinateOverflow)?,
+            self.z
+                .checked_add(displacement.z)
+                .ok_or(GridCoordinateOverflow)?,
         ))
     }
 
@@ -103,21 +109,43 @@ mod tests {
     fn adjacent_cells_cover_all_six_axis_aligned_faces() {
         let origin = GridCoord::ZERO;
 
-        assert_eq!(origin.adjacent(FaceDirection::NegativeX).unwrap(), GridCoord::new(-1, 0, 0));
-        assert_eq!(origin.adjacent(FaceDirection::PositiveX).unwrap(), GridCoord::new(1, 0, 0));
-        assert_eq!(origin.adjacent(FaceDirection::NegativeY).unwrap(), GridCoord::new(0, -1, 0));
-        assert_eq!(origin.adjacent(FaceDirection::PositiveY).unwrap(), GridCoord::new(0, 1, 0));
-        assert_eq!(origin.adjacent(FaceDirection::NegativeZ).unwrap(), GridCoord::new(0, 0, -1));
-        assert_eq!(origin.adjacent(FaceDirection::PositiveZ).unwrap(), GridCoord::new(0, 0, 1));
+        assert_eq!(
+            origin.adjacent(FaceDirection::NegativeX).unwrap(),
+            GridCoord::new(-1, 0, 0)
+        );
+        assert_eq!(
+            origin.adjacent(FaceDirection::PositiveX).unwrap(),
+            GridCoord::new(1, 0, 0)
+        );
+        assert_eq!(
+            origin.adjacent(FaceDirection::NegativeY).unwrap(),
+            GridCoord::new(0, -1, 0)
+        );
+        assert_eq!(
+            origin.adjacent(FaceDirection::PositiveY).unwrap(),
+            GridCoord::new(0, 1, 0)
+        );
+        assert_eq!(
+            origin.adjacent(FaceDirection::NegativeZ).unwrap(),
+            GridCoord::new(0, 0, -1)
+        );
+        assert_eq!(
+            origin.adjacent(FaceDirection::PositiveZ).unwrap(),
+            GridCoord::new(0, 0, 1)
+        );
     }
 
     #[test]
     fn coordinate_arithmetic_rejects_signed_integer_overflow() {
-        assert!(GridCoord::new(i64::MAX, 0, 0)
-            .adjacent(FaceDirection::PositiveX)
-            .is_err());
-        assert!(GridCoord::new(i64::MIN, 0, 0)
-            .adjacent(FaceDirection::NegativeX)
-            .is_err());
+        assert!(
+            GridCoord::new(i64::MAX, 0, 0)
+                .adjacent(FaceDirection::PositiveX)
+                .is_err()
+        );
+        assert!(
+            GridCoord::new(i64::MIN, 0, 0)
+                .adjacent(FaceDirection::NegativeX)
+                .is_err()
+        );
     }
 }

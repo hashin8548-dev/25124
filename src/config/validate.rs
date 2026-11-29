@@ -4,8 +4,8 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings,
-    GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration, WorldManifest,
+    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings, GridSettings,
+    MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration, WorldManifest,
 };
 
 const SCHEMA_VERSION: u32 = 1;
