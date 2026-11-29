@@ -309,6 +309,7 @@ mod tests {
         let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
         assert!(settings.balance.foot_forward_offset_m > settings.balance.foot_backward_offset_m);
         assert!(settings.balance.foot_half_width_m > 0.0);
+        assert!((0.02..=0.12).contains(&settings.balance.foot_collider_thickness_m));
         assert!(settings.balance.probe_distance_m > settings.balance.probe_origin_height_m);
     }
 
