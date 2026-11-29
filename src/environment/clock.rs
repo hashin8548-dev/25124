@@ -49,6 +49,26 @@ impl EnvironmentClock {
         self.phase() * 24.0
     }
 
+    /// Set the in-game clock without changing the current sunrise-to-sunrise duration.
+    /// The current day index is preserved so weather time remains monotonic.
+    pub fn set_local_time(&mut self, hour: u8, minute: u8) -> bool {
+        if hour >= 24 || minute >= 60 {
+            return false;
+        }
+
+        let day_index = (self.elapsed_seconds / self.day_cycle_seconds).floor();
+        let minutes_since_sunrise = (u16::from(hour) * 60 + u16::from(minute)) as f64;
+        let target_phase = (minutes_since_sunrise / 1440.0).rem_euclid(1.0);
+        let updated = day_index * self.day_cycle_seconds
+            + target_phase * self.day_cycle_seconds;
+        if !updated.is_finite() {
+            return false;
+        }
+
+        self.elapsed_seconds = updated;
+        true
+    }
+
     /// Monotonic elapsed simulation time, not wrapped at day boundaries.
     pub fn elapsed_seconds(&self) -> f64 {
         self.elapsed_seconds
@@ -76,6 +96,27 @@ mod tests {
         assert!((clock.phase() - 0.25).abs() < f64::EPSILON);
         assert!((clock.local_hour() - 6.0).abs() < f64::EPSILON);
         assert!((clock.elapsed_seconds() - 900.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn setting_local_time_changes_clock_phase_and_preserves_day_index() {
+        let mut clock = EnvironmentClock::default();
+        clock.advance(DAY_CYCLE_SECONDS + 900.0);
+
+        assert!(clock.set_local_time(12, 30));
+        assert!((clock.local_hour() - 12.5).abs() < 1.0e-10);
+        assert!((clock.elapsed_seconds() - (DAY_CYCLE_SECONDS * 1.0 + DAY_CYCLE_SECONDS * 12.5 / 24.0)).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn setting_invalid_local_time_is_rejected_without_mutation() {
+        let mut clock = EnvironmentClock::default();
+        clock.advance(1234.0);
+        let before = clock.elapsed_seconds();
+
+        assert!(!clock.set_local_time(24, 0));
+        assert!(!clock.set_local_time(12, 60));
+        assert_eq!(clock.elapsed_seconds(), before);
     }
 
     #[test]
