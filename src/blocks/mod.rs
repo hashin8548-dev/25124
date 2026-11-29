@@ -587,9 +587,14 @@ struct TransferProposal {
     mass_units: f64,
 }
 
+/// Only active streamed-region cells are simulated; unloaded material remains conserved and dormant.
+#[allow(clippy::too_many_arguments)]
 fn settle_granular_blocks(
     time: Res<Time<Fixed>>,
     config: Res<RuntimeConfig>,
+    grid: Res<GridSpec>,
+    origin: Res<WorldOrigin>,
+    cameras: Query<&Transform, With<crate::camera::FreeFlyCamera>>,
     mut elapsed: Local<f32>,
     mut world: ResMut<BlockWorld>,
 ) {
@@ -604,6 +609,30 @@ fn settle_granular_blocks(
     ) {
         return;
     }
+
+    let chunk_size_cells = match config.world.generation.as_ref() {
+        Some(crate::config::WorldGeneration::NaturalTerrain {
+            chunk_size_cells, ..
+        }) => i64::from(*chunk_size_cells),
+        _ => return,
+    };
+    let camera_local = cameras.iter().next().map_or_else(
+        || {
+            (bevy::math::DVec3::from_array(
+                config.engine.camera.spawn_position_m.map(f64::from),
+            ) - origin.0)
+                .as_vec3()
+        },
+        |transform| transform.translation,
+    );
+    let camera_absolute = origin.0 + camera_local.as_dvec3();
+    let Ok(camera_cell) = grid.world_to_cell(camera_absolute) else {
+        return;
+    };
+    let active_radius_cells = i64::from(config.engine.streaming.unload_radius_chunks)
+        .saturating_add(1)
+        .saturating_mul(chunk_size_cells);
+    let active_radius_cells = u64::try_from(active_radius_cells).unwrap_or(u64::MAX);
 
     const NEIGHBORS: [(i64, i64); 8] = [
         (-1, 0),
@@ -623,6 +652,11 @@ fn settle_granular_blocks(
         let mut proposals = Vec::new();
 
         for (&from, parcels) in snapshot {
+            if from.0.abs_diff(camera_cell.x) > active_radius_cells
+                || from.1.abs_diff(camera_cell.z) > active_radius_cells
+            {
+                continue;
+            }
             let Some(parcel) = parcels.last() else {
                 continue;
             };
