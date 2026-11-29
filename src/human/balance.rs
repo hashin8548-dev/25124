@@ -333,7 +333,10 @@ mod tests {
         let settings = HumanPhysicsSettings::load(Path::new("data")).unwrap();
         let _: HumanBalanceSettings = settings.balance;
         assert!(settings.balance.enabled);
-        assert!(!settings.balance.com_correction_enabled);
-        assert!(settings.balance.upright_stiffness_nm_per_rad > 0.0);
+        assert!(settings.balance.com_correction_enabled);
+        assert_eq!(settings.balance.max_balance_force_n, 180.0);
+        assert_eq!(settings.balance.upright_stiffness_nm_per_rad, 520.0);
+        assert_eq!(settings.balance.upright_damping_nm_s_per_rad, 95.0);
+        assert_eq!(settings.balance.max_upright_torque_nm, 700.0);
     }
 }
