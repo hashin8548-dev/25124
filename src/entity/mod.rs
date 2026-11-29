@@ -2899,7 +2899,10 @@ mod tests {
         for sector in ["left", "right"] {
             let rule = walk.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} walking must play forward");
-            assert!(!rule.face_opposite_travel, "{sector} walking must face travel");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} walking must face travel"
+            );
             assert!(
                 !rule.track_camera_aim,
                 "{sector} walking must stop camera head tracking"
@@ -2907,7 +2910,10 @@ mod tests {
 
             let rule = run.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} running must play forward");
-            assert!(!rule.face_opposite_travel, "{sector} running must face travel");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} running must face travel"
+            );
             assert!(
                 !rule.track_camera_aim,
                 "{sector} running must stop camera head tracking"
@@ -2931,8 +2937,14 @@ mod tests {
 
             let rule = run.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} running must play forward");
-            assert!(!rule.face_opposite_travel, "{sector} running must face travel");
-            assert!(!rule.track_camera_aim, "{sector} running must stop camera head tracking");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} running must face travel"
+            );
+            assert!(
+                !rule.track_camera_aim,
+                "{sector} running must stop camera head tracking"
+            );
         }
     }
 
