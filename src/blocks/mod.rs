@@ -1425,8 +1425,8 @@ mod tests {
         world.deposit((0, 0), &dirt, "dirt");
 
         assert!((world.inventory["dirt"] - remainder).abs() < 1.0e-16);
-        let total_after = world.column(0, 0).unwrap()[0].mass_units
-            + world.inventory.values().sum::<f64>();
+        let total_after =
+            world.column(0, 0).unwrap()[0].mass_units + world.inventory.values().sum::<f64>();
         assert!((total_after - total_before).abs() < 1.0e-16);
     }
 
