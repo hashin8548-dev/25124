@@ -2,6 +2,7 @@ mod camera;
 mod config;
 mod engine;
 pub(crate) mod environment;
+pub mod grid;
 mod persistence;
 mod physics;
 mod rendering;

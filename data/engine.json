@@ -19,6 +19,10 @@
     "sleep_angular_threshold_rad_s": 0.15,
     "sleep_after_seconds": 0.5
   },
+  "grid": {
+    "cell_size_world_units": 0.25,
+    "origin_absolute_world_units": [0.0, 0.0, 0.0]
+  },
   "camera": {
     "spawn_position_m": [
       7,
@@ -58,6 +62,8 @@
       0.25,
       0.05
     ],
+    "lod_max_screen_error_px": 2.0,
+    "lod_region_size_world_units": 32.0,
     "lod_quality": 1,
     "max_far_lod_chunks": 1024
   },

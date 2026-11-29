@@ -14,6 +14,7 @@ pub(crate) enum AppMode {
 use crate::{
     camera::CameraPlugin,
     config::RuntimeConfig,
+    grid::GridPlugin,
     persistence::{PersistencePlugin, WorldSaveTarget},
     physics::ContactPlugin,
     rendering::RenderingPlugin,
@@ -49,6 +50,7 @@ impl Plugin for EnginePlugin {
             })
             .add_systems(Update, sync_physics_settings)
             .add_plugins((
+                GridPlugin,
                 WorldPlugin,
                 RenderingPlugin,
                 CameraPlugin,
