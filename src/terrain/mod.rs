@@ -1272,6 +1272,4 @@ mod tests {
         assert!(end[0] > start[0]);
         assert!(upper[1] > start[1]);
     }
-
-
 }
