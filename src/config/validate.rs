@@ -181,6 +181,9 @@ pub fn validate_all(
         validate_asset_path(&block.textures.albedo)?;
         validate_asset_path(&block.textures.normal)?;
         validate_asset_path(&block.textures.specular)?;
+        if let Some(occlusion) = &block.textures.occlusion {
+            validate_asset_path(occlusion)?;
+        }
         ensure!(
             matches!(block.behavior, BlockBehavior::Granular) || block.mobility == 0.0,
             "solid block '{id}' must have zero mobility"
