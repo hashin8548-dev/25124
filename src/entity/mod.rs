@@ -13,7 +13,7 @@ use avian3d::{
     },
 };
 use bevy::{
-    asset::LoadState,
+    asset::{AssetPath, LoadState},
     gltf::prelude::GltfAssetLabel,
     math::{DVec3, Mat4},
     prelude::*,
@@ -1394,8 +1394,9 @@ fn spawn_player(
     )).id();
 
     if config.model.enabled {
+        let asset_path = AssetPath::parse(&config.model.gltf_scene_path).into_owned();
         let model_handle = asset_server.load::<WorldAsset>(
-            GltfAssetLabel::Scene(0).from_asset(config.model.gltf_scene_path.clone()),
+            GltfAssetLabel::Scene(0).from_asset(asset_path),
         );
         commands.spawn((
             Name::new("Human Authored GLB"),
