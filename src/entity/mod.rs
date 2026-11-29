@@ -1246,6 +1246,14 @@ fn transform_from_matrix(values: &[f32; 16]) -> Transform {
 }
 
 impl AnimationTrack {
+    fn interpolate(a: Transform, b: Transform, alpha: f32) -> Transform {
+        Transform {
+            translation: a.translation.lerp(b.translation, alpha),
+            rotation: a.rotation.slerp(b.rotation, alpha).normalize(),
+            scale: a.scale.lerp(b.scale, alpha),
+        }
+    }
+
     fn sample(&self, time: f32) -> Transform {
         if self.times.len() == 1 || time <= self.times[0] {
             return transform_from_matrix(&self.transforms[0]);
@@ -1262,11 +1270,37 @@ impl AnimationTrack {
         let alpha = ((time - self.times[lower]) / duration).clamp(0.0, 1.0);
         let a = transform_from_matrix(&self.transforms[lower]);
         let b = transform_from_matrix(&self.transforms[upper]);
-        Transform {
-            translation: a.translation.lerp(b.translation, alpha),
-            rotation: a.rotation.slerp(b.rotation, alpha).normalize(),
-            scale: a.scale.lerp(b.scale, alpha),
+        Self::interpolate(a, b, alpha)
+    }
+
+    fn sample_looping(&self, time: f32, clip_duration: f32) -> Transform {
+        if self.times.len() < 2 || !clip_duration.is_finite() || clip_duration <= 0.0 {
+            return self.sample(time);
         }
+
+        let phase = time.rem_euclid(clip_duration);
+        let last_index = self.times.len() - 1;
+        let last_time = self.times[last_index];
+
+        // When a track has a key at the clip endpoint, that key is the loop seam.
+        // Blend the preceding key to the first pose instead of snapping from a
+        // different authored endpoint pose to the first key on the next frame.
+        let (closing_start_index, closing_start_time) = if last_time >= clip_duration {
+            (last_index - 1, self.times[last_index - 1])
+        } else {
+            (last_index, last_time)
+        };
+
+        if phase >= closing_start_time {
+            let closing_start =
+                transform_from_matrix(&self.transforms[closing_start_index]);
+            let first_pose = transform_from_matrix(&self.transforms[0]);
+            let closing_duration = (clip_duration - closing_start_time).max(f32::EPSILON);
+            let alpha = ((phase - closing_start_time) / closing_duration).clamp(0.0, 1.0);
+            return Self::interpolate(closing_start, first_pose, alpha);
+        }
+
+        self.sample(phase)
     }
 }
 
@@ -3209,8 +3243,7 @@ fn animate_bones(
             *transform = bone.rest_transform;
             continue;
         };
-        let sample_time = clock.phase.rem_euclid(clip.duration.max(f32::EPSILON));
-        let mut pose = track.sample(sample_time);
+        let mut pose = track.sample_looping(clock.phase, clip.duration);
 
         // Authored horizontal root displacement is moved to the character collider exactly once.
         if bone.name == config.root_motion.root_bone
@@ -3706,6 +3739,89 @@ mod tests {
             result.is_err(),
             "duplicate filename stems in recursively discovered actions must be rejected"
         );
+    }
+
+    #[test]
+    fn looping_track_interpolates_its_final_segment_back_to_the_first_pose() {
+        let matrix = |scale: Vec3, rotation: Quat, translation: Vec3| {
+            Mat4::from_scale_rotation_translation(scale, rotation, translation)
+                .transpose()
+                .to_cols_array()
+        };
+        let track = AnimationTrack {
+            times: vec![0.0, 0.5, 1.0],
+            transforms: vec![
+                matrix(Vec3::ONE, Quat::IDENTITY, Vec3::ZERO),
+                matrix(
+                    Vec3::splat(1.5),
+                    Quat::from_rotation_y(0.8),
+                    Vec3::new(0.5, 1.0, 0.0),
+                ),
+                matrix(
+                    Vec3::splat(2.0),
+                    Quat::from_rotation_y(1.4),
+                    Vec3::new(3.0, 2.0, 1.0),
+                ),
+            ],
+        };
+        let first_pose = track.sample(0.0);
+        let discontinuous_endpoint = track.sample(1.0 - 0.0001);
+        assert!(
+            discontinuous_endpoint.rotation.dot(first_pose.rotation).abs() < 0.99,
+            "the fixture must contain a real authored rotation discontinuity"
+        );
+
+        let pose_before_wrap = track.sample_looping(1.0 - 0.0001, 1.0);
+        assert!(
+            pose_before_wrap.translation.distance(first_pose.translation) < 0.01,
+            "translation must converge to the first pose before the loop wraps"
+        );
+        assert!(
+            pose_before_wrap.rotation.dot(first_pose.rotation).abs() > 0.9999,
+            "rotation must converge to the first pose before the loop wraps"
+        );
+        assert!(
+            pose_before_wrap.scale.distance(first_pose.scale) < 0.01,
+            "scale must converge to the first pose before the loop wraps"
+        );
+        assert!(
+            (pose_before_wrap.rotation.length() - 1.0).abs() < 0.00001,
+            "interpolated loop rotations must remain normalized"
+        );
+    }
+
+    #[test]
+    fn supplied_run_tracks_are_continuous_at_the_loop_boundary() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+        let clip = animations
+            .clips
+            .get(&config.locomotion.run_clip)
+            .expect("the configured run clip must load");
+
+        for (bone_name, track) in &clip.tracks {
+            let first_pose = track.sample(0.0);
+            let pose_before_wrap =
+                track.sample_looping(clip.duration - 0.0001, clip.duration);
+            assert!(
+                pose_before_wrap.translation.distance(first_pose.translation) < 0.01,
+                "run track '{bone_name}' translation must close at the loop boundary"
+            );
+            assert!(
+                pose_before_wrap.rotation.dot(first_pose.rotation).abs() > 0.9999,
+                "run track '{bone_name}' rotation must close at the loop boundary"
+            );
+            assert!(
+                pose_before_wrap.scale.distance(first_pose.scale) < 0.01,
+                "run track '{bone_name}' scale must close at the loop boundary"
+            );
+        }
     }
 
     #[test]
