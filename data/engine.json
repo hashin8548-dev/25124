@@ -19,6 +19,10 @@
     "sleep_angular_threshold_rad_s": 0.15,
     "sleep_after_seconds": 0.5
   },
+  "grid": {
+    "cell_size_world_units": 0.25,
+    "origin_absolute_world_units": [0.0, 0.0, 0.0]
+  },
   "camera": {
     "spawn_position_m": [
       7,

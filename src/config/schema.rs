@@ -14,7 +14,32 @@ pub struct EngineSettings {
     pub rendering: RenderingSettings,
     pub streaming: StreamingSettings,
     #[serde(default)]
+    pub grid: GridSettings,
+    #[serde(default)]
     pub environment: EnvironmentSettings,
+}
+
+/// Absolute-world grid spacing and alignment. Missing settings use the 0.25-unit grid.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GridSettings {
+    #[serde(default = "default_grid_cell_size_world_units")]
+    pub cell_size_world_units: f64,
+    #[serde(default)]
+    pub origin_absolute_world_units: [f64; 3],
+}
+
+fn default_grid_cell_size_world_units() -> f64 {
+    0.25
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            cell_size_world_units: default_grid_cell_size_world_units(),
+            origin_absolute_world_units: [0.0; 3],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -355,7 +380,7 @@ pub struct WorldObjectInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamingSettings;
+    use super::{EngineSettings, GridSettings, StreamingSettings};
 
     #[test]
     fn legacy_streaming_settings_default_new_spatial_and_lod_fields() {
@@ -379,5 +404,26 @@ mod tests {
         assert_eq!(settings.lod_geometry_errors_m, [0.75, 0.25, 0.05]);
         assert_eq!(settings.lod_quality, 1);
         assert_eq!(settings.max_far_lod_chunks, 1024);
+    }
+
+    #[test]
+    fn legacy_engine_settings_default_the_new_grid_section() {
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/engine.json")).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("grid");
+
+        let engine: EngineSettings = serde_json::from_value(legacy_value).unwrap();
+        assert_eq!(engine.grid, GridSettings::default());
+        assert_eq!(engine.grid.cell_size_world_units, 0.25);
+        assert_eq!(engine.grid.origin_absolute_world_units, [0.0; 3]);
+    }
+
+    #[test]
+    fn partial_grid_configuration_defaults_its_absolute_origin() {
+        let settings: GridSettings =
+            serde_json::from_str(r#"{"cell_size_world_units":0.5}"#).unwrap();
+
+        assert_eq!(settings.cell_size_world_units, 0.5);
+        assert_eq!(settings.origin_absolute_world_units, [0.0; 3]);
     }
 }
