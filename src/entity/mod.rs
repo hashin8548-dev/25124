@@ -2324,10 +2324,7 @@ fn bind_authored_model(
         ),
         Without<ProceduralRigRoot>,
     >,
-    mut procedural_roots: Query<
-        (&ProceduralRigRoot, &mut Visibility),
-        Without<ModelRigRoot>,
-    >,
+    mut procedural_roots: Query<(&ProceduralRigRoot, &mut Visibility), Without<ModelRigRoot>>,
 ) {
     for (model_entity, mut model, instance, mut model_visibility) in &mut models {
         if model.resolved {
@@ -2475,10 +2472,7 @@ fn apply_head_aim(
 fn follow_camera(
     config: Res<ControllerConfig>,
     players: Query<&Transform, (With<PlayerCharacter>, Without<FreeFlyCamera>)>,
-    mut cameras: Query<
-        (&mut Transform, &mut Projection, &FreeFlyCamera),
-        Without<PlayerCharacter>,
-    >,
+    mut cameras: Query<(&mut Transform, &mut Projection, &FreeFlyCamera), Without<PlayerCharacter>>,
     time: Res<Time>,
 ) {
     let Some(player) = players.iter().next() else {
