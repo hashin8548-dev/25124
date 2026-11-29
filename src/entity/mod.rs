@@ -2825,7 +2825,10 @@ fn run_human_smoke_test(
                 }
             }
 
-            let Some(binding) = config.action_bindings.iter().find(|binding| binding.name == "nod")
+            let Some(binding) = config
+                .action_bindings
+                .iter()
+                .find(|binding| binding.name == "nod")
             else {
                 report_human_smoke_failure(
                     "the controller did not load the configured nod action binding",
