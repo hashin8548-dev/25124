@@ -1773,6 +1773,7 @@ struct HumanSmokeTest {
     camera_translation_delta_m: Option<f32>,
     action_start_position: Option<Vec3>,
     action_start_head_rotation: Option<Quat>,
+    action_player: Option<Entity>,
     action_started: bool,
     action_completed: bool,
     action_interrupted: bool,
@@ -2103,7 +2104,7 @@ fn capture_human_smoke_action_events(
     mut state: ResMut<HumanSmokeTest>,
 ) {
     for event in action_events.read() {
-        if event.action != "nod" {
+        if state.action_player != Some(event.player) || event.action != "nod" {
             continue;
         }
         if event.clip != "nod" {
@@ -2816,6 +2817,7 @@ fn run_human_smoke_test(
             };
             state.action_start_position = Some(player_transform.translation);
             state.action_start_head_rotation = Some(head_transform.rotation);
+            state.action_player = Some(player_entity);
             state.action_started = false;
             state.action_completed = false;
             state.action_interrupted = false;
