@@ -154,8 +154,10 @@ pub(super) fn apply_wind_drag(
         let cloud_density = sample_cloud_density(absolute_position, &weather);
         let convective_updraft =
             cloud_convective_updraft_m_s(cloud_density, weather.storm_activity);
-        let wind_velocity =
-            wind.sample(absolute_position, simulation_seconds).velocity_m_s + convective_updraft;
+        let wind_velocity = wind
+            .sample(absolute_position, simulation_seconds)
+            .velocity_m_s
+            + convective_updraft;
         let relative_air_velocity = wind_velocity - forces.linear_velocity();
         if relative_air_velocity.length_squared() <= f32::EPSILON {
             continue;
@@ -209,14 +211,8 @@ mod tests {
         assert!(storm.y > fair_weather.y);
         assert!(storm.y <= MAX_CLOUD_UPDRAFT_M_S);
 
-        assert_eq!(
-            cloud_convective_updraft_m_s(f32::NAN, 1.0),
-            Vec3::ZERO
-        );
-        assert_eq!(
-            cloud_convective_updraft_m_s(1.0, f32::INFINITY),
-            Vec3::ZERO
-        );
+        assert_eq!(cloud_convective_updraft_m_s(f32::NAN, 1.0), Vec3::ZERO);
+        assert_eq!(cloud_convective_updraft_m_s(1.0, f32::INFINITY), Vec3::ZERO);
     }
 
     #[test]
