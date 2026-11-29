@@ -688,10 +688,25 @@ fn complete_texture_loads(
             reflectance: 0.5,
             depth_map: Some(depth_map),
             parallax_depth_scale: definition.textures.parallax_depth_scale,
-            parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 5 },
+            parallax_mapping_method: ParallaxMappingMethod::Relief {
+                max_steps: definition.textures.parallax_relief_steps,
+            },
             max_parallax_layer_count: definition.textures.parallax_layers,
             ..default()
         });
+        if let Some(albedo) = image_assets.get(&handles.albedo) {
+            let size = albedo.texture_descriptor.size;
+            info!(
+                "Block '{id}' loaded authored albedo {}x{} with {} mip levels and matching {}x{} normal/specular maps; Relief parallax depth={:.3}, steps={}",
+                size.width,
+                size.height,
+                albedo.texture_descriptor.mip_level_count,
+                width,
+                height,
+                definition.textures.parallax_depth_scale,
+                definition.textures.parallax_relief_steps
+            );
+        }
         output.materials.insert(id.clone(), material);
     }
 
@@ -753,6 +768,11 @@ fn procedural_fallback_material(
     ));
     let depth = image_assets.add(image_with_r8_mip_chain(extent, depth_bytes, usage));
 
+    info!(
+        "Block '{id}' generated {FALLBACK_TEXTURE_EDGE}x{FALLBACK_TEXTURE_EDGE} procedural fallback PBR maps; Relief parallax depth={:.3}, steps={}",
+        definition.textures.parallax_depth_scale,
+        definition.textures.parallax_relief_steps
+    );
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
@@ -763,7 +783,9 @@ fn procedural_fallback_material(
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         depth_map: Some(depth),
         parallax_depth_scale: definition.textures.parallax_depth_scale,
-        parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 5 },
+        parallax_mapping_method: ParallaxMappingMethod::Relief {
+                max_steps: definition.textures.parallax_relief_steps,
+            },
         max_parallax_layer_count: definition.textures.parallax_layers,
         metallic: 0.0,
         perceptual_roughness: 0.94,
@@ -1326,7 +1348,7 @@ enum MipSemantic {
 fn terrain_texture_sampler() -> ImageSampler {
     let mut descriptor = ImageSamplerDescriptor::linear();
     descriptor.set_address_mode(ImageAddressMode::Repeat);
-    descriptor.set_anisotropic_filter(4);
+    descriptor.set_anisotropic_filter(16);
     ImageSampler::Descriptor(descriptor)
 }
 
