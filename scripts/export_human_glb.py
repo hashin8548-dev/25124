@@ -122,10 +122,28 @@ def export():
     if active_object and active_object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     bpy.ops.object.select_all(action="DESELECT")
+
+    # The source .blend intentionally hides its deformation armature in the viewport.
+    # The glTF exporter filters selected/visible objects, so expose the armature for
+    # this export session only; the source .blend is never saved.
+    if armature.hide_get():
+        armature.hide_set(False)
+    if armature.hide_viewport:
+        armature.hide_viewport = False
+    if armature.hide_select:
+        armature.hide_select = False
+
     armature.select_set(True)
     for obj in meshes:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
+    bpy.context.view_layer.update()
+    if not armature.visible_get() or not armature.select_get():
+        raise RuntimeError(
+            "The authored armature could not be made visible and selected for glTF export: "
+            f"visible={armature.visible_get()}, selected={armature.select_get()}, "
+            f"hidden={armature.hide_get()}"
+        )
 
     # Capture the actual export inputs before the glTF operator mutates selection.
     view_layer_objects = bpy.context.view_layer.objects
