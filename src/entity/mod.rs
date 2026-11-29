@@ -863,6 +863,49 @@ impl ControllerConfig {
                 );
             }
         }
+
+        // Every configured bone must belong to one acyclic hierarchy rooted at root_bone.
+        // Besides rejecting malformed rigs early, this keeps recursive bind-pose evaluation
+        // from reaching a cycle or silently treating a disconnected subtree as another root.
+        let root_name = self.root_motion.root_bone.as_str();
+        let parent_by_name = self
+            .bones
+            .iter()
+            .map(|bone| (bone.name.as_str(), bone.parent.as_deref()))
+            .collect::<HashMap<_, _>>();
+        ensure!(
+            parent_by_name
+                .get(root_name)
+                .is_some_and(|parent| parent.is_none()),
+            "root_motion.root_bone '{}' must be the root of the configured bone hierarchy",
+            root_name
+        );
+        for bone in &self.bones {
+            let mut current = bone.name.as_str();
+            let mut visited = HashSet::new();
+            loop {
+                ensure!(
+                    visited.insert(current),
+                    "bone hierarchy contains a cycle involving '{}'",
+                    current
+                );
+                if current == root_name {
+                    break;
+                }
+                current = parent_by_name
+                    .get(current)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "bone '{}' is not connected to configured root '{}'",
+                            bone.name,
+                            root_name
+                        )
+                    })?;
+            }
+        }
+
         ensure!(
             self.root_motion.foot_local_points.len() == self.root_motion.foot_bones.len(),
             "root_motion.foot_local_points must contain exactly one endpoint for each foot bone"
@@ -1314,8 +1357,11 @@ fn infer_root_motion_from_feet(
     let mut foot_positions = HashMap::<String, Vec<Vec3>>::new();
 
     for foot_name in &settings.foot_bones {
+        // Partial contact evidence is not a valid basis for synthesized locomotion.
+        // A missing configured foot makes this clip stationary instead of inferring from
+        // whichever foot happened to have an animation track.
         if !clip.tracks.contains_key(foot_name) {
-            continue;
+            return None;
         }
         let mut positions = Vec::with_capacity(times.len());
         for time in &times {
@@ -3369,6 +3415,105 @@ mod tests {
                 "{sector} running must stop camera head tracking"
             );
         }
+    }
+
+    #[test]
+    fn controller_config_rejects_cyclic_and_disconnected_bone_hierarchies() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+
+        let mut cyclic = config.clone();
+        cyclic
+            .bones
+            .iter_mut()
+            .find(|bone| bone.name == "Torso")
+            .expect("Torso must be declared")
+            .parent = Some("Head".to_owned());
+        assert!(
+            cyclic.validate().is_err(),
+            "a cycle in the torso/chest/head hierarchy must be rejected"
+        );
+
+        let mut disconnected = config;
+        disconnected
+            .bones
+            .iter_mut()
+            .find(|bone| bone.name == "Thigh_R")
+            .expect("Thigh_R must be declared")
+            .parent = None;
+        assert!(
+            disconnected.validate().is_err(),
+            "a second root disconnected from the configured Root must be rejected"
+        );
+    }
+
+    #[test]
+    fn root_motion_authored_displacement_precedes_the_inference_allowlist() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let matrix = |translation: Vec3| {
+            Mat4::from_translation(translation)
+                .transpose()
+                .to_cols_array()
+        };
+        let clip = AnimationClip {
+            duration: 1.0,
+            tracks: HashMap::from([(
+                config.root_motion.root_bone.clone(),
+                AnimationTrack {
+                    times: vec![0.0, 1.0],
+                    transforms: vec![matrix(Vec3::ZERO), matrix(Vec3::Y)],
+                },
+            )]),
+            root_motion: RootMotionCurve::stationary(1.0),
+        };
+
+        let curve = build_root_motion(&clip, &config, "unlisted_gesture");
+        let forward = Vec3::from_array(config.root_motion.forward_axis).normalize();
+        assert_eq!(curve.source, RootMotionSource::Authored);
+        assert!(
+            curve.cycle_delta.dot(forward) >= config.root_motion.authored_root_threshold_m,
+            "authored root displacement must remain authoritative for clips outside the inference allowlist"
+        );
+    }
+
+    #[test]
+    fn root_motion_inference_rejects_a_missing_configured_foot_track() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+        let mut incomplete_walk = animations
+            .clips
+            .get(&config.locomotion.walk_clip)
+            .expect("the configured walk clip must load")
+            .clone();
+        let missing_foot = config.root_motion.foot_bones[0].clone();
+        incomplete_walk.tracks.remove(&missing_foot);
+
+        assert!(
+            infer_root_motion_from_feet(&incomplete_walk, &config).is_none(),
+            "missing configured foot trajectories must invalidate contact inference"
+        );
+        let curve = build_root_motion(&incomplete_walk, &config, &config.locomotion.walk_clip);
+        assert_eq!(
+            curve.source,
+            RootMotionSource::Stationary,
+            "failed contact inference must not synthesize partial-foot displacement"
+        );
+        assert_eq!(curve.cycle_delta, Vec3::ZERO);
     }
 
     #[test]
