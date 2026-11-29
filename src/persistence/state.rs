@@ -540,8 +540,8 @@ fn sync_directory(_path: &Path) -> Result<()> {
 mod tests {
     use super::{
         PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation, ReplaceStage,
-        WorldStateFile,
-        atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
+        WorldStateFile, atomic_replace_with_hook, backup_path, previous_path, previous_temp_path,
+        temp_path,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
