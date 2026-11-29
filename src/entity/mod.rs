@@ -76,6 +76,13 @@ struct AnimationClock {
     reverse: bool,
     track_camera_aim: bool,
     body_yaw: f32,
+    transition_from_clip: Option<String>,
+    transition_from_phase: f32,
+    transition_from_reverse: bool,
+    transition_from_pose: HashMap<String, Transform>,
+    transition_elapsed_s: f32,
+    transition_from_root_velocity_local: Vec3,
+    last_root_velocity_local: Vec3,
 }
 
 #[derive(Component, Default)]
@@ -246,6 +253,7 @@ struct LocomotionSettings {
     walk_clip: String,
     run_clip: String,
     idle_tracks_camera_aim: bool,
+    transition_duration_s: f32,
     direction_deadzone: f32,
     sectors: Vec<DirectionSectorDefinition>,
     walk_sectors: BTreeMap<String, MovementRule>,
@@ -259,6 +267,7 @@ impl Default for LocomotionSettings {
             walk_clip: "walk".to_owned(),
             run_clip: "run".to_owned(),
             idle_tracks_camera_aim: true,
+            transition_duration_s: 0.18,
             direction_deadzone: 0.15,
             sectors: default_direction_sectors(),
             walk_sectors: default_walk_rules(),
@@ -726,8 +735,10 @@ impl ControllerConfig {
         ensure!(
             self.locomotion.direction_deadzone.is_finite()
                 && (0.0..1.0).contains(&self.locomotion.direction_deadzone)
+                && self.locomotion.transition_duration_s.is_finite()
+                && (0.0..=1.0).contains(&self.locomotion.transition_duration_s)
                 && !self.locomotion.sectors.is_empty(),
-            "locomotion direction deadzone or sector table is invalid"
+            "locomotion direction deadzone, transition duration, or sector table is invalid"
         );
         let mut sector_names = HashSet::new();
         for sector in &self.locomotion.sectors {
@@ -2730,6 +2741,13 @@ fn spawn_player(
                 reverse: false,
                 track_camera_aim: config.locomotion.idle_tracks_camera_aim,
                 body_yaw: initial_yaw,
+                transition_from_clip: None,
+                transition_from_phase: 0.0,
+                transition_from_reverse: false,
+                transition_from_pose: HashMap::new(),
+                transition_elapsed_s: 0.0,
+                transition_from_root_velocity_local: Vec3::ZERO,
+                last_root_velocity_local: Vec3::ZERO,
             },
         ))
         .id();
@@ -2922,6 +2940,91 @@ fn shortest_angle(from: f32, to: f32) -> f32 {
     (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
+fn animation_transition_weight(elapsed_s: f32, duration_s: f32) -> f32 {
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return 1.0;
+    }
+    let t = (elapsed_s / duration_s).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn animation_transition_is_active(clock: &AnimationClock, duration_s: f32) -> bool {
+    duration_s.is_finite()
+        && duration_s > 0.0
+        && clock.transition_elapsed_s < duration_s
+        && (clock.transition_from_clip.is_some() || !clock.transition_from_pose.is_empty())
+}
+
+fn clear_animation_transition(clock: &mut AnimationClock) {
+    clock.transition_from_clip = None;
+    clock.transition_from_phase = 0.0;
+    clock.transition_from_reverse = false;
+    clock.transition_from_pose.clear();
+    clock.transition_elapsed_s = 0.0;
+    clock.transition_from_root_velocity_local = Vec3::ZERO;
+}
+
+fn blend_animation_pose(from: Transform, to: Transform, weight: f32) -> Transform {
+    Transform {
+        translation: from.translation.lerp(to.translation, weight),
+        rotation: from.rotation.slerp(to.rotation, weight).normalize(),
+        scale: from.scale.lerp(to.scale, weight),
+    }
+}
+
+fn remove_head_aim_from_pose(
+    config: &ControllerConfig,
+    clock: &AnimationClock,
+    motion: &PlayerMotion,
+    bone_name: &str,
+    mut pose: Transform,
+) -> Transform {
+    if !clock.track_camera_aim {
+        return pose;
+    }
+    let Some(weight) = config
+        .head_aim
+        .bones
+        .iter()
+        .find(|entry| entry.name == bone_name)
+        .map(|entry| entry.weight)
+    else {
+        return pose;
+    };
+    let yaw_axis = Vec3::from_array(config.head_aim.yaw_axis).normalize_or_zero();
+    let pitch_axis = Vec3::from_array(config.head_aim.pitch_axis).normalize_or_zero();
+    let yaw = Quat::from_axis_angle(yaw_axis, motion.aim_angles.x * weight);
+    let pitch = Quat::from_axis_angle(pitch_axis, motion.aim_angles.y * weight);
+    pose.rotation = (pose.rotation * pitch.inverse() * yaw.inverse()).normalize();
+    pose
+}
+
+fn sample_animation_bone_pose(
+    config: &ControllerConfig,
+    clip: &AnimationClip,
+    bone_name: &str,
+    rest_transform: Transform,
+    phase: f32,
+) -> Transform {
+    let Some(track) = clip.tracks.get(bone_name) else {
+        return rest_transform;
+    };
+    let mut pose = track.sample_looping(phase, clip.duration);
+
+    // Authored horizontal root displacement is moved to the character collider exactly once.
+    if bone_name == config.root_motion.root_bone
+        && clip.root_motion.source == RootMotionSource::Authored
+    {
+        let initial = track.sample(track.times[0]).translation;
+        let up = Vec3::from_array(config.root_motion.up_axis).normalize();
+        let rig_space = rig_space_rotation(config);
+        let delta_in_character_space = rig_space * (pose.translation - initial);
+        let horizontal_delta = delta_in_character_space - up * delta_in_character_space.dot(up);
+        pose.translation -= rig_space.inverse() * horizontal_delta;
+    }
+    pose
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_player_controller(
     keys: Res<ButtonInput<KeyCode>>,
@@ -2932,6 +3035,7 @@ fn update_player_controller(
     cameras: Query<&FreeFlyCamera>,
     mut players: Query<
         (
+            Entity,
             &mut Transform,
             &mut AnimationClock,
             &mut RootMotionIntent,
@@ -2939,6 +3043,7 @@ fn update_player_controller(
         ),
         With<PlayerCharacter>,
     >,
+    bones: Query<(&RigBone, &Transform)>,
 ) {
     let Some(camera) = cameras.iter().next() else {
         return;
@@ -2950,9 +3055,10 @@ fn update_player_controller(
     let camera_forward = camera_rotation * Vec3::NEG_Z;
     let camera_right = camera_rotation * Vec3::X;
 
-    for (mut transform, mut clock, mut intent, mut motion) in &mut players {
+    for (player_entity, mut transform, mut clock, mut intent, mut motion) in &mut players {
         if menu.visible {
             intent.0 = Vec3::ZERO;
+            clock.last_root_velocity_local = Vec3::ZERO;
             continue;
         }
 
@@ -3020,6 +3126,45 @@ fn update_player_controller(
         };
 
         if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
+            let transition_duration = config.locomotion.transition_duration_s;
+            if transition_duration > 0.0 {
+                let was_transitioning =
+                    animation_transition_is_active(&clock, transition_duration);
+                if was_transitioning {
+                    let mut snapshot = HashMap::new();
+                    for (bone, bone_transform) in &bones {
+                        if bone.player == player_entity {
+                            let pose = remove_head_aim_from_pose(
+                                &config,
+                                &clock,
+                                &motion,
+                                &bone.name,
+                                *bone_transform,
+                            );
+                            snapshot.insert(bone.name.clone(), pose);
+                        }
+                    }
+                    clock.transition_from_pose = snapshot;
+                    clock.transition_from_clip = None;
+                    if clock.transition_from_pose.is_empty() {
+                        // The authored rig may not have bound yet. Preserve a dynamic
+                        // source clip instead of creating an empty transition snapshot.
+                        clock.transition_from_clip = Some(clock.clip.clone());
+                        clock.transition_from_phase = clock.phase;
+                        clock.transition_from_reverse = clock.reverse;
+                    }
+                } else {
+                    clock.transition_from_clip = Some(clock.clip.clone());
+                    clock.transition_from_phase = clock.phase;
+                    clock.transition_from_reverse = clock.reverse;
+                    clock.transition_from_pose.clear();
+                }
+                clock.transition_from_root_velocity_local = clock.last_root_velocity_local;
+                clock.transition_elapsed_s = 0.0;
+            } else {
+                clear_animation_transition(&mut clock);
+            }
+
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
             clock.phase = if rule.reverse_playback {
@@ -3031,10 +3176,57 @@ fn update_player_controller(
         clock.track_camera_aim = rule.track_camera_aim;
 
         let previous_phase = clock.phase;
+        let previous_transition_phase = clock.transition_from_phase;
+        let transition_was_active =
+            animation_transition_is_active(&clock, config.locomotion.transition_duration_s);
         if dt > 0.0 {
             clock.phase += if clock.reverse { -dt } else { dt };
+            if clock.transition_from_clip.is_some() {
+                clock.transition_from_phase += if clock.transition_from_reverse {
+                    -dt
+                } else {
+                    dt
+                };
+            }
+            if transition_was_active {
+                clock.transition_elapsed_s += dt;
+            }
         }
-        let root_delta_local = clip.root_motion.delta(previous_phase, clock.phase);
+        let target_root_delta = clip.root_motion.delta(previous_phase, clock.phase);
+        let root_delta_local = if transition_was_active {
+            let source_root_delta = if let Some(source_name) = &clock.transition_from_clip {
+                animations
+                    .clips
+                    .get(source_name)
+                    .map(|source| {
+                        source
+                            .root_motion
+                            .delta(previous_transition_phase, clock.transition_from_phase)
+                    })
+                    .unwrap_or_else(|| clock.transition_from_root_velocity_local * dt)
+            } else {
+                clock.transition_from_root_velocity_local * dt
+            };
+            source_root_delta.lerp(
+                target_root_delta,
+                animation_transition_weight(
+                    clock.transition_elapsed_s,
+                    config.locomotion.transition_duration_s,
+                ),
+            )
+        } else {
+            target_root_delta
+        };
+        if dt > 0.0 {
+            clock.last_root_velocity_local = root_delta_local / dt;
+        } else {
+            clock.last_root_velocity_local = Vec3::ZERO;
+        }
+        if clock.transition_elapsed_s >= config.locomotion.transition_duration_s
+            || config.locomotion.transition_duration_s <= 0.0
+        {
+            clear_animation_transition(&mut clock);
+        }
 
         if moving {
             let travel_direction =
@@ -3238,23 +3430,52 @@ fn animate_bones(
         let Some(clip) = animations.clips.get(&clock.clip) else {
             continue;
         };
-        let Some(track) = clip.tracks.get(&bone.name) else {
-            *transform = bone.rest_transform;
-            continue;
-        };
-        let mut pose = track.sample_looping(clock.phase, clip.duration);
 
-        // Authored horizontal root displacement is moved to the character collider exactly once.
-        if bone.name == config.root_motion.root_bone
-            && clip.root_motion.source == RootMotionSource::Authored
-        {
-            let initial = track.sample(track.times[0]).translation;
-            let up = Vec3::from_array(config.root_motion.up_axis).normalize();
-            let rig_space = rig_space_rotation(&config);
-            let delta_in_character_space = rig_space * (pose.translation - initial);
-            let horizontal_delta = delta_in_character_space - up * delta_in_character_space.dot(up);
-            pose.translation -= rig_space.inverse() * horizontal_delta;
-        }
+        let target_pose = sample_animation_bone_pose(
+            &config,
+            clip,
+            &bone.name,
+            bone.rest_transform,
+            clock.phase,
+        );
+        let pose = if animation_transition_is_active(
+            clock,
+            config.locomotion.transition_duration_s,
+        ) {
+            let source_pose = clock
+                .transition_from_pose
+                .get(&bone.name)
+                .copied()
+                .or_else(|| {
+                    clock
+                        .transition_from_clip
+                        .as_ref()
+                        .and_then(|name| animations.clips.get(name))
+                        .map(|source| {
+                            sample_animation_bone_pose(
+                                &config,
+                                source,
+                                &bone.name,
+                                bone.rest_transform,
+                                clock.transition_from_phase,
+                            )
+                        })
+                });
+            source_pose
+                .map(|source| {
+                    blend_animation_pose(
+                        source,
+                        target_pose,
+                        animation_transition_weight(
+                            clock.transition_elapsed_s,
+                            config.locomotion.transition_duration_s,
+                        ),
+                    )
+                })
+                .unwrap_or(target_pose)
+        } else {
+            target_pose
+        };
         *transform = pose;
     }
 }
@@ -3830,6 +4051,99 @@ mod tests {
                 "run track '{bone_name}' scale must close at the loop boundary"
             );
         }
+    }
+
+    #[test]
+    fn locomotion_transition_duration_is_data_driven_and_bounded() {
+        let mut config = ControllerConfig::default();
+        assert!(config.validate().is_ok());
+
+        config.locomotion.transition_duration_s = 0.0;
+        assert!(
+            config.validate().is_ok(),
+            "zero transition duration must disable cross-fading"
+        );
+
+        for invalid_duration in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            config.locomotion.transition_duration_s = invalid_duration;
+            assert!(
+                config.validate().is_err(),
+                "transition duration {invalid_duration} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn animation_transition_weight_uses_a_clamped_smoothstep() {
+        assert_eq!(animation_transition_weight(0.0, 0.18), 0.0);
+        assert_eq!(animation_transition_weight(0.09, 0.18), 0.5);
+        assert_eq!(animation_transition_weight(0.18, 0.18), 1.0);
+        assert_eq!(animation_transition_weight(0.30, 0.18), 1.0);
+        assert_eq!(animation_transition_weight(-0.1, 0.18), 0.0);
+        assert_eq!(animation_transition_weight(0.1, 0.0), 1.0);
+    }
+
+    #[test]
+    fn animation_pose_blending_interpolates_all_transform_channels() {
+        let from = Transform {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let to = Transform {
+            translation: Vec3::new(2.0, 4.0, 6.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::splat(3.0),
+        };
+
+        let midpoint = blend_animation_pose(from, to, 0.5);
+        assert_eq!(midpoint.translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(midpoint.scale, Vec3::splat(2.0));
+        assert!(
+            midpoint
+                .rotation
+                .dot(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4))
+                .abs()
+                > 0.9999
+        );
+        assert!((midpoint.rotation.length() - 1.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn interrupted_animation_transition_can_snapshot_the_current_pose() {
+        let mut clock = AnimationClock {
+            clip: "run".to_owned(),
+            phase: 0.12,
+            reverse: false,
+            track_camera_aim: true,
+            body_yaw: 0.0,
+            transition_from_clip: Some("walk".to_owned()),
+            transition_from_phase: 0.4,
+            transition_from_reverse: false,
+            transition_from_pose: HashMap::new(),
+            transition_elapsed_s: 0.07,
+            transition_from_root_velocity_local: Vec3::Z,
+            last_root_velocity_local: Vec3::NEG_Z,
+        };
+
+        assert!(animation_transition_is_active(&clock, 0.18));
+        clock.transition_from_pose.insert(
+            "Head".to_owned(),
+            Transform::from_rotation(Quat::from_rotation_y(0.2)),
+        );
+        clock.transition_from_clip = None;
+        clock.transition_elapsed_s = 0.0;
+
+        assert!(animation_transition_is_active(&clock, 0.18));
+        assert!(clock.transition_from_clip.is_none());
+        assert!(clock.transition_from_pose.contains_key("Head"));
+        assert_eq!(clock.transition_from_root_velocity_local, Vec3::Z);
+
+        clear_animation_transition(&mut clock);
+        assert!(!animation_transition_is_active(&clock, 0.18));
+        assert!(clock.transition_from_pose.is_empty());
+        assert!(clock.transition_from_clip.is_none());
+        assert_eq!(clock.transition_from_root_velocity_local, Vec3::ZERO);
     }
 
     #[test]

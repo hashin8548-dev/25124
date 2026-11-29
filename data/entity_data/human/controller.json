@@ -36,6 +36,7 @@
     "walk_clip": "walk",
     "run_clip": "run",
     "idle_tracks_camera_aim": true,
+    "transition_duration_s": 0.18,
     "direction_deadzone": 0.15,
     "sectors": [
       { "name": "forward", "direction": [0.0, 1.0], "half_angle_degrees": 22.5 },

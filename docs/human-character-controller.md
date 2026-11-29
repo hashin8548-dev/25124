@@ -16,6 +16,8 @@ Simulation has no camera-translation controls. Mouse look is independent from tr
 
 locomotion.sectors defines the angular sectors used to classify the normalized input vector. Every sector name must have entries in both walk_sectors and run_sectors.
 
+The locomotion.transition_duration_s setting controls a smoothstep cross-fade between idle, walk and run poses. A value of 0 disables cross-fading; positive values are bounded to one second. The transition source clip continues advancing during a normal fade. If input changes again before a fade completes, the currently blended bone pose and root-motion velocity are captured as the new source so the transition does not snap back to an earlier clip. Root displacement is blended separately from the rendered bone pose and continues through the existing collider movement path.
+
 Each MovementRule independently controls:
 
 - reverse_playback: reverse the selected clip (used for backward and reverse-diagonal walking).
