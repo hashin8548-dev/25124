@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Export the authored human rig to GLB and emit a machine-checkable rig manifest.
+
+Run with:
+  blender --background --python scripts/export_human_glb.py
+The exporter preserves Blender's source-space Z-up convention. Bevy applies the configured
+rig-space conversion, so the JSON action matrices and imported GLB bone locals share a basis.
+"""
+
+import json
+import struct
+from pathlib import Path
+
+import bpy
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = ROOT / "assets" / "models" / "entities" / "human"
+BLEND_PATH = MODEL_DIR / "human.blend"
+CONFIG_PATH = ROOT / "data" / "entity_data" / "human" / "controller.json"
+OUTPUT_PATH = MODEL_DIR / "human.glb"
+MANIFEST_PATH = MODEL_DIR / "human_model_manifest.json"
+
+
+def read_glb_json(path: Path) -> dict:
+    data = path.read_bytes()
+    if len(data) < 20:
+        raise RuntimeError(f"GLB is too small: {len(data)} bytes")
+    magic, version, total_length = struct.unpack_from("<4sII", data, 0)
+    if magic != b"glTF" or version != 2 or total_length != len(data):
+        raise RuntimeError("Exported file is not a valid GLB 2.0 container")
+    chunk_length, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != 0x4E4F534A or 20 + chunk_length > len(data):
+        raise RuntimeError("GLB is missing its JSON chunk")
+    return json.loads(data[20:20 + chunk_length].decode("utf-8").rstrip(" \t\r\n\0"))
+
+
+def matrix_rows(matrix):
+    return [[float(matrix[row][column]) for column in range(4)] for row in range(4)]
+
+
+def export():
+    if not BLEND_PATH.is_file():
+        raise FileNotFoundError(BLEND_PATH)
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(CONFIG_PATH)
+
+    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    expected_bones = {bone["name"] for bone in config["bones"]}
+    expected_parents = {bone["name"]: bone["parent"] for bone in config["bones"]}
+    bpy.ops.wm.open_mainfile(filepath=str(BLEND_PATH))
+
+    if not hasattr(bpy.ops.export_scene, "gltf"):
+        try:
+            bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
+        except Exception as exc:
+            raise RuntimeError("Blender glTF 2.0 exporter is unavailable") from exc
+    if not hasattr(bpy.ops.export_scene, "gltf"):
+        raise RuntimeError("Blender glTF 2.0 exporter is still unavailable after add-on enable")
+
+    armatures = [obj for obj in bpy.data.objects if obj.type == "ARMATURE"]
+    if not armatures:
+        raise RuntimeError("The human Blender file contains no armature object")
+
+    ranked = sorted(
+        armatures,
+        key=lambda obj: len(expected_bones.intersection({bone.name for bone in obj.data.bones})),
+        reverse=True,
+    )
+    armature = ranked[0]
+    actual_bones = {bone.name for bone in armature.data.bones}
+    missing = sorted(expected_bones - actual_bones)
+    if missing:
+        raise RuntimeError(
+            "The authored armature does not contain all controller bones: " + ", ".join(missing)
+        )
+
+    hierarchy_mismatches = []
+    for bone_name, expected_parent in expected_parents.items():
+        actual_parent = armature.data.bones[bone_name].parent
+        actual_parent_name = actual_parent.name if actual_parent else None
+        if actual_parent_name != expected_parent:
+            hierarchy_mismatches.append(
+                f"{bone_name}: expected parent {expected_parent!r}, got {actual_parent_name!r}"
+            )
+    if hierarchy_mismatches:
+        raise RuntimeError(
+            "The authored armature hierarchy differs from controller.json: "
+            + "; ".join(hierarchy_mismatches)
+        )
+
+    meshes = [
+        obj for obj in bpy.data.objects
+        if obj.type == "MESH"
+        and any(
+            modifier.type == "ARMATURE" and modifier.object == armature
+            for modifier in obj.modifiers
+        )
+    ]
+    if not meshes:
+        raise RuntimeError("No mesh object is bound to the selected human armature")
+
+    active_object = bpy.context.object
+    if active_object and active_object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    armature.select_set(True)
+    for obj in meshes:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = armature
+
+    operator = bpy.ops.export_scene.gltf
+    available = set(operator.get_rna_type().properties.keys())
+    options = {
+        "filepath": str(OUTPUT_PATH),
+        "export_format": "GLB",
+        "use_selection": True,
+        "export_skins": True,
+        "export_def_bones": False,
+        "export_rest_position_armature": True,
+        "export_leaf_bone": False,
+        "export_animations": False,
+        "export_yup": False,
+        "export_apply": False,
+        "export_cameras": False,
+        "export_lights": False,
+        "export_materials": "EXPORT",
+        "export_image_format": "AUTO",
+    }
+    kwargs = {key: value for key, value in options.items() if key in available}
+    required = {"filepath", "export_format", "use_selection", "export_skins"}
+    unsupported = sorted(required - set(kwargs))
+    if unsupported:
+        raise RuntimeError("Blender exporter lacks required options: " + ", ".join(unsupported))
+    result = operator(**kwargs)
+    if "FINISHED" not in result or not OUTPUT_PATH.is_file():
+        raise RuntimeError(f"Blender glTF export did not finish successfully: {result}")
+
+    gltf = read_glb_json(OUTPUT_PATH)
+    node_names = {node.get("name") for node in gltf.get("nodes", []) if node.get("name")}
+    missing_nodes = sorted(expected_bones - node_names)
+    if missing_nodes:
+        raise RuntimeError(
+            "Exported GLB is missing controller bone nodes: " + ", ".join(missing_nodes)
+        )
+    if not gltf.get("skins"):
+        raise RuntimeError("Exported GLB contains no glTF skin; the model would not deform")
+
+    manifest = {
+        "schema_version": 1,
+        "blender_version": bpy.app.version_string,
+        "source_blend": str(BLEND_PATH.relative_to(ROOT)).replace("\\", "/"),
+        "output_glb": str(OUTPUT_PATH.relative_to(ROOT)).replace("\\", "/"),
+        "glb_bytes": OUTPUT_PATH.stat().st_size,
+        "armature_object": armature.name,
+        "mesh_objects": [obj.name for obj in meshes],
+        "expected_controller_bones": sorted(expected_bones),
+        "armature_bones": [
+            {
+                "name": bone.name,
+                "parent": bone.parent.name if bone.parent else None,
+                "use_deform": bool(bone.use_deform),
+                "head_local": [float(value) for value in bone.head_local],
+                "tail_local": [float(value) for value in bone.tail_local],
+                "matrix_local_rows": matrix_rows(bone.matrix_local),
+            }
+            for bone in armature.data.bones
+        ],
+        "gltf_nodes": [
+            {
+                "name": node.get("name"),
+                "translation": node.get("translation"),
+                "rotation": node.get("rotation"),
+                "scale": node.get("scale"),
+                "children": node.get("children", []),
+            }
+            for node in gltf.get("nodes", [])
+            if node.get("name") in expected_bones
+        ],
+        "skin_joint_counts": [len(skin.get("joints", [])) for skin in gltf["skins"]],
+    }
+    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(
+        "Human model export complete: "
+        f"{OUTPUT_PATH} ({manifest['glb_bytes']} bytes), "
+        f"{len(manifest['gltf_nodes'])} mapped glTF bone nodes"
+    )
+
+
+if __name__ == "__main__":
+    export()

@@ -6,13 +6,18 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use avian3d::{
-    math::{AdjustPrecision as _, AsF32 as _},
+    math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
         Collider, CustomPositionIntegration, MoveAndSlide,
         MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody, SpatialQueryFilter,
     },
 };
-use bevy::{math::{DVec3, Mat4}, prelude::*};
+use bevy::{
+    gltf::prelude::GltfAssetLabel,
+    math::{DVec3, Mat4},
+    prelude::*,
+    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance},
+};
 use serde::Deserialize;
 
 use crate::{
@@ -28,6 +33,18 @@ struct PlayerCharacter;
 
 #[derive(Component)]
 struct PlayerCameraCrosshair;
+
+#[derive(Component)]
+struct ModelRigRoot {
+    player: Entity,
+    handle: Handle<WorldAsset>,
+    resolved: bool,
+}
+
+#[derive(Component)]
+struct ProceduralRigRoot {
+    player: Entity,
+}
 
 #[derive(Component)]
 struct RigBone {
@@ -63,6 +80,7 @@ struct ControllerConfig {
     player: PlayerSettings,
     camera: FollowCameraSettings,
     crosshair: CrosshairSettings,
+    model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
     root_motion: RootMotionSettings,
@@ -78,6 +96,7 @@ struct ControllerFile {
     player: PlayerSettings,
     camera: FollowCameraSettings,
     crosshair: CrosshairSettings,
+    model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
     root_motion: RootMotionSettings,
@@ -94,6 +113,7 @@ impl Default for ControllerFile {
             player: defaults.player,
             camera: defaults.camera,
             crosshair: defaults.crosshair,
+            model: defaults.model,
             input: defaults.input,
             locomotion: defaults.locomotion,
             root_motion: defaults.root_motion,
@@ -119,7 +139,7 @@ impl Default for PlayerSettings {
         Self {
             spawn_position_m: [0.0, 0.0, 0.0],
             capsule_radius_m: 0.32,
-            capsule_height_m: 1.72,
+            capsule_height_m: 2.0,
             gravity_m_s2: 9.81,
             turn_smoothing: 14.0,
         }
@@ -160,6 +180,26 @@ struct CrosshairSettings {
 impl Default for CrosshairSettings {
     fn default() -> Self {
         Self { size_px: 5.0, color_srgba: [1.0, 1.0, 1.0, 1.0] }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModelSettings {
+    enabled: bool,
+    gltf_scene_path: String,
+    use_procedural_fallback: bool,
+}
+
+impl Default for ModelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gltf_scene_path: "models/entities/human/human.glb".to_owned(),
+            use_procedural_fallback: true,
+        }
     }
 }
 
@@ -308,6 +348,7 @@ struct RootMotionSettings {
     root_bone: String,
     rig_space_rotation_degrees_xyz: [f32; 3],
     foot_bones: Vec<String>,
+    foot_local_points: BTreeMap<String, [f32; 3]>,
     infer_for_clips: Vec<String>,
     forward_axis: [f32; 3],
     up_axis: [f32; 3],
@@ -328,7 +369,11 @@ impl Default for RootMotionSettings {
         Self {
             root_bone: "Root".to_owned(),
             rig_space_rotation_degrees_xyz: [-90.0, 0.0, 0.0],
-            foot_bones: vec!["Knee_L".to_owned(), "Knee_R".to_owned()],
+            foot_bones: vec!["Leg_L".to_owned(), "Leg_R".to_owned()],
+            foot_local_points: [
+                ("Leg_L".to_owned(), [0.0, 0.375, 0.0]),
+                ("Leg_R".to_owned(), [0.0, 0.375, 0.0]),
+            ].into_iter().collect(),
             infer_for_clips: vec!["walk".to_owned(), "run".to_owned()],
             forward_axis: [0.0, 0.0, -1.0],
             up_axis: [0.0, 1.0, 0.0],
@@ -418,10 +463,10 @@ impl Default for ControllerConfig {
             bone("Head", Some("Chest")),
             bone("Thigh_R", Some("Root")),
             bone("Leg_R", Some("Thigh_R")),
-            bone("Knee_R", Some("Leg_R")),
+            bone("Knee_R", Some("Thigh_R")),
             bone("Thigh_L", Some("Root")),
             bone("Leg_L", Some("Thigh_L")),
-            bone("Knee_L", Some("Leg_L")),
+            bone("Knee_L", Some("Thigh_L")),
             bone("Shoulder_R", Some("Chest")),
             bone("Arm_R", Some("Shoulder_R")),
             bone("Elbow_R", Some("Arm_R")),
@@ -452,6 +497,7 @@ impl Default for ControllerConfig {
             player: PlayerSettings::default(),
             camera: FollowCameraSettings::default(),
             crosshair: CrosshairSettings::default(),
+            model: ModelSettings::default(),
             input: InputSettings::default(),
             locomotion: LocomotionSettings::default(),
             root_motion: RootMotionSettings::default(),
@@ -499,6 +545,7 @@ impl ControllerConfig {
             player: file.player,
             camera: file.camera,
             crosshair: file.crosshair,
+            model: file.model,
             input: file.input,
             locomotion: file.locomotion,
             root_motion: file.root_motion,
@@ -539,6 +586,13 @@ impl ControllerConfig {
                 && self.camera.position_smoothing.is_finite()
                 && self.camera.position_smoothing > 0.0,
             "camera settings are invalid"
+        );
+        ensure!(
+            self.model.gltf_scene_path.ends_with(".glb")
+                && !self.model.gltf_scene_path.starts_with('/')
+                && !self.model.gltf_scene_path.split('/').any(|part| part == "..")
+                && !self.model.gltf_scene_path.trim().is_empty(),
+            "model.gltf_scene_path must be a relative .glb path inside the assets directory"
         );
         ensure!(
             self.crosshair.size_px.is_finite()
@@ -660,9 +714,29 @@ impl ControllerConfig {
                 ensure!(bone_names.contains(parent.as_str()), "bone '{}' references missing parent '{}'", bone.name, parent);
             }
         }
+        ensure!(
+            self.root_motion.foot_local_points.len() == self.root_motion.foot_bones.len(),
+            "root_motion.foot_local_points must contain exactly one endpoint for each foot bone"
+        );
         for name in &self.root_motion.foot_bones {
-            ensure!(bone_names.contains(name.as_str()), "root_motion foot bone '{}' is not declared in bones", name);
+            ensure!(
+                bone_names.contains(name.as_str()),
+                "root_motion foot bone '{}' is not declared in bones",
+                name
+            );
+            let point = self.root_motion.foot_local_points.get(name).ok_or_else(|| {
+                anyhow::anyhow!("root_motion.foot_local_points is missing '{}'", name)
+            })?;
+            ensure!(
+                point.iter().all(|value| value.is_finite()),
+                "root_motion foot endpoint for '{}' contains a non-finite coordinate",
+                name
+            );
         }
+        ensure!(
+            self.root_motion.foot_local_points.keys().all(|name| self.root_motion.foot_bones.contains(name)),
+            "root_motion.foot_local_points contains an endpoint for an unconfigured foot bone"
+        );
         for aim in &self.head_aim.bones {
             ensure!(bone_names.contains(aim.name.as_str()), "head_aim bone '{}' is not declared in bones", aim.name);
             ensure!(aim.weight.is_finite() && (0.0..=1.0).contains(&aim.weight), "head_aim weight for '{}' must be in [0, 1]", aim.name);
@@ -1016,11 +1090,15 @@ fn infer_root_motion_from_feet(
             if !determinant.is_finite() || determinant.abs() <= 1.0e-6 {
                 return None;
             }
+            let foot_local_point = Vec3::from_array(*settings.foot_local_points.get(foot_name)?);
             let foot_in_root = root_matrix
                 .inverse()
-                .transform_point3(foot_matrix.transform_point3(Vec3::ZERO));
-            let root_rotation = root_matrix.to_scale_rotation_translation().1;
-            positions.push(rig_space * root_rotation * foot_in_root);
+                .transform_point3(foot_matrix.transform_point3(foot_local_point));
+            let root_bind_rotation = clip.tracks.get(root_name)?
+                .sample(clip.tracks.get(root_name)?.times[0])
+                .rotation;
+            let root_local_to_character = rig_space * root_bind_rotation;
+            positions.push(root_local_to_character * foot_in_root);
         }
         foot_positions.insert(foot_name.clone(), positions);
     }
@@ -1210,6 +1288,7 @@ impl Plugin for EntityPlugin {
                 (
                     update_player_controller,
                     move_player_with_root_motion,
+                    bind_authored_model,
                     animate_bones,
                     apply_head_aim,
                     follow_camera,
@@ -1228,6 +1307,7 @@ fn spawn_player(
     animations: Res<AnimationLibrary>,
     cameras: Query<&FreeFlyCamera>,
     origin: Res<WorldOrigin>,
+    asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -1293,6 +1373,36 @@ fn spawn_player(
         ChildOf(player),
     )).id();
 
+    let procedural_root = commands.spawn((
+        Name::new("Human Procedural Rig"),
+        ProceduralRigRoot { player },
+        Transform::IDENTITY,
+        if config.model.use_procedural_fallback {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        },
+        ChildOf(rig_space),
+    )).id();
+
+    if config.model.enabled {
+        let model_handle = asset_server.load::<WorldAsset>(
+            GltfAssetLabel::Scene(0).from_asset(config.model.gltf_scene_path.as_str()),
+        );
+        commands.spawn((
+            Name::new("Human Authored GLB"),
+            ModelRigRoot {
+                player,
+                handle: model_handle.clone(),
+                resolved: false,
+            },
+            WorldAssetRoot(model_handle),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            ChildOf(rig_space),
+        ));
+    }
+
     let mut bone_entities = HashMap::<String, Entity>::new();
     let mut pending_bones = config.bones.iter().collect::<Vec<_>>();
     while !pending_bones.is_empty() {
@@ -1306,7 +1416,7 @@ fn spawn_player(
         let parent = bone.parent.as_ref()
             .and_then(|parent| bone_entities.get(parent))
             .copied()
-            .unwrap_or(rig_space);
+            .unwrap_or(procedural_root);
         let entity = commands.spawn((
             Name::new(bone.name.clone()),
             RigBone { player, name: bone.name.clone(), rest_transform: Transform::IDENTITY },
@@ -1537,7 +1647,7 @@ fn update_player_controller(
 
 fn move_player_with_root_motion(
     mut players: Query<(Entity, &Collider, &mut Transform, &mut RootMotionIntent, &mut PlayerMotion), With<PlayerKinematicController>>,
-    mut move_and_slide: MoveAndSlide,
+    move_and_slide: MoveAndSlide,
     time: Res<Time>,
     config: Res<ControllerConfig>,
 ) {
@@ -1553,17 +1663,98 @@ fn move_player_with_root_motion(
         let requested_velocity = requested_root_velocity + Vec3::Y * motion.vertical_speed;
         let output = move_and_slide.move_and_slide(
             collider,
-            transform.translation.adjust_precision(),
-            transform.rotation.adjust_precision(),
-            requested_velocity.adjust_precision(),
+            transform.translation.real(),
+            transform.rotation,
+            requested_velocity,
             delta,
             &MoveAndSlideConfig::default(),
             &SpatialQueryFilter::from_excluded_entities([entity]),
             |_| MoveAndSlideHitResponse::Accept,
         );
         transform.translation = output.position.f32();
-        motion.vertical_speed = output.projected_velocity.f32().y;
+        motion.vertical_speed = output.projected_velocity.y;
         intent.0 = Vec3::ZERO;
+    }
+}
+
+fn bind_authored_model(
+    mut commands: Commands,
+    config: Res<ControllerConfig>,
+    asset_server: Res<AssetServer>,
+    children: Query<&Children>,
+    named_nodes: Query<(&Name, &Transform), Without<RigBone>>,
+    mut models: Query<(Entity, &mut ModelRigRoot, Option<&WorldInstance>, &mut Visibility)>,
+    mut procedural_roots: Query<(&ProceduralRigRoot, &mut Visibility)>,
+) {
+    for (model_entity, mut model, instance, mut model_visibility) in &mut models {
+        if model.resolved {
+            continue;
+        }
+
+        if let Some(LoadState::Failed(error)) = asset_server.get_load_state(model.handle.id()) {
+            model.resolved = true;
+            *model_visibility = Visibility::Hidden;
+            warn!("Human GLB '{}' failed to load: {error}", config.model.gltf_scene_path);
+            continue;
+        }
+        if instance.is_none() {
+            continue;
+        }
+
+        let expected = config.bones.iter()
+            .map(|bone| bone.name.as_str())
+            .collect::<HashSet<_>>();
+        let mut found = HashMap::<String, (Entity, Transform)>::new();
+        let mut pending = Vec::new();
+        if let Ok(root_children) = children.get(model_entity) {
+            pending.extend(root_children.iter().copied());
+        }
+        while let Some(entity) = pending.pop() {
+            if let Ok((name, transform)) = named_nodes.get(entity) {
+                let bone_name = name.as_str();
+                if expected.contains(bone_name) {
+                    found.entry(bone_name.to_owned())
+                        .or_insert((entity, *transform));
+                }
+            }
+            if let Ok(nested) = children.get(entity) {
+                pending.extend(nested.iter().copied());
+            }
+        }
+
+        let missing = expected.iter()
+            .filter(|name| !found.contains_key(**name))
+            .copied()
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            model.resolved = true;
+            *model_visibility = Visibility::Hidden;
+            warn!(
+                "Human GLB '{}' is missing controller bone nodes [{}]; using procedural fallback.",
+                config.model.gltf_scene_path,
+                missing.join(", ")
+            );
+            continue;
+        }
+
+        for (name, (entity, rest_transform)) in found {
+            commands.entity(entity).insert(RigBone {
+                player: model.player,
+                name,
+                rest_transform,
+            });
+        }
+        model.resolved = true;
+        *model_visibility = Visibility::Visible;
+        for (procedural_root, mut visibility) in &mut procedural_roots {
+            if procedural_root.player == model.player {
+                *visibility = Visibility::Hidden;
+            }
+        }
+        info!(
+            "Bound {} authored human GLB skeleton nodes; procedural visual hidden.",
+            expected.len()
+        );
     }
 }
 
@@ -1589,10 +1780,7 @@ fn animate_bones(
 
         // Authored horizontal root displacement is moved to the character collider exactly once.
         if bone.name == config.root_motion.root_bone
-            && matches!(
-                clip.root_motion.source,
-                RootMotionSource::Authored | RootMotionSource::FootContacts
-            )
+            && clip.root_motion.source == RootMotionSource::Authored
         {
             let initial = track.sample(track.times[0]).translation;
             let up = Vec3::from_array(config.root_motion.up_axis).normalize();

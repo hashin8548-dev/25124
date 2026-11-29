@@ -3,7 +3,7 @@
   "player": {
     "spawn_position_m": [0.0, 0.0, 0.0],
     "capsule_radius_m": 0.32,
-    "capsule_height_m": 1.72,
+    "capsule_height_m": 2.0,
     "gravity_m_s2": 9.81,
     "turn_smoothing": 14.0
   },
@@ -14,6 +14,11 @@
     "target_height_m": 1.35,
     "fov_degrees": 76.0,
     "position_smoothing": 12.0
+  },
+  "model": {
+    "enabled": true,
+    "gltf_scene_path": "models/entities/human/human.glb",
+    "use_procedural_fallback": true
   },
   "crosshair": {
     "size_px": 5.0,
@@ -66,7 +71,11 @@
   "root_motion": {
     "root_bone": "Root",
     "rig_space_rotation_degrees_xyz": [-90.0, 0.0, 0.0],
-    "foot_bones": ["Knee_L", "Knee_R"],
+    "foot_bones": ["Leg_L", "Leg_R"],
+    "foot_local_points": {
+      "Leg_L": [0.0, 0.375, 0.0],
+      "Leg_R": [0.0, 0.375, 0.0]
+    },
     "infer_for_clips": ["walk", "run"],
     "forward_axis": [0.0, 0.0, -1.0],
     "up_axis": [0.0, 1.0, 0.0],
@@ -101,10 +110,10 @@
     { "name": "Head", "parent": "Chest" },
     { "name": "Thigh_R", "parent": "Root" },
     { "name": "Leg_R", "parent": "Thigh_R" },
-    { "name": "Knee_R", "parent": "Leg_R" },
+    { "name": "Knee_R", "parent": "Thigh_R" },
     { "name": "Thigh_L", "parent": "Root" },
     { "name": "Leg_L", "parent": "Thigh_L" },
-    { "name": "Knee_L", "parent": "Leg_L" },
+    { "name": "Knee_L", "parent": "Thigh_L" },
     { "name": "Shoulder_R", "parent": "Chest" },
     { "name": "Arm_R", "parent": "Shoulder_R" },
     { "name": "Elbow_R", "parent": "Arm_R" },

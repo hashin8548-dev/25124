@@ -1,6 +1,6 @@
 # Human character controller
 
-The human controller is loaded from `data/entity_data/human/controller.json`. Action files are discovered recursively under `data/entity_data/human/actions/`; each JSON file is keyed by its filename (without `.json`). The configured locomotion actions must be named by the values of `locomotion.idle_clip`, `walk_clip`, and `run_clip`.
+The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. The configured idle, walk and run clip names must resolve during player spawn.
 
 ## Controls and camera
 
@@ -10,40 +10,54 @@ The human controller is loaded from `data/entity_data/human/controller.json`. Ac
 | Shift + W / A / S / D | Run relative to camera yaw |
 | Mouse | Rotate camera aim in yaw and pitch |
 
-Gameplay has no camera-translation controls. In Simulation the mouse is captured; the camera follows behind and to the right of the character. The central white crosshair is UI-only and does not change movement direction.
+Simulation has no camera-translation controls. Mouse look is independent from travel direction. The camera follows behind and slightly to the right of the character; a small white crosshair is rendered at screen center.
 
 ## Direction policy
 
-`locomotion.sectors` defines the angular sectors used to classify normalized input vectors. Each sector name must have entries in both `walk_sectors` and `run_sectors`.
+locomotion.sectors defines the angular sectors used to classify the normalized input vector. Every sector name must have entries in both walk_sectors and run_sectors.
 
-Each `MovementRule` independently controls:
+Each MovementRule independently controls:
 
-- `reverse_playback`: play the selected action backwards (used by reverse walking).
-- `face_opposite_travel`: turn the body opposite the travel vector (used by reverse walking, so the character's back faces the target direction).
-- `track_camera_aim`: allow the neck/chest/head aim distribution to follow camera yaw and pitch.
+- reverse_playback: reverse the selected clip (used for backward and reverse-diagonal walking).
+- face_opposite_travel: face the character opposite the travel vector (the back faces the travel target).
+- track_camera_aim: permit the weighted torso/chest/head chain to follow camera yaw and pitch.
 
-The supplied policy keeps camera aim for forward and forward-diagonal movement. Side movement turns the body toward travel and disables camera tracking. Walking backward and backward-diagonally reverses the walk action and faces opposite travel while the head tracks the camera. Running in side/backward sectors faces the travel direction and disables camera tracking.
+The supplied policy keeps camera aim for forward and forward-diagonal movement. Side movement faces travel and disables camera tracking. Backward walking reverses the walk clip and faces opposite travel while the head can still follow the camera. Backward/side running faces the travel direction and disables camera tracking.
 
-The rig uses local `-Z` as its forward direction and local `+Y` as up. The camera and body yaw calculations use that same convention; reverse playback, body facing, and root-motion displacement therefore agree on the meaning of forward/backward.
+## Authored model and skeleton
+
+The authored model is assets/models/entities/human/human.blend; the source FBX is retained alongside it. The armature is Character_Rig and has 20 deform bones whose names match the action JSON tracks. The rig hierarchy follows the Blender source exactly: Root; torso/chest/head and arm chains; and, on each side, Thigh with sibling Leg and Knee bones.
+
+Bevy loads models/entities/human/human.glb#Scene0 through the Bevy 0.20 glTF 2.0 loader. The controller binds animation tracks to scene nodes by exact bone name. It waits until the WorldAssetRoot has produced its WorldInstance, then checks the full configured bone map before enabling the authored model. Missing nodes or load failures leave the procedural proxy visible and log the cause. The proxy can be disabled separately with model.use_procedural_fallback.
+
+The GLB intentionally preserves the Blender source coordinate basis (export_yup=false). root_motion.rig_space_rotation_degrees_xyz applies the -90-degree X conversion from source Z-up to Bevy Y-up; the source rig's Root bind rotation is accounted for separately when converting root-space foot trajectories. The source forward direction is configured as local -Z in character space.
+
+### Rebuild the GLB
+
+The repository contains scripts/export_human_glb.py and .github/workflows/export-human-model.yml. The workflow runs Blender 5.3.0, the Blender version used to save the checked-in project, with a verified SHA-256 archive. It selects the authored armature and only meshes skinned to it, exports a GLB without duplicating animation data, then validates the GLB container, skin, and all controller bone node names. It also writes human_model_manifest.json with the armature hierarchy and exported node transforms.
+
+To export locally, run this from the repository root in PowerShell:
+
+    & 'C:\Program Files\Blender Foundation\Blender 5.3\blender.exe' --background --python scripts/export_human_glb.py
+
+The workflow reruns on changes to the source blend, exporter, or controller schema and commits the resulting GLB and manifest. Do not hand-edit the generated manifest; rerun the exporter after editing the source model.
 
 ## Runtime root motion
 
-At startup, every action JSON is parsed and a root-motion curve is cached per clip.
+At startup, each valid action file is parsed and a root-motion curve is cached.
 
-1. Meaningful authored horizontal root displacement takes precedence. That displacement is removed from the rendered root pose before being applied to the character collider, preventing double movement while preserving vertical root bob.
-2. In-place synthesis is limited to the clip names listed in `root_motion.infer_for_clips`. The shipped list contains `walk` and `run`; idle, gesture, and other clips do not receive synthesized locomotion.
-3. The runtime evaluates the configured terminal foot-bone trajectories in root space. Low-foot samples with bounded vertical speed estimate forward travel from the opposite movement of a planted foot. Centered cyclic differences include the loop boundary.
-4. Inference is rejected unless each foot track closes at the loop boundary, enough contact samples pass the configured thresholds, forward speed is plausible, velocity variation is bounded, and total cycle displacement is sufficient. Rejected clips retain stationary horizontal root motion rather than receiving an invented trajectory.
-5. The animation-derived displacement is passed to Avian3D `MoveAndSlide`. There is no independent horizontal velocity or code-driven position translation; the only separate velocity term is vertical gravity. Collisions constrain the requested animation displacement.
+1. Meaningful authored horizontal root displacement takes priority. It is transferred to the character collider and removed from the rendered root pose exactly once; vertical bob remains in the animation.
+2. In-place reconstruction is limited to root_motion.infer_for_clips. The supplied allowlist is walk and run; idle, gestures and one-shot actions are never assigned synthetic locomotion.
+3. The runtime evaluates configured foot-bone endpoints in Root space. The source model's foot endpoint is the tail of each Leg_L/R bone, represented by foot_local_points ([0, 0.375, 0] in source bone-local meters). Low-foot samples with bounded vertical speed estimate root speed from the opposite movement of a planted foot. Centered cyclic derivatives include the loop boundary.
+4. A clip is rejected unless each configured foot trajectory closes at the cycle boundary, enough stance samples pass the thresholds, speed is plausible, velocity variation is bounded, and the cycle displacement is sufficient. Rejected clips retain stationary horizontal root motion rather than receiving an invented trajectory.
+5. The animation-derived displacement is passed to Avian3D MoveAndSlide. There is no independent horizontal velocity or code-driven translation; gravity is the only separate velocity term. Collision constraints can shorten or redirect the animation displacement.
 
-The inference parameters are explicit: `root_bone`, `rig_space_rotation_degrees_xyz`, `foot_bones`, `forward_axis`, `up_axis`, contact thresholds, speed bounds, cycle-closure tolerance, and confidence limits. The supplied rig data is converted from its source orientation by a configurable -90-degree X parent rotation. If the source model or export settings change, validate the bone hierarchy, forward axis, and rest orientation against that source rig.
+Inference parameters are data-driven: the root bone and source-to-player basis, foot bones and endpoint offsets, forward/up axes, eligible clips, contact thresholds, speed bounds, cycle-closure tolerance and confidence limits.
 
-## Rig and appearance
+## Head aim
 
-The `bones` section defines the named hierarchy used to evaluate action tracks. `head_aim.bones` distributes camera aim over the configured torso/chest/head chain using per-bone weights, local-space axes, smoothing, and yaw/pitch limits.
-
-The current branch contains `.blend` and `.fbx` source files, but no glTF/GLB asset. Bevy's built-in scene loader accepts glTF 2.0; it does not directly load Blender or FBX source files. Until a skinned glTF/GLB export and its skeleton mapping are added, the controller spawns a data-configured procedural visual made from primitive mesh parts attached to the named rig bones. The avatar is therefore playable and animated, but it is not yet rendering the original authored skinned mesh.
+head_aim.bones distributes aim over configured torso/chest/head bones. Each bone has an independent weight; local yaw/pitch axes, smoothing, yaw limit, and up/down pitch limits are configurable. Camera transforms are not derived from head transforms, preventing feedback.
 
 ## Validation
 
-Run `./scripts/validate.ps1` on a machine with the repository's Rust toolchain and Windows build dependencies. The repository validation script checks formatting, all-target compilation, tests, and Clippy with warnings denied.
+Run ./scripts/validate.ps1 on Windows with the repository's Rust toolchain to check formatting, all-target compilation, tests and Clippy with warnings denied. The model export workflow separately validates the GLB and skeleton map.

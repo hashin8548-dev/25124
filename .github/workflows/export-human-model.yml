@@ -1,0 +1,61 @@
+name: Export Human Character GLB
+
+on:
+  push:
+    branches:
+      - entity-foundation
+    paths:
+      - "assets/models/entities/human/human.blend"
+      - "scripts/export_human_glb.py"
+      - "data/entity_data/human/controller.json"
+      - ".github/workflows/export-human-model.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: human-model-export-entity-foundation
+  cancel-in-progress: true
+
+jobs:
+  export-human:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: entity-foundation
+
+      - name: Install Blender 5.3.0 and verify archive
+        run: |
+          set -euo pipefail
+          VERSION=5.3.0
+          BASE="https://download.blender.org/release/Blender5.3"
+          ARCHIVE="blender-${VERSION}-linux-x64.tar.xz"
+          curl --fail --location --retry 3 "$BASE/$ARCHIVE" --output "/tmp/$ARCHIVE"
+          curl --fail --location --retry 3 "$BASE/blender-${VERSION}.sha256" --output "/tmp/blender-${VERSION}.sha256"
+          cd /tmp
+          grep " $ARCHIVE$" "blender-${VERSION}.sha256" | sha256sum --check -
+          tar -xf "$ARCHIVE"
+          echo "/tmp/blender-${VERSION}-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Export and validate the authored human rig
+        run: |
+          blender --version
+          blender --background --factory-startup --python scripts/export_human_glb.py
+          test -s assets/models/entities/human/human.glb
+          test -s assets/models/entities/human/human_model_manifest.json
+
+      - name: Commit generated GLB and rig manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/models/entities/human/human.glb assets/models/entities/human/human_model_manifest.json
+          if git diff --cached --quiet; then
+            echo "The checked-in GLB and manifest are already current."
+            exit 0
+          fi
+          git commit -m "Export authored human rig to GLB"
+          git push origin HEAD:entity-foundation
