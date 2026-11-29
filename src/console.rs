@@ -132,6 +132,7 @@ fn push_output(state: &mut ConsoleState, line: impl Into<String>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_console_keyboard(
     mut keyboard: MessageReader<KeyboardInput>,
     mode: Res<State<AppMode>>,
@@ -263,7 +264,7 @@ fn execute_tickrate_command<'a>(
             1.0 / fixed_time.timestep().as_secs_f64()
         ),
         (Some("reset"), None, None) => {
-            let hz = f64::from(config.engine.physics.fixed_hz);
+            let hz = config.engine.physics.fixed_hz;
             fixed_time.set_timestep_hz(hz);
             format!("Physics tick rate reset to {hz:.1} Hz.")
         }
