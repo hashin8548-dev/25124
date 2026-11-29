@@ -48,13 +48,19 @@ impl fmt::Display for GridError {
             Self::NonFiniteGridOrigin => formatter.write_str("absolute grid origin must be finite"),
             Self::NonFiniteWorldPosition => formatter.write_str("world position must be finite"),
             Self::CoordinateOutOfRange { axis } => {
-                write!(formatter, "grid coordinate on axis {axis} exceeds the i64 range")
+                write!(
+                    formatter,
+                    "grid coordinate on axis {axis} exceeds the i64 range"
+                )
             }
             Self::CoordinateOverflow => {
                 formatter.write_str("grid coordinate arithmetic overflowed")
             }
             Self::WorldPositionOutOfRange { axis } => {
-                write!(formatter, "world-space cell position on axis {axis} is not finite")
+                write!(
+                    formatter,
+                    "world-space cell position on axis {axis} is not finite"
+                )
             }
             Self::WorldPositionPrecisionExhausted { axis } => write!(
                 formatter,
@@ -173,10 +179,7 @@ impl GridSpec {
             }
         }
 
-        Ok(GridCellBounds {
-            min,
-            max_exclusive,
-        })
+        Ok(GridCellBounds { min, max_exclusive })
     }
 
     /// Snaps an absolute world-space position to the nearest grid lattice point.
@@ -184,10 +187,7 @@ impl GridSpec {
     /// Half-way ties are rounded away from zero relative to the configured grid origin.
     /// This is intentionally distinct from world_to_cell, which uses floor and returns
     /// the cell containing the position.
-    pub fn snap_world_position(
-        self,
-        absolute_world_position: DVec3,
-    ) -> Result<DVec3, GridError> {
+    pub fn snap_world_position(self, absolute_world_position: DVec3) -> Result<DVec3, GridError> {
         if !absolute_world_position.is_finite() {
             return Err(GridError::NonFiniteWorldPosition);
         }
@@ -274,7 +274,9 @@ mod tests {
             GridCoord::new(1, 2, 3)
         );
         assert_eq!(
-            grid().world_to_cell(DVec3::new(-0.25, -0.5, -0.75)).unwrap(),
+            grid()
+                .world_to_cell(DVec3::new(-0.25, -0.5, -0.75))
+                .unwrap(),
             GridCoord::new(-1, -2, -3)
         );
         assert_eq!(grid().world_to_cell(DVec3::ZERO).unwrap(), GridCoord::ZERO);
@@ -405,11 +407,15 @@ mod tests {
     #[test]
     fn large_positions_are_supported_until_the_i64_cell_range_is_exceeded() {
         assert_eq!(
-            grid().world_to_cell(DVec3::new(1.0e12, -1.0e12, 0.0)).unwrap(),
+            grid()
+                .world_to_cell(DVec3::new(1.0e12, -1.0e12, 0.0))
+                .unwrap(),
             GridCoord::new(4_000_000_000_000, -4_000_000_000_000, 0)
         );
         assert_eq!(
-            grid().world_to_cell(DVec3::new(3.0e18, 0.0, 0.0)).unwrap_err(),
+            grid()
+                .world_to_cell(DVec3::new(3.0e18, 0.0, 0.0))
+                .unwrap_err(),
             GridError::CoordinateOutOfRange { axis: 0 }
         );
     }
