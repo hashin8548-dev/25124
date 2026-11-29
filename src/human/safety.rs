@@ -199,10 +199,9 @@ fn measure_action_deviation(
 
     let mut result = PoseDeviation::default();
     if let (Some(root), Some(root_target)) = (bodies.get("Root"), sampled.get("Root")) {
-        let desired_root = (heading
-            * player.idle_root_rotation_engine.inverse()
-            * root_target.rotation_engine)
-            .normalize();
+        let desired_root =
+            (heading * player.idle_root_rotation_engine.inverse() * root_target.rotation_engine)
+                .normalize();
         result.max_joint_angle_rad = quaternion_angle(root.transform.rotation, desired_root);
     }
     for child_name in player.bodies.keys().filter(|name| name.as_str() != "Root") {
