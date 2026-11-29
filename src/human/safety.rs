@@ -253,11 +253,7 @@ fn rigid_body_state_is_finite(
 }
 
 fn measured_body_is_finite(body: &MeasuredBody) -> bool {
-    rigid_body_state_is_finite(
-        &body.transform,
-        body.linear_velocity,
-        body.angular_velocity,
-    )
+    rigid_body_state_is_finite(&body.transform, body.linear_velocity, body.angular_velocity)
 }
 
 fn capture_checkpoint(
@@ -350,7 +346,10 @@ pub(super) fn monitor_human_action(
         runtime.interruption_reason = Some(HumanInterruptionReason::MissingPhysicsBody);
         return;
     }
-    if body_states.values().any(|body| !measured_body_is_finite(body)) {
+    if body_states
+        .values()
+        .any(|body| !measured_body_is_finite(body))
+    {
         runtime.mode = HumanControlMode::Ragdoll;
         runtime.interrupted_action = Some(action_state.action_name.clone());
         runtime.interruption_reason = Some(HumanInterruptionReason::NonFinitePhysicsState);
@@ -654,7 +653,7 @@ pub(super) fn apply_human_recovery(
 mod tests {
     use super::{
         HumanInterruptionReason, JointMotorTuning, PoseDeviation, quaternion_angle,
-        root_rotation_pd_torque, root_translation_pd_force, rigid_body_state_is_finite,
+        rigid_body_state_is_finite, root_rotation_pd_torque, root_translation_pd_force,
         update_deviation_timer,
     };
     use crate::human::HumanActionSafetySettings;
