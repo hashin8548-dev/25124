@@ -84,6 +84,23 @@ pub(crate) fn sample_surface_height(
     generation::sample_surface_height(generation, world_x, world_z)
 }
 
+pub(crate) fn sample_surface_block_id(
+    config: &RuntimeConfig,
+    world_x: f64,
+    world_z: f64,
+    excavation_depth_m: f32,
+    cell_size_m: f64,
+) -> Option<String> {
+    let generation = config.world.generation.as_ref()?;
+    generation::sample_surface_block_id(
+        generation,
+        world_x,
+        world_z,
+        excavation_depth_m,
+        cell_size_m,
+    )
+}
+
 /// The chunk stream requires several independent Bevy resources and query sets.
 #[allow(clippy::too_many_arguments)]
 fn stream_terrain_chunks(
@@ -438,8 +455,9 @@ fn build_terrain_meshes(
 
     for z in 0..SAMPLE_EDGE {
         for x in 0..SAMPLE_EDGE {
+            let excavation = averaged_vertex_excavation(data, x, z, block_world);
             let overlay = averaged_vertex_overlay(data, x, z, block_world, config);
-            heights[z * SAMPLE_EDGE + x] = data.height_sample(x, z) + overlay;
+            heights[z * SAMPLE_EDGE + x] = data.height_sample(x, z) - excavation + overlay;
         }
     }
 
@@ -475,7 +493,10 @@ fn build_terrain_meshes(
             let cell_x = data.start_cell[0] + x as i64;
             let cell_z = data.start_cell[1] + z as i64;
             let biome = &parameters.biomes[data.biome_sample(x, z)];
-            let generated_block_id = if data.material_sample(x, z) == 1 {
+            let excavated_depth = block_world.excavation_depth(cell_x, cell_z);
+            let generated_block_id = if data.material_sample(x, z) == 1
+                || excavated_depth >= data.soil_depth_sample(x, z)
+            {
                 biome.rock_block_id.as_str()
             } else {
                 biome.surface_block_id.as_str()
@@ -560,6 +581,25 @@ fn world_aligned_uv(
         (chunk_origin_x.rem_euclid(period) + local_x) as f32,
         (chunk_origin_z.rem_euclid(period) + local_z) as f32,
     ]
+}
+
+fn averaged_vertex_excavation(
+    data: &TerrainChunkData,
+    sample_x: usize,
+    sample_z: usize,
+    block_world: &BlockWorld,
+) -> f32 {
+    // Match the vertex's four adjacent faces so neighboring excavations form one continuous
+    // surface and normals remain stable across chunk edges.
+    let cell_x = data.start_cell[0] + sample_x as i64 - 2;
+    let cell_z = data.start_cell[1] + sample_z as i64 - 2;
+    let depths = [
+        block_world.excavation_depth(cell_x, cell_z),
+        block_world.excavation_depth(cell_x + 1, cell_z),
+        block_world.excavation_depth(cell_x, cell_z + 1),
+        block_world.excavation_depth(cell_x + 1, cell_z + 1),
+    ];
+    depths.iter().sum::<f32>() * 0.25
 }
 
 fn averaged_vertex_overlay(

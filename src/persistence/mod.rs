@@ -1,6 +1,9 @@
 mod state;
 
-pub use state::{PersistedBlockCell, PersistedBodyState, PersistedFragmentState, WorldStateFile};
+pub use state::{
+    PersistedBlockCell, PersistedBodyState, PersistedFragmentState, PersistedTerrainExcavation,
+    WorldStateFile,
+};
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -122,6 +125,7 @@ fn save_world_on_f5(
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
     snapshot.block_cells = block_world.to_persisted_cells();
+    snapshot.block_excavations = block_world.to_persisted_excavations();
     snapshot.block_inventory = block_world.to_persisted_inventory();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
@@ -154,9 +158,10 @@ fn save_world_on_f5(
     match snapshot.write_atomic(&target.state_path) {
         Ok(()) => {
             let message = format!(
-                "Saved {} body states and {} fragments.",
+                "Saved {} body states, {} fragments, and {} excavated terrain columns.",
                 snapshot.bodies.len(),
-                snapshot.fragments.len()
+                snapshot.fragments.len(),
+                snapshot.block_excavations.len()
             );
             info!(
                 "{message} {} damage records saved to '{}'",

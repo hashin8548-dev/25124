@@ -67,6 +67,8 @@ pub(super) struct TerrainChunkData {
     pub biome_indices: Vec<u8>,
     /// Per-face material flag: 0 = biome surface block, 1 = biome exposed-rock block.
     pub surface_materials: Vec<u8>,
+    /// Computed soil thickness for each face, used to expose bedrock after excavation.
+    pub soil_depths_m: Vec<f32>,
 }
 
 impl TerrainChunkData {
@@ -80,6 +82,10 @@ impl TerrainChunkData {
 
     pub fn biome_sample(&self, x: usize, z: usize) -> usize {
         usize::from(self.biome_indices[z * FACE_EDGE + x])
+    }
+
+    pub fn soil_depth_sample(&self, x: usize, z: usize) -> f32 {
+        self.soil_depths_m[z * FACE_EDGE + x]
     }
 }
 
@@ -112,6 +118,7 @@ pub(super) fn generate_chunk(
 
     let mut biome_indices = vec![0_u8; FACE_EDGE * FACE_EDGE];
     let mut surface_materials = vec![0_u8; FACE_EDGE * FACE_EDGE];
+    let mut soil_depths_m = vec![0.0_f32; FACE_EDGE * FACE_EDGE];
     for z in 0..FACE_EDGE {
         for x in 0..FACE_EDGE {
             let world_x = origin.x + (start_x + x as i64) as f64 * cell_size + cell_size * 0.5;
@@ -126,7 +133,7 @@ pub(super) fn generate_chunk(
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
             let climate = climate_fields(&parameters, world_x, world_z, surface_height);
             let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
-            let rock = exposed_rock(
+            let (rock, soil_depth) = exposed_rock(
                 &parameters,
                 world_x,
                 world_z,
@@ -137,6 +144,7 @@ pub(super) fn generate_chunk(
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
             surface_materials[index] = u8::from(rock);
+            soil_depths_m[index] = soil_depth;
         }
     }
 
@@ -146,6 +154,7 @@ pub(super) fn generate_chunk(
         heights,
         biome_indices,
         surface_materials,
+        soil_depths_m,
     })
 }
 
@@ -156,6 +165,52 @@ pub(crate) fn sample_surface_height(
 ) -> Option<f64> {
     let parameters = TerrainParameters::from_generation(generation)?;
     Some(f64::from(terrain_height(&parameters, world_x, world_z)))
+}
+
+/// Resolve the natural material at a column's current excavation depth.
+/// Steep or naturally thin-soil faces start as rock; digging through the stored soil depth
+/// exposes the biome's rock block without relying on a visual-only material switch.
+pub(crate) fn sample_surface_block_id(
+    generation: &WorldGeneration,
+    world_x: f64,
+    world_z: f64,
+    excavation_depth_m: f32,
+    cell_size_m: f64,
+) -> Option<String> {
+    let parameters = TerrainParameters::from_generation(generation)?;
+    if !excavation_depth_m.is_finite()
+        || excavation_depth_m < 0.0
+        || !cell_size_m.is_finite()
+        || cell_size_m <= 0.0
+    {
+        return None;
+    }
+
+    let surface_height = terrain_height(&parameters, world_x, world_z);
+    let before_x = terrain_height(&parameters, world_x - cell_size_m, world_z);
+    let after_x = terrain_height(&parameters, world_x + cell_size_m, world_z);
+    let before_z = terrain_height(&parameters, world_x, world_z - cell_size_m);
+    let after_z = terrain_height(&parameters, world_x, world_z + cell_size_m);
+    let slope_x = (after_x - before_x) / (2.0 * cell_size_m as f32);
+    let slope_z = (after_z - before_z) / (2.0 * cell_size_m as f32);
+    let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
+    let climate = climate_fields(&parameters, world_x, world_z, surface_height);
+    let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
+    let biome = &parameters.biomes[biome_index];
+    let (naturally_exposed_rock, soil_depth_m) = exposed_rock(
+        &parameters,
+        world_x,
+        world_z,
+        surface_height,
+        slope,
+        climate,
+    );
+    let block_id = if naturally_exposed_rock || excavation_depth_m >= soil_depth_m {
+        &biome.rock_block_id
+    } else {
+        &biome.surface_block_id
+    };
+    Some(block_id.clone())
 }
 
 fn terrain_height(parameters: &TerrainParameters<'_>, x: f64, z: f64) -> f32 {
@@ -452,7 +507,7 @@ fn exposed_rock(
     surface_height: f32,
     slope: f32,
     climate: (f32, f32),
-) -> bool {
+) -> (bool, f32) {
     let foliage = octave_noise(
         parameters.seed ^ 0x94D0_49BB_1331_11EB,
         x,
@@ -477,9 +532,10 @@ fn exposed_rock(
         .clamp(0.1, 8.0);
     let cliff_scale = cliff_scale.max(0.25);
     let cliff_threshold = 0.78 / cliff_scale;
-    slope > cliff_threshold
+    let exposed = slope > cliff_threshold
         || (slope > 0.34 / cliff_scale && rock_patch > 0.47)
-        || (soil_depth < 0.48 && rock_patch > -0.12)
+        || (soil_depth < 0.48 && rock_patch > -0.12);
+    (exposed, soil_depth)
 }
 
 fn octave_noise(seed: u64, x: f64, z: f64, scales: &[f64], amplitudes: &[f32]) -> f32 {
@@ -686,6 +742,52 @@ mod tests {
         assert_eq!(a.heights, b.heights);
         assert_eq!(a.biome_indices, b.biome_indices);
         assert_eq!(a.surface_materials, b.surface_materials);
+        assert_eq!(a.soil_depths_m, b.soil_depths_m);
+    }
+
+    #[test]
+    fn generated_chunk_stores_bounded_soil_depth_for_every_face() {
+        let data = generate_chunk(
+            [0, 0],
+            params(),
+            GridSpec::new(0.25, DVec3::ZERO).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(data.soil_depths_m.len(), FACE_EDGE * FACE_EDGE);
+        assert!(
+            data.soil_depths_m
+                .iter()
+                .all(|depth| (0.1..=8.0).contains(depth))
+        );
+    }
+
+    #[test]
+    fn sample_surface_material_reveals_rock_after_soil_is_removed() {
+        let mut source = params();
+        source.height_amplitude_m = 0.0;
+        source.cliff_strength = 0.0;
+        for biome in source.biomes.to_mut() {
+            biome.soil_depth_m = 8.0;
+        }
+        let generation = WorldGeneration::NaturalTerrain {
+            seed: source.seed,
+            biomes: source.biomes.to_vec(),
+            chunk_size_cells: 128,
+            base_height_m: source.base_height_m,
+            height_amplitude_m: source.height_amplitude_m,
+            cliff_strength: source.cliff_strength,
+            erosion_strength: source.erosion_strength,
+        };
+
+        assert_eq!(
+            sample_surface_block_id(&generation, 0.0, 0.0, 0.0, 0.25).as_deref(),
+            Some("dirt")
+        );
+        assert_eq!(
+            sample_surface_block_id(&generation, 0.0, 0.0, 8.0, 0.25).as_deref(),
+            Some("stone")
+        );
     }
 
     #[test]
