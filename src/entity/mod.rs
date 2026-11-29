@@ -15,6 +15,7 @@ use avian3d::{
 use bevy::{
     asset::{AssetPath, LoadState},
     gltf::prelude::GltfAssetLabel,
+    input::mouse::MouseMotion,
     math::{DVec3, Mat4},
     prelude::*,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady},
@@ -1542,6 +1543,11 @@ struct HumanSmokeTest {
     movement_start: Option<Vec3>,
     walk_distance_m: f32,
     run_distance_m: f32,
+    mouse_aim_start: Option<Vec2>,
+    mouse_aim_start_position: Option<Vec3>,
+    mouse_aim_body_yaw: f32,
+    mouse_yaw_delta_rad: f32,
+    mouse_pitch_delta_rad: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -1717,6 +1723,7 @@ enum HumanSmokeStage {
     #[default]
     AwaitAuthoredRig,
     Movement,
+    MouseAim,
     Verify,
 }
 
@@ -1791,9 +1798,11 @@ fn begin_human_smoke_movement(
 fn run_human_smoke_test(
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    runtime: Res<RuntimeConfig>,
     menu: Res<MenuState>,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse_motion: MessageWriter<MouseMotion>,
     players: Query<(Entity, &Transform, &AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<&RigBone>,
@@ -2040,9 +2049,126 @@ fn run_human_smoke_test(
                         track_camera_aim: false,
                     },
                 );
-                state.stage = HumanSmokeStage::Verify;
+                let Some((_, camera)) = cameras.iter().next() else {
+                    report_human_smoke_failure(
+                        "third-person camera was not present before mouse-look verification",
+                        &mut exit,
+                    );
+                    return;
+                };
+                state.mouse_aim_start = Some(Vec2::new(camera.yaw_radians, camera.pitch_radians));
+                state.mouse_aim_start_position = Some(player_transform.translation);
+                state.mouse_aim_body_yaw = clock.body_yaw;
+                state.stage = HumanSmokeStage::MouseAim;
                 state.stage_elapsed = 0.0;
+                // Send an actual Bevy MouseMotion message. The regular input accumulator and
+                // camera system must consume it on the following frame.
+                mouse_motion.write(MouseMotion {
+                    delta: Vec2::new(80.0, -40.0),
+                });
             }
+        }
+        HumanSmokeStage::MouseAim => {
+            let (Some(start_aim), Some(start_position), Some((_, camera))) = (
+                state.mouse_aim_start,
+                state.mouse_aim_start_position,
+                cameras.iter().next(),
+            ) else {
+                report_human_smoke_failure(
+                    "mouse-look verification lost its camera or starting state",
+                    &mut exit,
+                );
+                return;
+            };
+
+            let sensitivity = runtime.engine.camera.mouse_radians_per_pixel;
+            let expected_yaw_delta = -80.0 * sensitivity;
+            let expected_pitch_delta = 40.0 * sensitivity;
+            let yaw_delta = shortest_angle(start_aim.x, camera.yaw_radians);
+            let pitch_delta = camera.pitch_radians - start_aim.y;
+            let yaw_error = (yaw_delta - expected_yaw_delta).abs();
+            let pitch_error = (pitch_delta - expected_pitch_delta).abs();
+            if yaw_error > 0.015 || pitch_error > 0.015 {
+                if state.stage_elapsed > 1.0 {
+                    report_human_smoke_failure(
+                        &format!(
+                            "MouseMotion did not update independent camera yaw/pitch (yaw_error={yaw_error:.4}, pitch_error={pitch_error:.4})"
+                        ),
+                        &mut exit,
+                    );
+                }
+                return;
+            }
+            if state.stage_elapsed < 0.6 {
+                return;
+            }
+
+            let body_yaw_error = shortest_angle(state.mouse_aim_body_yaw, clock.body_yaw).abs();
+            if body_yaw_error > 0.01 {
+                report_human_smoke_failure(
+                    &format!(
+                        "mouse look changed player body orientation instead of camera aim (yaw_error_deg={:.2})",
+                        body_yaw_error.to_degrees()
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            let horizontal_player_delta = Vec2::new(
+                player_transform.translation.x - start_position.x,
+                player_transform.translation.z - start_position.z,
+            )
+            .length();
+            if horizontal_player_delta > 0.02 {
+                report_human_smoke_failure(
+                    &format!(
+                        "mouse look introduced player translation while idle ({horizontal_player_delta:.4} m)"
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            if !clock.track_camera_aim {
+                report_human_smoke_failure(
+                    "idle did not restore independent head tracking after movement",
+                    &mut exit,
+                );
+                return;
+            }
+            let expected_aim = Vec2::new(
+                shortest_angle(clock.body_yaw, camera.yaw_radians).clamp(
+                    -config.head_aim.max_yaw_degrees.to_radians(),
+                    config.head_aim.max_yaw_degrees.to_radians(),
+                ),
+                camera.pitch_radians.clamp(
+                    -config.head_aim.max_pitch_down_degrees.to_radians(),
+                    config.head_aim.max_pitch_up_degrees.to_radians(),
+                ),
+            );
+            let aim_error = motion.aim_angles.distance(expected_aim);
+            if aim_error > 0.20 {
+                report_human_smoke_failure(
+                    &format!(
+                        "head aim did not follow mouse-driven camera yaw/pitch (aim_error_deg={:.2})",
+                        aim_error.to_degrees()
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            state.mouse_yaw_delta_rad = yaw_delta;
+            state.mouse_pitch_delta_rad = pitch_delta;
+            println!(
+                "HUMAN_SMOKE_STAGE=mouse_look yaw_delta_deg={:.2} pitch_delta_deg={:.2} aim_error_deg={:.2}",
+                yaw_delta.to_degrees(),
+                pitch_delta.to_degrees(),
+                aim_error.to_degrees()
+            );
+            state.stage = HumanSmokeStage::Verify;
+            state.stage_elapsed = 0.0;
         }
         HumanSmokeStage::Verify => {
             if state.stage_elapsed < 0.3 {
@@ -2087,11 +2213,13 @@ fn run_human_smoke_test(
             }
 
             println!(
-                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} direction_cases={}",
+                "HUMAN_SMOKE_SUCCESS player_y={:.3} walk_m={:.3} run_m={:.3} camera_distance_m={camera_distance:.3} direction_cases={} mouse_yaw_delta_deg={:.2} mouse_pitch_delta_deg={:.2}",
                 player_transform.translation.y,
                 state.walk_distance_m,
                 state.run_distance_m,
-                state.movement_case_index
+                state.movement_case_index,
+                state.mouse_yaw_delta_rad.to_degrees(),
+                state.mouse_pitch_delta_rad.to_degrees()
             );
             exit.write(AppExit::Success);
         }
