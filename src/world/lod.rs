@@ -38,17 +38,34 @@ pub(crate) struct ChunkLodVisual {
     pub(crate) fallback_on_damage: bool,
 }
 
+#[derive(SystemParam)]
+struct ChunkLodSystemParam<'w, 's> {
+    mode: Res<'w, State<AppMode>>,
+    config: Res<'w, RuntimeConfig>,
+    grid: Res<'w, GridSpec>,
+    world_origin: Res<'w, WorldOrigin>,
+    camera: Query<
+        'w,
+        's,
+        (&'static Transform, &'static Camera, &'static Projection),
+        With<FreeFlyCamera>,
+    >,
+    journal: Res<'w, DestructionJournal>,
+}
+
 pub(super) fn update_chunk_lod(
-    mode: Res<State<AppMode>>,
-    config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    world_origin: Res<WorldOrigin>,
-    camera: Query<(&Transform, &Camera, &Projection), With<FreeFlyCamera>>,
-    journal: Res<DestructionJournal>,
+    mut params: ChunkLodSystemParam<'_, '_>,
     mut selection_cache: Local<HashMap<String, u8>>,
     mut effective_region_size_m: Local<f64>,
     mut visuals: Query<(&mut ChunkLodVisual, &mut Visibility)>,
 ) {
+    let mode = &params.mode;
+    let config = &params.config;
+    let grid = &params.grid;
+    let world_origin = &params.world_origin;
+    let camera = &mut params.camera;
+    let journal = &params.journal;
+
     if *mode.get() != AppMode::Simulation {
         return;
     }
@@ -188,37 +205,37 @@ pub(super) fn update_chunk_lod(
             continue;
         }
 
-        let projected_scale = if projection_valid {
-            projected_error_scale(
-                decision.center_absolute,
-                decision.half_extents,
-                camera_absolute,
-                camera_forward,
-                viewport_height_px,
-                tan_half_fov_y,
-                near_clip_m,
-            )
-        } else {
-            // Without a valid viewport/projection, use the distance-band fallback and avoid
-            // hiding geometry while the camera target is being initialized.
-            0.0
-        };
+        if !projection_valid {
+            decision.target_level = Some(0);
+            selection_cache.insert(chunk_id.clone(), 0);
+            continue;
+        }
+
+        let projected_scale = projected_error_scale(
+            decision.center_absolute,
+            decision.half_extents,
+            camera_absolute,
+            camera_forward,
+            viewport_height_px,
+            tan_half_fov_y,
+            near_clip_m,
+        );
         let previous_level = selection_cache
             .get(chunk_id)
             .copied()
             .or(decision.current_level);
-        decision.target_level = select_lod_level(
-            decision.distance_m,
-            decision.near_distance_m,
-            decision.mid_distance_m,
-            decision.far_distance_m,
-            decision.unload_distance_m,
-            decision.max_level,
+        decision.target_level = select_lod_level(LodSelectionParams {
+            distance_m: decision.distance_m,
+            near_distance_m: decision.near_distance_m,
+            mid_distance_m: decision.mid_distance_m,
+            far_distance_m: decision.far_distance_m,
+            unload_distance_m: decision.unload_distance_m,
+            max_level: decision.max_level,
             base_geometric_error_m,
-            projected_scale,
-            f64::from(streaming.lod_max_screen_error_px),
+            projected_error_scale: projected_scale,
+            max_screen_error_px: f64::from(streaming.lod_max_screen_error_px),
             previous_level,
-        );
+        });
         if let Some(level) = decision.target_level {
             selection_cache.insert(chunk_id.clone(), level);
         } else {
@@ -310,7 +327,8 @@ fn projected_error_scale(
     viewport_height_px / (2.0 * view_depth * tan_half_fov_y)
 }
 
-fn select_lod_level(
+#[derive(Clone, Copy)]
+struct LodSelectionParams {
     distance_m: f64,
     near_distance_m: f64,
     mid_distance_m: f64,
@@ -321,7 +339,21 @@ fn select_lod_level(
     projected_error_scale: f64,
     max_screen_error_px: f64,
     previous_level: Option<u8>,
-) -> Option<u8> {
+}
+
+fn select_lod_level(params: LodSelectionParams) -> Option<u8> {
+    let LodSelectionParams {
+        distance_m,
+        near_distance_m,
+        mid_distance_m,
+        far_distance_m,
+        unload_distance_m,
+        max_level,
+        base_geometric_error_m,
+        projected_error_scale,
+        max_screen_error_px,
+        previous_level,
+    } = params;
     if distance_m > unload_distance_m {
         return None;
     }
@@ -908,7 +940,8 @@ fn lod_level_is_visible(
 #[cfg(test)]
 mod tests {
     use super::{
-        ChunkLodVisual, body_lod_visibility, distance_to_aabb, enforce_neighbor_lod_step,
+        ChunkLodVisual, LodSelectionParams, body_lod_visibility, distance_to_aabb,
+        enforce_neighbor_lod_step,
         far_platform_camera_cell, far_platform_local_translation, flat_platform_lod_frontier,
         flat_platform_lod_rectangles, lod_level_is_visible, lod_quality_matches,
         lod_visual_is_visible, projected_error_scale, select_lod_level,
@@ -949,20 +982,38 @@ mod tests {
 
     #[test]
     fn screen_space_lod_selection_respects_pixel_error_and_hysteresis() {
+        let base = LodSelectionParams {
+            distance_m: 30.0,
+            near_distance_m: 10.0,
+            mid_distance_m: 20.0,
+            far_distance_m: 30.0,
+            unload_distance_m: 100.0,
+            max_level: 3,
+            base_geometric_error_m: 0.1,
+            projected_error_scale: 5.0,
+            max_screen_error_px: 2.0,
+            previous_level: None,
+        };
+
+        assert_eq!(select_lod_level(base), Some(2));
         assert_eq!(
-            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, None),
+            select_lod_level(LodSelectionParams { previous_level: Some(1), ..base }),
             Some(2)
         );
         assert_eq!(
-            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, Some(1)),
+            select_lod_level(LodSelectionParams {
+                projected_error_scale: 11.0,
+                previous_level: Some(2),
+                ..base
+            }),
             Some(2)
         );
         assert_eq!(
-            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 11.0, 2.0, Some(2)),
-            Some(2)
-        );
-        assert_eq!(
-            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 12.0, 2.0, Some(2)),
+            select_lod_level(LodSelectionParams {
+                projected_error_scale: 12.0,
+                previous_level: Some(2),
+                ..base
+            }),
             Some(1)
         );
     }
