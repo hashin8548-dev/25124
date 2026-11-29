@@ -284,6 +284,7 @@
     "self_collision_enabled": true,
     "self_collision_overlap_margin_m": 0.005,
     "balance": {
+      "com_correction_enabled": false,
       "enabled": true,
       "foot_forward_offset_m": 0.18,
       "foot_backward_offset_m": 0.07,
