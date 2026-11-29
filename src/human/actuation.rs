@@ -241,7 +241,8 @@ pub fn drive_human_action_pose(
         1.0
     };
 
-    let wall_grip_force = if !hold_idle_pose && action_state.wall_grip_active
+    let wall_grip_force = if !hold_idle_pose
+        && action_state.wall_grip_active
         && action_state.wall_grip_normal.is_finite()
         && action_state.wall_grip_normal.length_squared() > 0.9
     {
