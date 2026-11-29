@@ -1541,7 +1541,10 @@ impl AnimationLibrary {
                 name
             );
             if config.excluded_actions.contains(&name) {
-                info!("Ignoring excluded human action '{}' (source file retained).", name);
+                info!(
+                    "Ignoring excluded human action '{}' (source file retained).",
+                    name
+                );
                 continue;
             }
             let content = match fs::read_to_string(&path) {
@@ -6272,8 +6275,12 @@ mod tests {
 
         assert!(can_request_ground_jump(true, false, true, true, false, 0.0));
         assert!(!can_request_ground_jump(true, true, true, true, false, 0.0));
-        assert!(!can_request_ground_jump(true, false, false, true, false, 0.0));
-        assert!(!can_request_ground_jump(false, false, true, true, false, 0.0));
+        assert!(!can_request_ground_jump(
+            true, false, false, true, false, 0.0
+        ));
+        assert!(!can_request_ground_jump(
+            false, false, true, true, false, 0.0
+        ));
     }
 
     #[test]
