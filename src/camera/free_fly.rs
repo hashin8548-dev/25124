@@ -1,11 +1,17 @@
 use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    camera::{Exposure, Hdr},
+    core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
+    light::AtmosphereEnvironmentMapLight,
     math::DVec3,
+    pbr::{AtmosphereMode, AtmosphereSettings},
+    post_process::bloom::Bloom,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
-use crate::{config::RuntimeConfig, world::WorldOrigin};
+use crate::{config::RuntimeConfig, environment::CloudRenderSettings, world::WorldOrigin};
 
 #[derive(Component, Debug)]
 pub struct FreeFlyCamera {
@@ -22,8 +28,27 @@ pub(super) fn spawn_camera(
     let yaw = camera.yaw_degrees.to_radians();
     let pitch = camera.pitch_degrees.to_radians();
 
+    let atmosphere_settings = AtmosphereSettings {
+        rendering_method: AtmosphereMode::Raymarched,
+        sky_max_samples: 64,
+        ..default()
+    };
+
     commands.spawn((
         Camera3d::default(),
+        Hdr,
+        Projection::Perspective(PerspectiveProjection {
+            far: camera.far_clip_distance_m,
+            ..default()
+        }),
+        CloudRenderSettings::default(),
+        atmosphere_settings,
+        Msaa::Off,
+        TemporalAntiAliasing::default(),
+        AtmosphereEnvironmentMapLight::default(),
+        Exposure { ev100: 13.0 },
+        Tonemapping::AcesFitted,
+        Bloom::NATURAL,
         FreeFlyCamera {
             yaw_radians: yaw,
             pitch_radians: pitch,

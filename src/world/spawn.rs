@@ -17,7 +17,8 @@ use crate::{
         PersistentObjectId, WorldStateFile,
     },
     physics::{
-        DestructibleBody, DestructibleBodySpec, RollingResistance, VoxelBondSpec, spawn_voxel_bond,
+        AerodynamicProperties, DestructibleBody, DestructibleBodySpec, RollingResistance,
+        VoxelBondSpec, spawn_voxel_bond,
     },
     world::{
         ChunkMembership,
@@ -909,6 +910,12 @@ fn spawn_body(
         ) {
             entity.insert(rolling);
         }
+        if let Some(aerodynamics) = AerodynamicProperties::from_collider(
+            &definition.collider,
+            definition.aerodynamics.as_ref(),
+        ) {
+            entity.insert(aerodynamics);
+        }
     }
 
     if let Some(ccd) = &definition.swept_ccd {
@@ -1051,6 +1058,11 @@ fn spawn_saved_fragment(
         1.0,
     ) {
         entity.insert(rolling);
+    }
+    if let Some(aerodynamics) =
+        AerodynamicProperties::from_collider(&definition.collider, definition.aerodynamics.as_ref())
+    {
+        entity.insert(aerodynamics);
     }
     let entity_id = entity.id();
     add_visual(

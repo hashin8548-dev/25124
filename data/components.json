@@ -36,6 +36,10 @@
         "perceptual_roughness": 0.28,
         "metallic": 0.82,
         "alpha_mode": "opaque"
+      },
+      "aerodynamics": {
+        "drag_coefficient": 1.05,
+        "maximum_force_n": 30000
       }
     },
     "primitive.timber_crate": {
@@ -69,6 +73,10 @@
         "perceptual_roughness": 0.86,
         "metallic": 0,
         "alpha_mode": "opaque"
+      },
+      "aerodynamics": {
+        "drag_coefficient": 1.05,
+        "maximum_force_n": 30000
       }
     },
     "primitive.rubber_sphere": {
@@ -91,6 +99,10 @@
         "perceptual_roughness": 0.48,
         "metallic": 0.02,
         "alpha_mode": "opaque"
+      },
+      "aerodynamics": {
+        "drag_coefficient": 0.47,
+        "maximum_force_n": 30000
       }
     },
     "block.concrete": {
@@ -131,7 +143,7 @@
         "shear_strength_pa": 2000000,
         "bending_strength_pa": 4000000,
         "torsional_strength_pa": 2000000,
-        "damage_rate_per_s": 2.0
+        "damage_rate_per_s": 2
       }
     },
     "block.structural_timber": {
@@ -166,6 +178,10 @@
         "perceptual_roughness": 0.86,
         "metallic": 0,
         "alpha_mode": "opaque"
+      },
+      "aerodynamics": {
+        "drag_coefficient": 1.05,
+        "maximum_force_n": 30000
       }
     },
     "block.bedrock": {
