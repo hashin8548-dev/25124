@@ -3043,7 +3043,7 @@ fn update_player_controller(
         ),
         With<PlayerCharacter>,
     >,
-    bones: Query<(&RigBone, &Transform)>,
+    bones: Query<(&RigBone, &Transform), Without<PlayerCharacter>>,
 ) {
     let Some(camera) = cameras.iter().next() else {
         return;
@@ -4071,6 +4071,58 @@ mod tests {
                 "transition duration {invalid_duration} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn transition_snapshot_removes_the_previous_head_aim_offset() {
+        let config = ControllerConfig::default();
+        let clock = AnimationClock {
+            clip: "walk".to_owned(),
+            phase: 0.2,
+            reverse: false,
+            track_camera_aim: true,
+            body_yaw: 0.0,
+            transition_from_clip: None,
+            transition_from_phase: 0.0,
+            transition_from_reverse: false,
+            transition_from_pose: HashMap::new(),
+            transition_elapsed_s: 0.0,
+            transition_from_root_velocity_local: Vec3::ZERO,
+            last_root_velocity_local: Vec3::ZERO,
+        };
+        let motion = PlayerMotion {
+            vertical_speed: 0.0,
+            aim_angles: Vec2::new(0.35, -0.2),
+        };
+        let base_rotation = Quat::from_rotation_y(0.4);
+        let head_weight = config
+            .head_aim
+            .bones
+            .iter()
+            .find(|entry| entry.name == "Head")
+            .unwrap()
+            .weight;
+        let yaw = Quat::from_axis_angle(
+            Vec3::from_array(config.head_aim.yaw_axis).normalize(),
+            motion.aim_angles.x * head_weight,
+        );
+        let pitch = Quat::from_axis_angle(
+            Vec3::from_array(config.head_aim.pitch_axis).normalize(),
+            motion.aim_angles.y * head_weight,
+        );
+        let visible_pose = Transform::from_rotation(base_rotation * yaw * pitch);
+
+        let snapshot = remove_head_aim_from_pose(
+            &config,
+            &clock,
+            &motion,
+            "Head",
+            visible_pose,
+        );
+        assert!(
+            snapshot.rotation.dot(base_rotation).abs() > 0.9999,
+            "the captured source pose must not contain head aim twice during a cross-fade"
+        );
     }
 
     #[test]
