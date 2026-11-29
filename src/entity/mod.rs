@@ -2714,7 +2714,7 @@ fn run_human_smoke_test(
 
             if state.mouse_aim_start.is_none() || state.mouse_aim_start_position.is_none() {
                 let transition_active =
-                    animation_transition_is_active(&clock, config.locomotion.transition_duration_s);
+                    animation_transition_is_active(clock, config.locomotion.transition_duration_s);
                 let idle_clip_selected = clock.clip == config.locomotion.idle_clip;
                 if transition_active
                     || !idle_clip_selected
