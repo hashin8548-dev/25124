@@ -2424,10 +2424,7 @@ fn run_human_smoke_test(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
-    players: Query<
-        (Entity, &Transform, &AnimationClock, &PlayerMotion),
-        With<PlayerCharacter>,
-    >,
+    players: Query<(Entity, &Transform, &AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
