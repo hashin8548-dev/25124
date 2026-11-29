@@ -1743,7 +1743,14 @@ mod tests {
             FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4
         );
         assert_eq!(first.2.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE);
-        assert!(first.0.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != 92));
+        assert!(
+            first
+                .0
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] != 92)
+        );
         assert!(first.2.iter().min() < first.2.iter().max());
         assert!(
             first
