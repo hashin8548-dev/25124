@@ -121,3 +121,57 @@ jobs:
           fi
           git commit -m "Export authored human rig to GLB"
           git push origin HEAD:entity-foundation
+
+  runtime-human-smoke:
+    name: Headless human gameplay smoke test
+    needs: export-human
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out exported source and model
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: entity-foundation
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Linux Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: human-runtime-smoke-linux
+
+      - name: Install software Vulkan and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1
+
+      - name: Build the real application
+        run: cargo build --locked --bin physics_sandbox --profile ci
+
+      - name: Run human gameplay smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/human-gameplay-smoke.log"
+          RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
+          mkdir -p "$RUNTIME_DIR"
+          chmod 700 "$RUNTIME_DIR"
+
+          set +e
+          timeout --signal=TERM 75s xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" \
+            env XDG_RUNTIME_DIR="$RUNTIME_DIR" WGPU_BACKEND=vulkan LIBGL_ALWAYS_SOFTWARE=1 \
+              RUST_LOG=info,wgpu_core=warn,wgpu_hal=warn,naga=warn \
+              ./target/ci/physics_sandbox --human-smoke-test >"$LOG" 2>&1
+          STATUS=$?
+          set -e
+
+          cat "$LOG"
+          if ! grep --quiet "HUMAN_SMOKE_SUCCESS" "$LOG"; then
+            echo "Human gameplay smoke test did not reach its success checkpoint (exit $STATUS)." >&2
+            exit 1
+          fi
+          if [ "$STATUS" -ne 0 ]; then
+            echo "Application exited with unexpected status $STATUS after the smoke checkpoint." >&2
+            exit "$STATUS"
+          fi
