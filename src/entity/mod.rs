@@ -2969,7 +2969,6 @@ fn run_human_smoke_test(
                 );
             }
         }
-        }
     }
 }
 
