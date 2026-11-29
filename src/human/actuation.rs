@@ -57,12 +57,18 @@ impl HumanActionState {
     /// Change the sampled action without mutating any source JSON data.
     pub fn select(&mut self, action_name: &str, reverse: bool) {
         if self.action_name != action_name || self.reverse != reverse {
-            self.action_name = action_name.to_owned();
-            self.elapsed_seconds = 0.0;
-            self.reverse = reverse;
-            self.root_motion_anchor_abs = None;
-            self.root_motion_reference_y = None;
+            self.restart(action_name, reverse);
         }
+    }
+
+    /// Restart an action after leaving a non-tracking control mode, even when its name
+    /// matches the interrupted action. Its root-motion anchor must follow the current body.
+    pub fn restart(&mut self, action_name: &str, reverse: bool) {
+        self.action_name = action_name.to_owned();
+        self.elapsed_seconds = 0.0;
+        self.reverse = reverse;
+        self.root_motion_anchor_abs = None;
+        self.root_motion_reference_y = None;
     }
 }
 
@@ -452,7 +458,7 @@ mod tests {
             root_motion_reference_y: Some(0.75),
             ..Default::default()
         };
-        state.select("jump", false);
+        state.restart("jump", false);
 
         assert_eq!(state.action_name, "jump");
         assert_eq!(state.elapsed_seconds, 0.0);
