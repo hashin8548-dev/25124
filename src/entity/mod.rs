@@ -1580,63 +1580,135 @@ impl HumanSmokeMovementCase {
 const HUMAN_SMOKE_MOVEMENT_CASES: [HumanSmokeMovementCase; 12] = [
     HumanSmokeMovementCase {
         name: "forward_walk",
-        forward: true, backward: false, left: false, right: false, running: false,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: true,
+        forward: true,
+        backward: false,
+        left: false,
+        right: false,
+        running: false,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "forward_diagonal_walk",
-        forward: true, backward: false, left: false, right: true, running: false,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: true,
+        forward: true,
+        backward: false,
+        left: false,
+        right: true,
+        running: false,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "right_walk",
-        forward: false, backward: false, left: false, right: true, running: false,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+        forward: false,
+        backward: false,
+        left: false,
+        right: true,
+        running: false,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: false,
     },
     HumanSmokeMovementCase {
         name: "left_walk",
-        forward: false, backward: false, left: true, right: false, running: false,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+        forward: false,
+        backward: false,
+        left: true,
+        right: false,
+        running: false,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: false,
     },
     HumanSmokeMovementCase {
         name: "backward_walk",
-        forward: false, backward: true, left: false, right: false, running: false,
-        reverse_playback: true, face_opposite_travel: true, track_camera_aim: true,
+        forward: false,
+        backward: true,
+        left: false,
+        right: false,
+        running: false,
+        reverse_playback: true,
+        face_opposite_travel: true,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "backward_diagonal_right_walk",
-        forward: false, backward: true, left: false, right: true, running: false,
-        reverse_playback: true, face_opposite_travel: true, track_camera_aim: true,
+        forward: false,
+        backward: true,
+        left: false,
+        right: true,
+        running: false,
+        reverse_playback: true,
+        face_opposite_travel: true,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "backward_diagonal_left_walk",
-        forward: false, backward: true, left: true, right: false, running: false,
-        reverse_playback: true, face_opposite_travel: true, track_camera_aim: true,
+        forward: false,
+        backward: true,
+        left: true,
+        right: false,
+        running: false,
+        reverse_playback: true,
+        face_opposite_travel: true,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "forward_run",
-        forward: true, backward: false, left: false, right: false, running: true,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: true,
+        forward: true,
+        backward: false,
+        left: false,
+        right: false,
+        running: true,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "forward_diagonal_run",
-        forward: true, backward: false, left: false, right: true, running: true,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: true,
+        forward: true,
+        backward: false,
+        left: false,
+        right: true,
+        running: true,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: true,
     },
     HumanSmokeMovementCase {
         name: "right_run",
-        forward: false, backward: false, left: false, right: true, running: true,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+        forward: false,
+        backward: false,
+        left: false,
+        right: true,
+        running: true,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: false,
     },
     HumanSmokeMovementCase {
         name: "backward_run",
-        forward: false, backward: true, left: false, right: false, running: true,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+        forward: false,
+        backward: true,
+        left: false,
+        right: false,
+        running: true,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: false,
     },
     HumanSmokeMovementCase {
         name: "backward_diagonal_run",
-        forward: false, backward: true, left: false, right: true, running: true,
-        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+        forward: false,
+        backward: true,
+        left: false,
+        right: true,
+        running: true,
+        reverse_playback: false,
+        face_opposite_travel: false,
+        track_camera_aim: false,
     },
 ];
 
@@ -1674,10 +1746,7 @@ fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
     exit.write(AppExit::error());
 }
 
-fn apply_human_smoke_case_input(
-    keys: &mut ButtonInput<KeyCode>,
-    movement: HumanSmokeMovementCase,
-) {
+fn apply_human_smoke_case_input(keys: &mut ButtonInput<KeyCode>, movement: HumanSmokeMovementCase) {
     for key in [
         KeyCode::KeyW,
         KeyCode::KeyA,
@@ -1689,11 +1758,21 @@ fn apply_human_smoke_case_input(
         keys.release(key);
     }
 
-    if movement.forward { keys.press(KeyCode::KeyW); }
-    if movement.left { keys.press(KeyCode::KeyA); }
-    if movement.backward { keys.press(KeyCode::KeyS); }
-    if movement.right { keys.press(KeyCode::KeyD); }
-    if movement.running { keys.press(KeyCode::ShiftLeft); }
+    if movement.forward {
+        keys.press(KeyCode::KeyW);
+    }
+    if movement.left {
+        keys.press(KeyCode::KeyA);
+    }
+    if movement.backward {
+        keys.press(KeyCode::KeyS);
+    }
+    if movement.right {
+        keys.press(KeyCode::KeyD);
+    }
+    if movement.running {
+        keys.press(KeyCode::ShiftLeft);
+    }
 }
 
 fn begin_human_smoke_movement(
@@ -1812,9 +1891,14 @@ fn run_human_smoke_test(
             begin_human_smoke_movement(&mut state, &mut keys, player_transform.translation);
         }
         HumanSmokeStage::Movement => {
-            let Some(movement) = HUMAN_SMOKE_MOVEMENT_CASES.get(state.movement_case_index).copied()
+            let Some(movement) = HUMAN_SMOKE_MOVEMENT_CASES
+                .get(state.movement_case_index)
+                .copied()
             else {
-                report_human_smoke_failure("movement scenario index exceeded the smoke-test table", &mut exit);
+                report_human_smoke_failure(
+                    "movement scenario index exceeded the smoke-test table",
+                    &mut exit,
+                );
                 return;
             };
             let expected_clip = movement.expected_clip(&config);
@@ -1826,10 +1910,7 @@ fn run_human_smoke_test(
                     report_human_smoke_failure(
                         &format!(
                             "{} selected unexpected controller state (clip={}, reverse={}, track_aim={})",
-                            movement.name,
-                            clock.clip,
-                            clock.reverse,
-                            clock.track_camera_aim
+                            movement.name, clock.clip, clock.reverse, clock.track_camera_aim
                         ),
                         &mut exit,
                     );
@@ -1854,7 +1935,10 @@ fn run_human_smoke_test(
             let distance = horizontal_delta.length();
             if distance < 0.05 {
                 report_human_smoke_failure(
-                    &format!("{} produced no measurable animation-derived displacement", movement.name),
+                    &format!(
+                        "{} produced no measurable animation-derived displacement",
+                        movement.name
+                    ),
                     &mut exit,
                 );
                 return;
@@ -1868,8 +1952,8 @@ fn run_human_smoke_test(
             let expected_travel = (camera_rotation * Vec3::NEG_Z * movement.input_vector().y
                 + camera_rotation * Vec3::X * movement.input_vector().x)
                 .normalize_or_zero();
-            let actual_travel = Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.y)
-                .normalize_or_zero();
+            let actual_travel =
+                Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.y).normalize_or_zero();
             let travel_alignment = actual_travel.dot(expected_travel);
             if travel_alignment < 0.80 {
                 report_human_smoke_failure(
@@ -1946,8 +2030,14 @@ fn run_human_smoke_test(
                     &mut keys,
                     HumanSmokeMovementCase {
                         name: "idle",
-                        forward: false, backward: false, left: false, right: false, running: false,
-                        reverse_playback: false, face_opposite_travel: false, track_camera_aim: false,
+                        forward: false,
+                        backward: false,
+                        left: false,
+                        right: false,
+                        running: false,
+                        reverse_playback: false,
+                        face_opposite_travel: false,
+                        track_camera_aim: false,
                     },
                 );
                 state.stage = HumanSmokeStage::Verify;
@@ -2785,32 +2875,59 @@ mod tests {
         for sector in ["forward", "forward_right", "forward_left"] {
             let rule = walk.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} walking must play forward");
-            assert!(!rule.face_opposite_travel, "{sector} walking must face travel");
-            assert!(rule.track_camera_aim, "{sector} walking must track camera aim");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} walking must face travel"
+            );
+            assert!(
+                rule.track_camera_aim,
+                "{sector} walking must track camera aim"
+            );
 
             let rule = run.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} running must play forward");
-            assert!(!rule.face_opposite_travel, "{sector} running must face travel");
-            assert!(rule.track_camera_aim, "{sector} running must track camera aim");
+            assert!(
+                !rule.face_opposite_travel,
+                "{sector} running must face travel"
+            );
+            assert!(
+                rule.track_camera_aim,
+                "{sector} running must track camera aim"
+            );
         }
 
         for sector in ["left", "right"] {
             let rule = walk.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} walking must play forward");
             assert!(!rule.face_opposite_travel, "{sector} walking must face travel");
-            assert!(!rule.track_camera_aim, "{sector} walking must stop camera head tracking");
+            assert!(
+                !rule.track_camera_aim,
+                "{sector} walking must stop camera head tracking"
+            );
 
             let rule = run.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} running must play forward");
             assert!(!rule.face_opposite_travel, "{sector} running must face travel");
-            assert!(!rule.track_camera_aim, "{sector} running must stop camera head tracking");
+            assert!(
+                !rule.track_camera_aim,
+                "{sector} running must stop camera head tracking"
+            );
         }
 
         for sector in ["backward", "backward_right", "backward_left"] {
             let rule = walk.get(sector).unwrap();
-            assert!(rule.reverse_playback, "{sector} walking must reverse the walk clip");
-            assert!(rule.face_opposite_travel, "{sector} walking must face opposite travel");
-            assert!(rule.track_camera_aim, "{sector} walking must retain camera head tracking");
+            assert!(
+                rule.reverse_playback,
+                "{sector} walking must reverse the walk clip"
+            );
+            assert!(
+                rule.face_opposite_travel,
+                "{sector} walking must face opposite travel"
+            );
+            assert!(
+                rule.track_camera_aim,
+                "{sector} walking must retain camera head tracking"
+            );
 
             let rule = run.get(sector).unwrap();
             assert!(!rule.reverse_playback, "{sector} running must play forward");
