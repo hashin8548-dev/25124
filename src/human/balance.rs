@@ -4,6 +4,7 @@ use avian3d::prelude::{
 use bevy::prelude::*;
 
 use super::motion::HumanBalanceMode;
+use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::rig::RigBone;
 use super::{
     HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
@@ -97,12 +98,11 @@ pub(super) fn probe_foot_support(
 pub(super) fn upright_pd_torque(
     root_rotation: Quat,
     root_angular_velocity: Vec3,
-    heading_yaw: f32,
+    target_rotation: Quat,
     stiffness: f32,
     damping: f32,
     max_torque: f32,
 ) -> Vec3 {
-    let target_rotation = Quat::from_rotation_y(heading_yaw);
     let mut error = (target_rotation * root_rotation.inverse()).normalize();
     if error.w < 0.0 {
         error = -error;
@@ -126,6 +126,7 @@ pub(super) fn apply_human_balance(
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
+    runtime: Option<Res<HumanControlRuntime>>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
     let (Some(mut action_state), Some(motions), Some(rig), Some(settings), Some(player)) =
@@ -186,16 +187,58 @@ pub(super) fn apply_human_balance(
     // Upright stabilization is a persistent posture controller, not an action-specific
     // ground reaction. Keep it active during jumps, falls, climbing and safety fallback.
     let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
-    if let Some(root_rotation) = root_rotation {
-        let yaw = if action_state.heading_yaw_radians.is_finite() {
+    let recovering = runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.mode == HumanControlMode::Recovering);
+    if !recovering
+        && let Some(root_rotation) = root_rotation
+    {
+        let heading_yaw = if action_state.heading_yaw_radians.is_finite() {
             action_state.heading_yaw_radians
         } else {
             0.0
         };
+        let heading = Quat::from_rotation_y(heading_yaw);
+        let hold_idle_pose = runtime.as_ref().is_some_and(|runtime| {
+            matches!(
+                runtime.mode,
+                HumanControlMode::AwaitingNewAction | HumanControlMode::Ragdoll
+            )
+        });
+        let target_action_name = if hold_idle_pose {
+            settings.controls.idle.as_str()
+        } else {
+            action_state.action_name.as_str()
+        };
+        let target_rotation = motions
+            .action(target_action_name)
+            .and_then(|action| {
+                let sample_time = if hold_idle_pose {
+                    0.0
+                } else {
+                    action_state.elapsed_seconds
+                };
+                let reverse = !hold_idle_pose && action_state.reverse;
+                rig.sample_engine_body_pose_scaled(
+                    action,
+                    sample_time,
+                    reverse,
+                    settings.stats.frame,
+                )
+                .ok()
+            })
+            .and_then(|pose| pose.get("Root").copied())
+            .map(|root_target| {
+                (heading
+                    * player.idle_root_rotation_engine.inverse()
+                    * root_target.rotation_engine)
+                    .normalize()
+            })
+            .unwrap_or_else(|| Quat::from_rotation_y(heading_yaw));
         let torque = upright_pd_torque(
             root_rotation,
             root_angular_velocity,
-            yaw,
+            target_rotation,
             settings.balance.upright_stiffness_nm_per_rad * strength,
             settings.balance.upright_damping_nm_s_per_rad * strength,
             settings.balance.max_upright_torque_nm * strength,
@@ -256,16 +299,16 @@ mod tests {
         let yaw = 0.6;
         let upright = Quat::from_rotation_y(yaw);
         assert!(
-            super::upright_pd_torque(upright, Vec3::ZERO, yaw, 100.0, 30.0, 80.0,).length()
+            super::upright_pd_torque(upright, Vec3::ZERO, upright, 100.0, 30.0, 80.0,).length()
                 < 1.0e-5
         );
 
         let tilted = upright * Quat::from_rotation_z(0.2);
-        let correction = super::upright_pd_torque(tilted, Vec3::ZERO, yaw, 100.0, 30.0, 80.0);
+        let correction = super::upright_pd_torque(tilted, Vec3::ZERO, upright, 100.0, 30.0, 80.0);
         assert!(correction.length() > 0.0);
         assert!(correction.dot(Vec3::Z) < 0.0);
 
-        let damping = super::upright_pd_torque(upright, Vec3::X, yaw, 100.0, 30.0, 80.0);
+        let damping = super::upright_pd_torque(upright, Vec3::X, upright, 100.0, 30.0, 80.0);
         assert!(damping.x < 0.0);
         assert!(damping.length() <= 80.0);
     }
