@@ -261,35 +261,17 @@ mod tests {
     fn upright_assistance_corrects_root_tilt_and_damps_root_rotation_only() {
         let yaw = 0.6;
         let upright = Quat::from_rotation_y(yaw);
-        assert!(super::upright_pd_torque(
-            upright,
-            Vec3::ZERO,
-            yaw,
-            100.0,
-            30.0,
-            80.0,
-        ).length() < 1.0e-5);
+        assert!(
+            super::upright_pd_torque(upright, Vec3::ZERO, yaw, 100.0, 30.0, 80.0,).length()
+                < 1.0e-5
+        );
 
         let tilted = upright * Quat::from_rotation_z(0.2);
-        let correction = super::upright_pd_torque(
-            tilted,
-            Vec3::ZERO,
-            yaw,
-            100.0,
-            30.0,
-            80.0,
-        );
+        let correction = super::upright_pd_torque(tilted, Vec3::ZERO, yaw, 100.0, 30.0, 80.0);
         assert!(correction.length() > 0.0);
         assert!(correction.dot(Vec3::Z) < 0.0);
 
-        let damping = super::upright_pd_torque(
-            upright,
-            Vec3::X,
-            yaw,
-            100.0,
-            30.0,
-            80.0,
-        );
+        let damping = super::upright_pd_torque(upright, Vec3::X, yaw, 100.0, 30.0, 80.0);
         assert!(damping.x < 0.0);
         assert!(damping.length() <= 80.0);
     }
