@@ -111,7 +111,7 @@ pub(super) fn generate_chunk(
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
             let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
             let biome = &parameters.biomes[biome_index];
-            let rock = exposed_rock(&parameters, biome, world_x, world_z, surface_height, slope);
+            let rock = exposed_rock(&parameters, world_x, world_z, surface_height, slope);
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
             surface_materials[index] = u8::from(rock);
@@ -236,20 +236,24 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
     let large_relief = continental * 0.72 + hills * 0.28;
     let preliminary_height =
         parameters.base_height_m + large_relief * parameters.height_amplitude_m * 0.52;
-    let biome_index = select_biome_index(parameters, x, z, preliminary_height);
-    let biome = &parameters.biomes[biome_index];
+    // Blend climate profiles for continuous geometry. Surface material selection remains
+    // categorical per face, but biome boundaries must not introduce height discontinuities.
+    let (relief_scale, erosion_scale, cliff_scale, _) = blended_biome_parameters(
+        &parameters.biomes,
+        climate_fields(parameters, x, z, preliminary_height),
+    );
 
-    let shoulder = shelf * parameters.height_amplitude_m * 0.095 * biome.relief_scale;
+    let shoulder = shelf * parameters.height_amplitude_m * 0.095 * relief_scale;
     let escarpment = (cliff_mask - 0.25).max(0.0)
         * parameters.height_amplitude_m
         * 0.16
         * cliff_field.signum()
-        * biome.cliff_scale;
+        * cliff_scale;
     let erosion_relief = erosion
         * parameters.height_amplitude_m
         * 0.11
         * parameters.erosion_strength
-        * biome.erosion_scale;
+        * erosion_scale;
 
     // A warped zero-contour field forms branching drainage channels. Moisture gates channel
     // strength, while biome erosion controls their depth; this is not a rasterized river grid.
@@ -271,7 +275,7 @@ fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
     let channel_mask = 1.0 - smoothstep(0.025, 0.14, drainage.abs());
     let moisture_gate = smoothstep(-0.55, 0.15, moisture);
     let river_carve =
-        channel_mask * moisture_gate * parameters.height_amplitude_m * 0.075 * biome.erosion_scale;
+        channel_mask * moisture_gate * parameters.height_amplitude_m * 0.075 * erosion_scale;
 
     preliminary_height + shoulder + escarpment + erosion_relief - river_carve
 }
@@ -329,6 +333,57 @@ fn interval_distance(value: f32, interval: [f32; 2]) -> f32 {
     }
 }
 
+/// Smoothly blend landform controls across climate-profile boundaries.
+fn blended_biome_parameters(
+    biomes: &[TerrainBiomeDefinition],
+    climate: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    if biomes.is_empty() {
+        return (1.0, 1.0, 1.0, 1.5);
+    }
+
+    const TRANSITION_WIDTH: f32 = 0.35;
+    let lowest_priority = biomes.iter().map(|biome| biome.priority).min().unwrap_or(0);
+    let mut total_weight = 0.0_f32;
+    let mut relief = 0.0_f32;
+    let mut erosion = 0.0_f32;
+    let mut cliffs = 0.0_f32;
+    let mut soil_depth = 0.0_f32;
+
+    for biome in biomes {
+        let distance = interval_distance(climate.0, biome.temperature_range)
+            + interval_distance(climate.1, biome.moisture_range);
+        let proximity = (1.0 - distance / TRANSITION_WIDTH).clamp(0.0, 1.0);
+        let proximity = proximity * proximity * (3.0 - 2.0 * proximity);
+        let priority_delta = (i64::from(biome.priority) - i64::from(lowest_priority)) as f32;
+        let priority_weight = 1.0 + priority_delta.clamp(0.0, 50.0) * 0.01;
+        let weight = proximity * priority_weight;
+        total_weight += weight;
+        relief += biome.relief_scale * weight;
+        erosion += biome.erosion_scale * weight;
+        cliffs += biome.cliff_scale * weight;
+        soil_depth += biome.soil_depth_m * weight;
+    }
+
+    if total_weight <= f32::EPSILON {
+        let nearest = choose_biome_index(biomes, climate.0, climate.1);
+        let biome = &biomes[nearest];
+        return (
+            biome.relief_scale,
+            biome.erosion_scale,
+            biome.cliff_scale,
+            biome.soil_depth_m,
+        );
+    }
+
+    (
+        relief / total_weight,
+        erosion / total_weight,
+        cliffs / total_weight,
+        soil_depth / total_weight,
+    )
+}
+
 fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moisture: f32) -> usize {
     let mut matching: Option<(i32, usize)> = None;
     let mut nearest: Option<(f32, i32, usize)> = None;
@@ -365,7 +420,6 @@ fn select_biome_index(
 
 fn exposed_rock(
     parameters: &TerrainParameters,
-    biome: &TerrainBiomeDefinition,
     x: f64,
     z: f64,
     surface_height: f32,
@@ -387,13 +441,18 @@ fn exposed_rock(
     );
     let moisture = climate_fields(parameters, x, z, surface_height).1;
     let altitude = surface_height - parameters.base_height_m;
-    let soil_depth = (biome.soil_depth_m + foliage * 0.45 + moisture * 0.22 + rock_patch * 0.2
+    let (_, _, cliff_scale, base_soil_depth) = blended_biome_parameters(
+        &parameters.biomes,
+        climate_fields(parameters, x, z, surface_height),
+    );
+    let soil_depth = (base_soil_depth + foliage * 0.45 + moisture * 0.22 + rock_patch * 0.2
         - slope * 1.05
         - altitude.max(0.0) * 0.006)
         .clamp(0.1, 8.0);
-    let cliff_threshold = 0.78 / biome.cliff_scale.max(0.25);
+    let cliff_scale = cliff_scale.max(0.25);
+    let cliff_threshold = 0.78 / cliff_scale;
     slope > cliff_threshold
-        || (slope > 0.34 / biome.cliff_scale.max(0.25) && rock_patch > 0.47)
+        || (slope > 0.34 / cliff_scale && rock_patch > 0.47)
         || (soil_depth < 0.48 && rock_patch > -0.12)
 }
 
@@ -549,6 +608,31 @@ mod tests {
         assert_eq!(a.heights, b.heights);
         assert_eq!(a.biome_indices, b.biome_indices);
         assert_eq!(a.surface_materials, b.surface_materials);
+    }
+
+    #[test]
+    fn biome_landform_parameters_blend_continuously_across_profile_edges() {
+        let p = params();
+        let boundary = -0.55_f32;
+        let epsilon = 1.0e-4_f32;
+        let left = blended_biome_parameters(&p.biomes, (boundary - epsilon, 0.0));
+        let at = blended_biome_parameters(&p.biomes, (boundary, 0.0));
+        let right = blended_biome_parameters(&p.biomes, (boundary + epsilon, 0.0));
+
+        for index in 0..4 {
+            assert!((left[index] - at[index]).abs() < 1.0e-3);
+            assert!((right[index] - at[index]).abs() < 1.0e-3);
+        }
+    }
+
+    #[test]
+    fn biome_landform_parameters_resolve_to_single_profile_away_from_edges() {
+        let p = params();
+        let alpine = blended_biome_parameters(&p.biomes, (-0.9, 0.8));
+        assert!((alpine.0 - 1.2).abs() < 1.0e-6);
+        assert!((alpine.1 - 1.25).abs() < 1.0e-6);
+        assert!((alpine.2 - 1.35).abs() < 1.0e-6);
+        assert!((alpine.3 - 0.4).abs() < 1.0e-6);
     }
 
     #[test]
