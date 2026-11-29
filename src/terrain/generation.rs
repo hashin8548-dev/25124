@@ -144,7 +144,7 @@ pub(crate) fn sample_surface_height(
 }
 
 /// Sample the generated surface material at the centre of one configured grid cell.
-pub(crate) fn sample_surface_is_stone(
+pub(crate) fn sample_surface_is_rock(
     generation: &WorldGeneration,
     world_x: f64,
     world_z: f64,
@@ -603,8 +603,8 @@ mod tests {
     fn large_absolute_coordinates_retain_sub_meter_terrain_detail() {
         let p = params();
         let x = 100_000_000.125_f64;
-        let a = terrain_height(p, x, -82_000_000.125);
-        let b = terrain_height(p, x + 0.25, -82_000_000.125);
+        let a = terrain_height(&p, x, -82_000_000.125);
+        let b = terrain_height(&p, x + 0.25, -82_000_000.125);
         assert_ne!(a, b);
     }
 }
