@@ -11,7 +11,7 @@ use avian3d::{
     prelude::{
         Collider, ComputedMass, CustomPositionIntegration, Forces, GravityScale, LinearDamping,
         LinearVelocity, LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse,
-        RigidBody, ShapeCastConfig, SpatialQueryFilter,
+        RigidBody, ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
     },
 };
 use bevy::{
@@ -4681,7 +4681,7 @@ fn move_player_with_root_motion(
         ..default()
     };
     let max_ground_angle = config.air_movement.ground_max_angle_degrees.to_radians();
-    let up = Dir3::Y;
+    let min_ground_dot = max_ground_angle.cos();
 
     for (entity, collider, mut transform, mut intent, mut motion, mut linear_velocity) in
         &mut players
@@ -4713,7 +4713,7 @@ fn move_player_with_root_motion(
                 &filter,
             );
             motion.grounded = ground_hit.is_some_and(|hit| {
-                (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
+                hit.normal1.dot(Vec3::Y) >= min_ground_dot
             });
             intent.0 = Vec3::ZERO;
             continue;
@@ -4738,7 +4738,7 @@ fn move_player_with_root_motion(
             &filter,
         );
         let ground_contact = ground_hit.is_some_and(|hit| {
-            (transform.rotation * hit.normal1).angle_between(*up) <= max_ground_angle
+            hit.normal1.dot(Vec3::Y) >= min_ground_dot
         });
         let grounded = ground_probe_confirms_ground(ground_contact, linear_velocity.y);
         motion.grounded = grounded;
