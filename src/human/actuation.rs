@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use avian3d::prelude::{Forces, ReadRigidBodyForces, WriteRigidBodyForces};
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 
+use super::motion::HumanBalanceMode;
 use super::safety::{HumanControlMode, HumanControlRuntime};
-use crate::physics::PhysicalEntityStats;
+use crate::{physics::PhysicalEntityStats, world::WorldOrigin};
 
 use super::{
     HumanBodyPart, HumanLocomotionSettings, HumanMotionLibrary, HumanPhysicsSettings, HumanPlayer,
@@ -28,6 +29,10 @@ pub struct HumanActionState {
     pub grounded: bool,
     /// Whether the current locomotion intent requests run speed.
     pub run_requested: bool,
+    /// Absolute world-space root position at the start of the selected action.
+    pub root_motion_anchor_abs: Option<DVec3>,
+    /// Root-track vertical reference at the start of the selected action.
+    pub root_motion_reference_y: Option<f32>,
 }
 
 impl Default for HumanActionState {
@@ -42,6 +47,8 @@ impl Default for HumanActionState {
             movement_direction: Vec3::ZERO,
             grounded: false,
             run_requested: false,
+            root_motion_anchor_abs: None,
+            root_motion_reference_y: None,
         }
     }
 }
@@ -53,8 +60,24 @@ impl HumanActionState {
             self.action_name = action_name.to_owned();
             self.elapsed_seconds = 0.0;
             self.reverse = reverse;
+            self.root_motion_anchor_abs = None;
+            self.root_motion_reference_y = None;
         }
     }
+}
+
+fn root_motion_pd_force(
+    current_y: f32,
+    target_y: f32,
+    vertical_velocity: f32,
+    total_mass_kg: f32,
+    stiffness: f32,
+    damping: f32,
+    max_acceleration: f32,
+) -> Vec3 {
+    let acceleration = ((target_y - current_y) * stiffness - vertical_velocity * damping)
+        .clamp(-max_acceleration.max(0.0), max_acceleration.max(0.0));
+    Vec3::Y * acceleration * total_mass_kg.max(0.0)
 }
 
 fn grounded_locomotion_force(
@@ -154,6 +177,7 @@ pub fn drive_human_action_pose(
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
     player: Option<Res<HumanPlayer>>,
+    origin: Res<WorldOrigin>,
     root_transforms: Query<(&Transform, &PhysicalEntityStats)>,
     mut bodies: Query<(Entity, &HumanBodyPart, &Transform, Forces)>,
 ) {
@@ -219,6 +243,24 @@ pub fn drive_human_action_pose(
     let Some(root_target) = sampled.get("Root") else {
         return;
     };
+    if action_state.root_motion_anchor_abs.is_none() {
+        action_state.root_motion_anchor_abs =
+            Some(root_transform.translation.as_dvec3() + origin.0);
+    }
+    if action_state.root_motion_reference_y.is_none() {
+        let Ok(initial_pose) = rig.sample_engine_body_pose_scaled(
+            action,
+            0.0,
+            action_state.reverse,
+            stats.frame,
+        ) else {
+            return;
+        };
+        let Some(initial_root) = initial_pose.get("Root") else {
+            return;
+        };
+        action_state.root_motion_reference_y = Some(initial_root.center_engine.y);
+    }
 
     let (root_yaw, _, _) = root_transform.rotation.to_euler(EulerRot::YXZ);
     let heading_yaw = if action_state.heading_yaw_radians.is_finite() {
@@ -234,6 +276,15 @@ pub fn drive_human_action_pose(
     let torque_scale = frame.powi(3);
     let damping_scale = frame.powi(4);
     let jump_assist = &settings.temporary_assists.jump_launch;
+    let root_motion_enabled = runtime.mode == HumanControlMode::Tracking
+        && (action.balance_mode == HumanBalanceMode::Grounded
+            || action_state.action_name == settings.controls.jump);
+    let root_motion_anchor_abs = action_state
+        .root_motion_anchor_abs
+        .unwrap_or(root_transform.translation.as_dvec3() + origin.0);
+    let root_motion_reference_y = action_state
+        .root_motion_reference_y
+        .unwrap_or(root_target.center_engine.y);
     let is_jump = !hold_idle_pose && action_state.action_name == settings.controls.jump;
     let jump_leg_scale = if is_jump && jump_assist.enabled {
         jump_assist.strength
@@ -266,6 +317,25 @@ pub fn drive_human_action_pose(
                 angular_velocity,
             },
         );
+
+        if part.bone_name == "Root" && root_motion_enabled {
+            // Root-track vertical motion is part of the authored action, not just a
+            // visual animation. Track it with a bounded whole-assembly force while
+            // leaving horizontal locomotion and airborne fall physics independent.
+            let target_y = (root_motion_anchor_abs.y - origin.0.y) as f32
+                + (root_target.center_engine.y - root_motion_reference_y);
+            let strength = stats.strength_multiplier().clamp(0.0, 2.0);
+            let root_force = root_motion_pd_force(
+                transform.translation.y,
+                target_y,
+                forces.linear_velocity().y,
+                settings.total_mass_kg * stats.mass_multiplier(),
+                settings.action_safety.root_position_stiffness_s2 * strength,
+                settings.action_safety.root_position_damping_s_inv * strength,
+                settings.action_safety.max_root_recovery_acceleration_m_s2 * strength,
+            );
+            forces.apply_force(root_force);
+        }
 
         if part.bone_name == "Root" && action_state.grounded && !hold_idle_pose {
             let drive_force = grounded_locomotion_force(
@@ -361,11 +431,25 @@ mod tests {
     use bevy::prelude::{Quat, Vec3};
 
     #[test]
-    fn selecting_a_new_action_restarts_only_its_pose_timeline() {
+    fn root_motion_servo_tracks_authored_vertical_displacement_with_a_finite_force_cap() {
+        let at_target = root_motion_pd_force(1.0, 1.0, 0.0, 73.0, 100.0, 20.0, 30.0);
+        assert_eq!(at_target, Vec3::ZERO);
+
+        let corrective = root_motion_pd_force(1.0, 1.1, 0.0, 73.0, 100.0, 20.0, 30.0);
+        assert!((corrective.y - 730.0).abs() < 1.0e-3);
+
+        let capped = root_motion_pd_force(1.0, 2.0, 0.0, 73.0, 100.0, 20.0, 30.0);
+        assert!((capped.y - 2_190.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn selecting_a_new_action_restarts_only_its_pose_timeline_and_root_anchor() {
         let mut state = HumanActionState {
             action_name: "run".to_owned(),
             elapsed_seconds: 0.8,
             heading_yaw_radians: 1.2,
+            root_motion_anchor_abs: Some(DVec3::new(1.0, 2.0, 3.0)),
+            root_motion_reference_y: Some(0.75),
             ..Default::default()
         };
         state.select("jump", false);
@@ -373,6 +457,8 @@ mod tests {
         assert_eq!(state.action_name, "jump");
         assert_eq!(state.elapsed_seconds, 0.0);
         assert_eq!(state.heading_yaw_radians, 1.2);
+        assert_eq!(state.root_motion_anchor_abs, None);
+        assert_eq!(state.root_motion_reference_y, None);
     }
 
     #[test]
