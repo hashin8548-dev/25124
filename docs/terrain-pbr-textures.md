@@ -7,6 +7,8 @@ The block catalogue references optional texture files under the Bevy asset root:
 | Dirt | `assets/textures/block/dirt.png` | `assets/textures/block/dirt_n.png` | `assets/textures/block/dirt_s.png` |
 | Stone | `assets/textures/block/stone.png` | `assets/textures/block/stone_n.png` | `assets/textures/block/stone_s.png` |
 
+Each terrain top face is a 0.25 m grid cell and maps the complete texture independently (UV 0–1 on that face). Adjacent cells therefore restart the texture at their shared edge; they are not one continuous world-aligned top-surface texture. To preserve that UV seam, top-face render vertices are duplicated per cell. The physics collider remains vertex-shared. Vertical excavation/cut walls retain world-aligned UVs and repeat according to the block's `texture_scale_m`.
+
 The runtime resolves these paths relative to the configured Bevy asset root. With the default project layout, install the six files under:
 
 ```text
@@ -50,6 +52,8 @@ oldPBR does not define a dedicated ambient-occlusion channel. The block texture 
 ## Parallax and texture filtering
 
 Bevy 0.20.1's `StandardMaterial` depth map enables perspective-dependent Relief parallax mapping without adding geometry. `parallax_relief_steps` controls the binary-search refinements directly (Dirt 12, Stone 10); `parallax_layers` continues to configure `max_parallax_layer_count`, which is a separate layer-count control and does not increase Relief's search steps. Higher Relief step counts cost additional depth-map lookups. Current depth scales are Dirt 0.08 and Stone 0.07, relative to the world-space size of one texture tile and below Bevy's 0.1 default. Frontal views intentionally show little displacement; test close to the surface at a grazing camera angle. Parallax changes apparent surface depth, not the mesh silhouette.
+
+Top-face UVs are normalized per cell and the material UV transform is identity, so every cell uses the full albedo, normal, and depth texture once. Side-wall UVs are normalized by `texture_scale_m` in the mesh, preserving world-aligned wall tiling without a material-level UV transform.
 
 Texture samplers use linear filtering, repeat addressing, generated semantic mip chains, and 16x anisotropy to improve oblique-angle detail retention. Mipmaps still reduce high-frequency detail as the surface recedes, which is expected anti-aliasing behavior.
 
