@@ -171,6 +171,10 @@ pub fn validate_all(
             "block '{id}' parallax_layers must be in [1, 64]"
         );
         ensure!(
+            (1..=32).contains(&block.textures.parallax_relief_steps),
+            "block '{id}' parallax_relief_steps must be in [1, 32]"
+        );
+        ensure!(
             block
                 .textures
                 .fallback_color_srgba
