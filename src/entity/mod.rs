@@ -99,6 +99,8 @@ struct PlayerMotion {
     fall_elapsed_s: f32,
     fall_animation_elapsed_s: f32,
     fall_animation_started: bool,
+    jump_active: bool,
+    air_horizontal_velocity: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +307,7 @@ struct LocomotionSettings {
     walk_sectors: BTreeMap<String, MovementRule>,
     run_sectors: BTreeMap<String, MovementRule>,
     sneak_sectors: BTreeMap<String, MovementRule>,
+    fly_sectors: BTreeMap<String, MovementRule>,
 }
 
 impl Default for LocomotionSettings {
@@ -322,6 +325,7 @@ impl Default for LocomotionSettings {
             walk_sectors: default_walk_rules(),
             run_sectors: default_run_rules(),
             sneak_sectors: default_sneak_rules(),
+            fly_sectors: default_fly_rules(),
         }
     }
 }
@@ -350,8 +354,8 @@ impl Default for AirMovementSettings {
             jump_clip: "jump".to_owned(),
             fall_clip: "fall".to_owned(),
             landing_clip: "landing".to_owned(),
-            fly_idle_clip: "fly".to_owned(),
-            fly_forward_clip: "creative_fly_forward".to_owned(),
+            fly_idle_clip: "creative_idle".to_owned(),
+            fly_forward_clip: "fly".to_owned(),
             fly_backward_clip: "creative_fly_backward".to_owned(),
             fall_start_delay_s: 1.0,
             landing_min_fall_animation_s: 1.0,
@@ -462,6 +466,10 @@ fn default_sneak_rules() -> BTreeMap<String, MovementRule> {
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
     .collect()
+}
+
+fn default_fly_rules() -> BTreeMap<String, MovementRule> {
+    default_run_rules()
 }
 
 fn default_run_rules() -> BTreeMap<String, MovementRule> {
@@ -881,8 +889,9 @@ impl ControllerConfig {
             ensure!(
                 self.locomotion.walk_sectors.contains_key(&sector.name)
                     && self.locomotion.run_sectors.contains_key(&sector.name)
-                    && self.locomotion.sneak_sectors.contains_key(&sector.name),
-                "direction sector '{}' must have walk and run policies",
+                    && self.locomotion.sneak_sectors.contains_key(&sector.name)
+                    && self.locomotion.fly_sectors.contains_key(&sector.name),
+                "direction sector '{}' must have walk, run, sneak, and fly policies",
                 sector.name
             );
         }
@@ -900,8 +909,13 @@ impl ControllerConfig {
                     .locomotion
                     .sneak_sectors
                     .keys()
+                    .all(|name| sector_names.contains(name.as_str()))
+                && self
+                    .locomotion
+                    .fly_sectors
+                    .keys()
                     .all(|name| sector_names.contains(name.as_str())),
-            "walk_sectors, run_sectors, and sneak_sectors cannot define policies for unknown direction sectors"
+            "walk_sectors, run_sectors, sneak_sectors, and fly_sectors cannot define policies for unknown direction sectors"
         );
         ensure!(
             !self.input.forward.trim().is_empty()
@@ -3761,9 +3775,13 @@ fn advance_fall_animation_state(
 ) -> FallAnimationTransition {
     if motion.fly_enabled {
         reset_fall_timers(motion);
+        motion.jump_active = false;
+        motion.air_horizontal_velocity = Vec3::ZERO;
         return FallAnimationTransition::None;
     }
     if motion.grounded {
+        motion.jump_active = false;
+        motion.air_horizontal_velocity = Vec3::ZERO;
         let should_land = motion.fall_animation_started
             && motion.fall_animation_elapsed_s > landing_min_fall_animation_s;
         reset_fall_timers(motion);
@@ -3783,6 +3801,7 @@ fn advance_fall_animation_state(
     } else {
         motion.fall_elapsed_s += dt.max(0.0);
         if motion.fall_elapsed_s > fall_start_delay_s {
+            motion.jump_active = false;
             motion.fall_animation_started = true;
             motion.fall_animation_elapsed_s = 0.0;
             FallAnimationTransition::Started
@@ -4002,6 +4021,8 @@ fn update_player_controller(
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
+                motion.jump_active = false;
+                motion.air_horizontal_velocity = Vec3::ZERO;
                 motion.vertical_speed = 0.0;
                 if let Some(interrupted) = clock.active_action.take() {
                     action_events.write(AnimationActionEvent {
@@ -4026,6 +4047,18 @@ fn update_player_controller(
                 });
             }
 
+            let fly_rule = if moving {
+                config.locomotion.fly_sectors
+                    .get(sector.unwrap_or("forward"))
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                MovementRule {
+                    reverse_playback: false,
+                    face_opposite_travel: false,
+                    track_camera_aim: true,
+                }
+            };
             let target_clip = if !moving {
                 config.air_movement.fly_idle_clip.as_str()
             } else if input.y < -0.1 {
@@ -4033,15 +4066,15 @@ fn update_player_controller(
             } else {
                 config.air_movement.fly_forward_clip.as_str()
             };
-            if clock.clip != target_clip || !clock.looping {
+            if clock.clip != target_clip || clock.reverse != fly_rule.reverse_playback || !clock.looping {
                 begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
                 clock.clip = target_clip.to_owned();
                 clock.phase = 0.0;
-                clock.reverse = false;
+                clock.reverse = fly_rule.reverse_playback;
                 clock.looping = true;
                 clock.root_motion_enabled = false;
                 clock.active_action = None;
-                clock.track_camera_aim = true;
+                clock.track_camera_aim = fly_rule.track_camera_aim;
                 clock.transition_from_root_motion_enabled = false;
                 clock.transition_from_root_velocity_local = Vec3::ZERO;
             }
@@ -4062,18 +4095,21 @@ fn update_player_controller(
             };
             motion.vertical_speed = (ascend - descend) * config.air_movement.fly_vertical_speed_m_s;
 
-            let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
-            let target_rotation = Quat::from_rotation_y(camera_yaw);
-            transform.rotation = transform
-                .rotation
-                .slerp(target_rotation, turn_alpha)
-                .normalize();
+            if moving {
+                let mut target_yaw = (-travel_direction.x).atan2(-travel_direction.z);
+                if fly_rule.face_opposite_travel {
+                    target_yaw += std::f32::consts::PI;
+                }
+                let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
+                let target_rotation = Quat::from_rotation_y(target_yaw);
+                transform.rotation = transform.rotation.slerp(target_rotation, turn_alpha).normalize();
+            }
             clock.body_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
 
             if dt > 0.0 {
                 clock.phase += dt;
             }
-            clock.track_camera_aim = true;
+            clock.track_camera_aim = fly_rule.track_camera_aim;
             clock.root_motion_enabled = false;
             clock.last_root_velocity_local = Vec3::ZERO;
             intent.0 = horizontal_velocity * dt;
@@ -4214,33 +4250,38 @@ fn update_player_controller(
 
         // Complete only after the final sample has been rendered by the previous frame.
         if let Some(completed_action) = clock.active_action.as_ref().and_then(|active| {
-            animations
-                .clips
-                .get(&active.clip)
+            animations.clips.get(&active.clip)
                 .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
                 .map(|_| active.clone())
         }) {
+            let completed_jump_in_air =
+                completed_action.name == "jump" && motion.jump_active && !motion.grounded;
             begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
             clock.active_action = None;
-            clock.looping = true;
-            clock.root_motion_enabled = true;
+            clock.root_motion_enabled = false;
             action_events.write(AnimationActionEvent {
                 player: player_entity,
                 action: completed_action.name,
                 clip: completed_action.clip,
                 status: AnimationActionEventStatus::Completed,
             });
-            let locomotion_clip = animations
-                .clips
-                .get(selected_clip)
-                .expect("configured human movement clips are validated before player spawn");
-            clock.clip = selected_clip.to_owned();
-            clock.reverse = rule.reverse_playback;
-            clock.phase = if rule.reverse_playback {
-                locomotion_clip.duration - 0.0001_f32.min(locomotion_clip.duration * 0.001)
+            if completed_jump_in_air {
+                clock.clip = config.air_movement.jump_clip.clone();
+                clock.phase = animations.clips.get(&clock.clip).map_or(0.0, |clip| clip.duration);
+                clock.looping = false;
+                clock.reverse = false;
+                clock.track_camera_aim = true;
+                clock.last_root_velocity_local = Vec3::ZERO;
             } else {
-                0.0
-            };
+                clock.looping = true;
+                let locomotion_clip = animations.clips.get(selected_clip)
+                    .expect("configured human movement clips are validated before player spawn");
+                clock.clip = selected_clip.to_owned();
+                clock.reverse = rule.reverse_playback;
+                clock.phase = if rule.reverse_playback {
+                    locomotion_clip.duration - 0.0001_f32.min(locomotion_clip.duration * 0.001)
+                } else { 0.0 };
+            }
         }
 
         // Jump is an internally-triggered one-shot. It can only begin from ground.
@@ -4266,6 +4307,8 @@ fn update_player_controller(
                         status: AnimationActionEventStatus::Interrupted,
                     });
                 }
+                motion.air_horizontal_velocity = transform.rotation * clock.last_root_velocity_local;
+                motion.jump_active = true;
                 motion.vertical_speed = config.air_movement.jump_impulse_m_s;
                 motion.grounded = false;
                 reset_fall_timers(&mut motion);
@@ -4312,6 +4355,21 @@ fn update_player_controller(
             }
         }
 
+        if motion.grounded
+            && clock.active_action.as_ref().is_some_and(|active| active.name == "jump")
+        {
+            if let Some(completed_jump) = clock.active_action.take() {
+                action_events.write(AnimationActionEvent {
+                    player: player_entity,
+                    action: completed_jump.name,
+                    clip: completed_jump.clip,
+                    status: AnimationActionEventStatus::Completed,
+                });
+            }
+            clock.looping = true;
+            clock.root_motion_enabled = true;
+        }
+
         if let Some(active_action) = clock.active_action.clone() {
             let Some(clip) = animations.clips.get(&active_action.clip) else {
                 intent.0 = Vec3::ZERO;
@@ -4323,9 +4381,7 @@ fn update_player_controller(
             clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
             let target_root_delta = if active_action.apply_root_motion && !falling {
                 clip.root_motion.delta_once(previous_phase, clock.phase)
-            } else {
-                Vec3::ZERO
-            };
+            } else { Vec3::ZERO };
             if falling {
                 clock.transition_from_root_motion_enabled = false;
                 clock.transition_from_root_velocity_local = Vec3::ZERO;
@@ -4337,7 +4393,9 @@ fn update_player_controller(
                 dt,
                 config.locomotion.transition_duration_s,
             );
-            intent.0 = if falling {
+            intent.0 = if active_action.name == "jump" && motion.jump_active {
+                motion.air_horizontal_velocity * dt
+            } else if falling {
                 Vec3::ZERO
             } else {
                 transform.rotation * root_delta_local
@@ -4345,6 +4403,21 @@ fn update_player_controller(
             if falling {
                 clock.last_root_velocity_local = Vec3::ZERO;
             }
+            update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
+            continue;
+        }
+
+        if motion.jump_active && !motion.grounded && !motion.fall_animation_started {
+            clock.clip = config.air_movement.jump_clip.clone();
+            if let Some(clip) = animations.clips.get(&clock.clip) {
+                clock.phase = clip.duration;
+            }
+            clock.looping = false;
+            clock.root_motion_enabled = false;
+            clock.active_action = None;
+            clock.track_camera_aim = true;
+            clock.last_root_velocity_local = Vec3::ZERO;
+            intent.0 = motion.air_horizontal_velocity * dt;
             update_head_aim(&config, &clock, &mut motion, camera_yaw, camera_pitch, dt);
             continue;
         }
@@ -4518,6 +4591,7 @@ fn move_player_with_root_motion(
         motion.grounded = grounded;
         if grounded && output.projected_velocity.y <= 0.0 {
             motion.vertical_speed = 0.0;
+            motion.air_horizontal_velocity = Vec3::ZERO;
         } else {
             motion.vertical_speed = output.projected_velocity.y;
         }
@@ -5741,6 +5815,71 @@ mod tests {
             RootMotionSource::FootContacts,
             "the sneak gait must synthesize locomotion from its configured foot contacts"
         );
+    }
+
+    #[test]
+    fn jump_root_track_has_no_visual_vertical_displacement() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data").join("entity_data").join("human");
+        let config = ControllerConfig::load(&human_directory).unwrap();
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config).unwrap();
+        let jump = animations.clips.get("jump").unwrap();
+        let root = jump.tracks.get("Root").unwrap();
+        let first = root.sample(root.times[0]).translation;
+        for time in &root.times {
+            assert!(
+                root.sample(*time).translation.distance(first) < 0.0001,
+                "jump root translation must not counteract physical vertical motion"
+            );
+        }
+    }
+
+    #[test]
+    fn airborne_jump_state_holds_pose_and_takeoff_momentum_until_ground_or_fall() {
+        let mut motion = PlayerMotion {
+            grounded: false,
+            vertical_speed: 4.0,
+            jump_active: true,
+            air_horizontal_velocity: Vec3::new(2.0, 0.0, -3.0),
+            ..default()
+        };
+        assert!(motion.jump_active);
+        assert_eq!(motion.air_horizontal_velocity, Vec3::new(2.0, 0.0, -3.0));
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.1, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        assert!(motion.jump_active, "upward travel retains the jump state");
+        motion.vertical_speed = -0.5;
+        for _ in 0..10 {
+            assert_eq!(
+                advance_fall_animation_state(&mut motion, 0.1, 1.0, 1.0),
+                FallAnimationTransition::None
+            );
+        }
+        assert!(motion.jump_active, "short descent retains the jump pose");
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.001, 1.0, 1.0),
+            FallAnimationTransition::Started
+        );
+        assert!(!motion.jump_active, "delayed fall animation replaces jump pose");
+    }
+
+    #[test]
+    fn checked_in_flight_assets_use_the_requested_idle_forward_and_backward_clips() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data").join("entity_data").join("human");
+        let config = ControllerConfig::load(&human_directory).unwrap();
+        assert_eq!(config.air_movement.fly_idle_clip, "creative_idle");
+        assert_eq!(config.air_movement.fly_forward_clip, "fly");
+        assert_eq!(config.air_movement.fly_backward_clip, "creative_fly_backward");
+        for sector in &config.locomotion.sectors {
+            assert!(
+                config.locomotion.fly_sectors.contains_key(&sector.name),
+                "fly policy missing direction sector '{}'",
+                sector.name
+            );
+        }
     }
 
     #[test]

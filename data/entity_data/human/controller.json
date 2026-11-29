@@ -243,6 +243,48 @@
         "face_opposite_travel": false,
         "track_camera_aim": true
       }
+    },
+    "fly_sectors": {
+      "forward": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "forward_right": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "right": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": false
+      },
+      "backward_right": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": false
+      },
+      "backward": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": false
+      },
+      "backward_left": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": false
+      },
+      "left": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": false
+      },
+      "forward_left": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      }
     }
   },
   "action_bindings": [
@@ -675,8 +717,8 @@
     "jump_clip": "jump",
     "fall_clip": "fall",
     "landing_clip": "landing",
-    "fly_idle_clip": "fly",
-    "fly_forward_clip": "creative_fly_forward",
+    "fly_idle_clip": "creative_idle",
+    "fly_forward_clip": "fly",
     "fly_backward_clip": "creative_fly_backward",
     "fall_start_delay_s": 1,
     "landing_min_fall_animation_s": 1,
