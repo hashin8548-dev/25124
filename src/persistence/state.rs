@@ -599,8 +599,40 @@ mod tests {
         assert_eq!(loaded.block_cells[0].block_id, "dirt");
         assert_eq!(loaded.block_cells[0].mass_units, 0.25);
         assert_eq!(loaded.block_inventory["dirt"], 0.125);
+        let saved_material_mass = loaded
+            .block_cells
+            .iter()
+            .map(|cell| cell.mass_units)
+            .sum::<f64>()
+            + loaded.block_inventory.values().sum::<f64>();
+        assert!((saved_material_mass - 0.375).abs() < 1.0e-12);
 
         cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn malformed_persisted_block_parcels_are_rejected() {
+        for (field, invalid_value) in [
+            ("mass_units", serde_json::json!(0.0)),
+            ("mass_units", serde_json::json!(-0.25)),
+            ("mass_units", serde_json::json!("not-a-number")),
+            ("block_id", serde_json::json!("   ")),
+        ] {
+            let path = unique_save_path("malformed-block-parcel");
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            value["block_cells"][0][field] = invalid_value;
+            std::fs::write(
+                &path,
+                serde_json::to_vec_pretty(&value).expect("malformed fixture should serialize"),
+            )
+            .expect("malformed save should be written");
+
+            assert!(
+                WorldStateFile::load_or_default(&path, "test-world").is_err(),
+                "malformed terrain parcel field '{field}' should be rejected"
+            );
+            cleanup_save_files(&path);
+        }
     }
 
     #[test]

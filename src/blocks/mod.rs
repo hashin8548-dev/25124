@@ -716,6 +716,61 @@ struct TransferProposal {
     mass_units: f64,
 }
 
+fn is_solid_overlay(
+    top: Option<&BlockParcel>,
+    definitions: &BTreeMap<String, BlockDefinition>,
+) -> bool {
+    top.and_then(|parcel| definitions.get(&parcel.block_id))
+        .is_some_and(|definition| definition.behavior == BlockBehavior::Solid)
+}
+
+fn is_within_active_region(
+    coordinate: (i64, i64),
+    center: (i64, i64),
+    radius_cells: u64,
+) -> bool {
+    coordinate.0.abs_diff(center.0) <= radius_cells
+        && coordinate.1.abs_diff(center.1) <= radius_cells
+}
+
+fn slope_excess_height(
+    source_height: f32,
+    target_height: f32,
+    angle_of_repose_degrees: f32,
+    horizontal_distance: f32,
+) -> f32 {
+    source_height
+        - target_height
+        - angle_of_repose_degrees.to_radians().tan() * horizontal_distance
+}
+
+fn reserve_transfer_proposals(mut proposals: Vec<TransferProposal>) -> Vec<TransferProposal> {
+    proposals.sort_by(|left, right| {
+        right
+            .excess_slope
+            .total_cmp(&left.excess_slope)
+            .then_with(|| left.from.cmp(&right.from))
+            .then_with(|| left.to.cmp(&right.to))
+    });
+
+    let mut claimed_cells = BTreeSet::new();
+    let mut accepted = Vec::with_capacity(proposals.len().min(512));
+    for proposal in proposals {
+        // A cell participates in at most one transfer per tick. Claim both endpoints so
+        // concurrent moves cannot remove and refill the same column in an order-dependent way.
+        if claimed_cells.contains(&proposal.from) || claimed_cells.contains(&proposal.to) {
+            continue;
+        }
+        claimed_cells.insert(proposal.from);
+        claimed_cells.insert(proposal.to);
+        accepted.push(proposal);
+        if accepted.len() >= 512 {
+            break;
+        }
+    }
+    accepted
+}
+
 /// Only active streamed-region cells are simulated; unloaded material remains conserved and dormant.
 #[allow(clippy::too_many_arguments)]
 fn settle_granular_blocks(
@@ -785,7 +840,7 @@ fn settle_granular_blocks(
         // to active X stripes before filtering Z so distant saved columns aren't visited.
         for (&from, parcels) in snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
         {
-            if from.1.abs_diff(camera_cell.z) > active_radius_cells_u64 {
+            if !is_within_active_region(from, (camera_cell.x, camera_cell.z), active_radius_cells_u64) {
                 continue;
             }
             let Some(parcel) = parcels.last() else {
@@ -815,11 +870,10 @@ fn settle_granular_blocks(
                 let Some(nz) = from.1.checked_add(dz) else {
                     continue;
                 };
-                let target_has_solid_overlay = snapshot
-                    .get(&(nx, nz))
-                    .and_then(|column| column.last())
-                    .and_then(|parcel| config.blocks.blocks.get(&parcel.block_id))
-                    .is_some_and(|target| target.behavior == BlockBehavior::Solid);
+                let target_has_solid_overlay = is_solid_overlay(
+                    snapshot.get(&(nx, nz)).and_then(|column| column.last()),
+                    &config.blocks.blocks,
+                );
                 if target_has_solid_overlay {
                     continue;
                 }
@@ -833,8 +887,12 @@ fn settle_granular_blocks(
                 let target_height =
                     target_base as f32 + column_height_from_snapshot(snapshot, (nx, nz), &config);
                 let distance = if dx != 0 && dz != 0 { 0.3535534 } else { 0.25 };
-                let allowed_drop = definition.angle_of_repose_degrees.to_radians().tan() * distance;
-                let excess = source_height - target_height - allowed_drop;
+                let excess = slope_excess_height(
+                    source_height,
+                    target_height,
+                    definition.angle_of_repose_degrees,
+                    distance,
+                );
                 if excess > 0.001 && best.as_ref().is_none_or(|(_, current)| excess > *current) {
                     best = Some(((nx, nz), excess));
                 }
@@ -861,31 +919,7 @@ fn settle_granular_blocks(
         proposals
     };
 
-    proposals.sort_by(|left, right| {
-        right
-            .excess_slope
-            .total_cmp(&left.excess_slope)
-            .then_with(|| left.from.cmp(&right.from))
-            .then_with(|| left.to.cmp(&right.to))
-    });
-
-    let mut claimed_cells = std::collections::BTreeSet::new();
-    let mut accepted = Vec::new();
-    for proposal in proposals {
-        // A cell participates in at most one transfer per tick. Claim both endpoints so
-        // concurrent moves cannot remove and refill the same column in an order-dependent way.
-        if claimed_cells.contains(&proposal.from) || claimed_cells.contains(&proposal.to) {
-            continue;
-        }
-        claimed_cells.insert(proposal.from);
-        claimed_cells.insert(proposal.to);
-        accepted.push(proposal);
-        if accepted.len() >= 512 {
-            break;
-        }
-    }
-
-    for proposal in accepted {
+    for proposal in reserve_transfer_proposals(proposals) {
         // Split only the live top parcel. Partial mass stays in the source column, while the
         // transferred fraction is merged into the destination when its top material matches.
         world.transfer_top_mass(proposal.from, proposal.to, proposal.mass_units);
@@ -1470,6 +1504,146 @@ mod tests {
             accepted.push((from, to));
         }
         assert_eq!(accepted, vec![((0, 0), (1, 0))]);
+    }
+
+    #[test]
+    fn fractional_removal_reclaims_the_entire_remainder_without_losing_mass() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let mut world = BlockWorld::default();
+        world.push_parcel(
+            (-7, 11),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.4,
+            },
+        );
+
+        let first = world.remove_top((-7, 11), &catalog.blocks).unwrap();
+        assert!((first.mass_units - 0.25).abs() < 1.0e-12);
+        world.add_to_inventory(first);
+        let second = world.remove_top((-7, 11), &catalog.blocks).unwrap();
+        assert!((second.mass_units - 0.15).abs() < 1.0e-12);
+        world.add_to_inventory(second);
+
+        assert!(world.column(-7, 11).is_none());
+        assert!((world.inventory["dirt"] - 0.4).abs() < 1.0e-12);
+        assert_eq!(world.remove_top((-7, 11), &catalog.blocks), None);
+    }
+
+    #[test]
+    fn transfers_at_negative_grid_coordinates_preserve_mass_and_dirty_both_columns() {
+        let mut world = BlockWorld::default();
+        world.push_parcel(
+            (-9, -4),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.25,
+            },
+        );
+
+        assert!(world.transfer_top_mass((-9, -4), (-10, -5), 0.0625));
+        assert!((world.column(-9, -4).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-12);
+        assert!((world.column(-10, -5).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-12);
+        assert_eq!(
+            world.dirty_columns().collect::<Vec<_>>(),
+            vec![(-10, -5), (-9, -4)]
+        );
+        let total = world
+            .columns
+            .values()
+            .flatten()
+            .map(|parcel| parcel.mass_units)
+            .sum::<f64>()
+            + world.inventory.values().sum::<f64>();
+        assert!((total - 0.25).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn repose_threshold_is_stable_for_cardinal_and_diagonal_neighbors() {
+        let angle = 34.0_f32;
+        let cardinal_distance = 0.25_f32;
+        let diagonal_distance = std::f32::consts::FRAC_1_SQRT_2 * cardinal_distance;
+        let cardinal_drop = angle.to_radians().tan() * cardinal_distance;
+        let diagonal_drop = angle.to_radians().tan() * diagonal_distance;
+
+        assert!(slope_excess_height(cardinal_drop, 0.0, angle, cardinal_distance).abs() < 1.0e-6);
+        assert!(
+            slope_excess_height(diagonal_drop, 0.0, angle, diagonal_distance).abs() < 1.0e-6
+        );
+        assert!(slope_excess_height(cardinal_drop + 0.01, 0.0, angle, cardinal_distance) > 0.0);
+        assert!(
+            slope_excess_height(diagonal_drop + 0.01, 0.0, angle, diagonal_distance) > 0.0
+        );
+    }
+
+    #[test]
+    fn granular_transfer_reservations_are_deterministic_and_cell_exclusive() {
+        let proposals = vec![
+            TransferProposal {
+                from: (0, 0),
+                to: (1, 0),
+                excess_slope: 0.5,
+                mass_units: 0.1,
+            },
+            TransferProposal {
+                from: (2, 0),
+                to: (1, 0),
+                excess_slope: 0.4,
+                mass_units: 0.1,
+            },
+            TransferProposal {
+                from: (1, 0),
+                to: (2, 0),
+                excess_slope: 0.3,
+                mass_units: 0.1,
+            },
+            TransferProposal {
+                from: (4, 0),
+                to: (5, 0),
+                excess_slope: 0.2,
+                mass_units: 0.1,
+            },
+        ];
+
+        let accepted = reserve_transfer_proposals(proposals);
+        let endpoints = accepted
+            .iter()
+            .flat_map(|proposal| [proposal.from, proposal.to])
+            .collect::<BTreeSet<_>>();
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(endpoints.len(), accepted.len() * 2);
+        assert_eq!(accepted[0].from, (0, 0));
+        assert_eq!(accepted[0].to, (1, 0));
+        assert_eq!(accepted[1].from, (4, 0));
+        assert_eq!(accepted[1].to, (5, 0));
+    }
+
+    #[test]
+    fn active_region_includes_negative_boundary_cells_and_excludes_distant_cells() {
+        let center = (-100, 25);
+        assert!(is_within_active_region((-110, 35), center, 10));
+        assert!(is_within_active_region((-90, 15), center, 10));
+        assert!(!is_within_active_region((-111, 25), center, 10));
+        assert!(!is_within_active_region((-100, 36), center, 10));
+    }
+
+    #[test]
+    fn only_solid_overlay_columns_obstruct_granular_transfers() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let stone = BlockParcel {
+            block_id: "stone".to_owned(),
+            mass_units: 0.25,
+        };
+        let dirt = BlockParcel {
+            block_id: "dirt".to_owned(),
+            mass_units: 0.25,
+        };
+
+        assert!(!is_solid_overlay(None, &catalog.blocks));
+        assert!(!is_solid_overlay(Some(&dirt), &catalog.blocks));
+        assert!(is_solid_overlay(Some(&stone), &catalog.blocks));
     }
 
     #[test]
