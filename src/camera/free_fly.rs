@@ -11,7 +11,9 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
-use crate::{config::RuntimeConfig, engine::AppMode, environment::CloudRenderSettings, world::WorldOrigin};
+use crate::{
+    config::RuntimeConfig, engine::AppMode, environment::CloudRenderSettings, world::WorldOrigin,
+};
 
 #[derive(Component, Debug)]
 pub struct FreeFlyCamera {
@@ -78,8 +80,8 @@ pub(super) fn move_camera(
     }
 
     let settings = &config.engine.camera;
-    let mouse_look = *mode.get() == AppMode::Simulation
-        || mouse_buttons.pressed(MouseButton::Right);
+    let mouse_look =
+        *mode.get() == AppMode::Simulation || mouse_buttons.pressed(MouseButton::Right);
     let delta = if mouse_look {
         mouse_motion.delta * settings.mouse_radians_per_pixel
     } else {

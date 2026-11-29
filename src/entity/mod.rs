@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use avian3d::{
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, MoveAndSlide,
-        MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody, SpatialQueryFilter,
+        Collider, CustomPositionIntegration, MoveAndSlide, MoveAndSlideConfig,
+        MoveAndSlideHitResponse, RigidBody, SpatialQueryFilter,
     },
 };
 use bevy::{
@@ -180,7 +180,10 @@ struct CrosshairSettings {
 
 impl Default for CrosshairSettings {
     fn default() -> Self {
-        Self { size_px: 5.0, color_srgba: [1.0, 1.0, 1.0, 1.0] }
+        Self {
+            size_px: 5.0,
+            color_srgba: [1.0, 1.0, 1.0, 1.0],
+        }
     }
 }
 
@@ -288,11 +291,14 @@ fn default_direction_sectors() -> Vec<DirectionSectorDefinition> {
         ("backward_left", [-1.0, -1.0]),
         ("left", [-1.0, 0.0]),
         ("forward_left", [-1.0, 1.0]),
-    ].into_iter().map(|(name, direction)| DirectionSectorDefinition {
+    ]
+    .into_iter()
+    .map(|(name, direction)| DirectionSectorDefinition {
         name: name.to_owned(),
         direction,
         half_angle_degrees: 22.5,
-    }).collect()
+    })
+    .collect()
 }
 
 fn default_walk_rules() -> BTreeMap<String, MovementRule> {
@@ -372,7 +378,9 @@ impl Default for RootMotionSettings {
             foot_local_points: [
                 ("Leg_L".to_owned(), [0.0, 0.375, 0.0]),
                 ("Leg_R".to_owned(), [0.0, 0.375, 0.0]),
-            ].into_iter().collect(),
+            ]
+            .into_iter()
+            .collect(),
             infer_for_clips: vec!["walk".to_owned(), "run".to_owned()],
             forward_axis: [0.0, 0.0, -1.0],
             up_axis: [0.0, 1.0, 0.0],
@@ -412,9 +420,18 @@ impl Default for HeadAimSettings {
             yaw_axis: [0.0, 1.0, 0.0],
             pitch_axis: [1.0, 0.0, 0.0],
             bones: vec![
-                BoneAimWeight { name: "Torso".to_owned(), weight: 0.12 },
-                BoneAimWeight { name: "Chest".to_owned(), weight: 0.28 },
-                BoneAimWeight { name: "Head".to_owned(), weight: 0.60 },
+                BoneAimWeight {
+                    name: "Torso".to_owned(),
+                    weight: 0.12,
+                },
+                BoneAimWeight {
+                    name: "Chest".to_owned(),
+                    weight: 0.28,
+                },
+                BoneAimWeight {
+                    name: "Head".to_owned(),
+                    weight: 0.60,
+                },
             ],
         }
     }
@@ -478,18 +495,102 @@ impl Default for ControllerConfig {
             bone("Tool_L", Some("Hand_L")),
         ];
         let visuals = vec![
-            visual("pelvis", "Root", PrimitiveShape::Cuboid, [0.32, 0.22, 0.20], [0.0, 0.0, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("torso", "Torso", PrimitiveShape::Capsule, [0.16, 0.28, 0.16], [0.0, 0.16, 0.0], [0.18, 0.30, 0.42, 1.0]),
-            visual("chest", "Chest", PrimitiveShape::Capsule, [0.18, 0.24, 0.17], [0.0, 0.12, 0.0], [0.18, 0.30, 0.42, 1.0]),
-            visual("head", "Head", PrimitiveShape::Sphere, [0.14, 0.14, 0.14], [0.0, 0.12, 0.0], [0.72, 0.60, 0.48, 1.0]),
-            visual("upper_arm_r", "Arm_R", PrimitiveShape::Capsule, [0.075, 0.23, 0.075], [0.0, 0.12, 0.0], [0.18, 0.30, 0.42, 1.0]),
-            visual("forearm_r", "Elbow_R", PrimitiveShape::Capsule, [0.065, 0.22, 0.065], [0.0, 0.11, 0.0], [0.72, 0.60, 0.48, 1.0]),
-            visual("upper_arm_l", "Arm_L", PrimitiveShape::Capsule, [0.075, 0.23, 0.075], [0.0, 0.12, 0.0], [0.18, 0.30, 0.42, 1.0]),
-            visual("forearm_l", "Elbow_L", PrimitiveShape::Capsule, [0.065, 0.22, 0.065], [0.0, 0.11, 0.0], [0.72, 0.60, 0.48, 1.0]),
-            visual("thigh_r", "Thigh_R", PrimitiveShape::Capsule, [0.09, 0.25, 0.09], [0.0, -0.12, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("shin_r", "Leg_R", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("thigh_l", "Thigh_L", PrimitiveShape::Capsule, [0.09, 0.25, 0.09], [0.0, -0.12, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("shin_l", "Leg_L", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
+            visual(
+                "pelvis",
+                "Root",
+                PrimitiveShape::Cuboid,
+                [0.32, 0.22, 0.20],
+                [0.0, 0.0, 0.0],
+                [0.12, 0.18, 0.24, 1.0],
+            ),
+            visual(
+                "torso",
+                "Torso",
+                PrimitiveShape::Capsule,
+                [0.16, 0.28, 0.16],
+                [0.0, 0.16, 0.0],
+                [0.18, 0.30, 0.42, 1.0],
+            ),
+            visual(
+                "chest",
+                "Chest",
+                PrimitiveShape::Capsule,
+                [0.18, 0.24, 0.17],
+                [0.0, 0.12, 0.0],
+                [0.18, 0.30, 0.42, 1.0],
+            ),
+            visual(
+                "head",
+                "Head",
+                PrimitiveShape::Sphere,
+                [0.14, 0.14, 0.14],
+                [0.0, 0.12, 0.0],
+                [0.72, 0.60, 0.48, 1.0],
+            ),
+            visual(
+                "upper_arm_r",
+                "Arm_R",
+                PrimitiveShape::Capsule,
+                [0.075, 0.23, 0.075],
+                [0.0, 0.12, 0.0],
+                [0.18, 0.30, 0.42, 1.0],
+            ),
+            visual(
+                "forearm_r",
+                "Elbow_R",
+                PrimitiveShape::Capsule,
+                [0.065, 0.22, 0.065],
+                [0.0, 0.11, 0.0],
+                [0.72, 0.60, 0.48, 1.0],
+            ),
+            visual(
+                "upper_arm_l",
+                "Arm_L",
+                PrimitiveShape::Capsule,
+                [0.075, 0.23, 0.075],
+                [0.0, 0.12, 0.0],
+                [0.18, 0.30, 0.42, 1.0],
+            ),
+            visual(
+                "forearm_l",
+                "Elbow_L",
+                PrimitiveShape::Capsule,
+                [0.065, 0.22, 0.065],
+                [0.0, 0.11, 0.0],
+                [0.72, 0.60, 0.48, 1.0],
+            ),
+            visual(
+                "thigh_r",
+                "Thigh_R",
+                PrimitiveShape::Capsule,
+                [0.09, 0.25, 0.09],
+                [0.0, -0.12, 0.0],
+                [0.12, 0.18, 0.24, 1.0],
+            ),
+            visual(
+                "shin_r",
+                "Leg_R",
+                PrimitiveShape::Capsule,
+                [0.07, 0.23, 0.07],
+                [0.0, 0.11, 0.0],
+                [0.12, 0.18, 0.24, 1.0],
+            ),
+            visual(
+                "thigh_l",
+                "Thigh_L",
+                PrimitiveShape::Capsule,
+                [0.09, 0.25, 0.09],
+                [0.0, -0.12, 0.0],
+                [0.12, 0.18, 0.24, 1.0],
+            ),
+            visual(
+                "shin_l",
+                "Leg_L",
+                PrimitiveShape::Capsule,
+                [0.07, 0.23, 0.07],
+                [0.0, 0.11, 0.0],
+                [0.12, 0.18, 0.24, 1.0],
+            ),
         ];
         Self {
             schema_version: 1,
@@ -538,10 +639,10 @@ impl ControllerConfig {
         let content = anyhow::Context::with_context(fs::read_to_string(&path), || {
             format!("could not read '{}'", path.display())
         })?;
-        let file: ControllerFile = anyhow::Context::with_context(
-            serde_json::from_str(&content),
-            || format!("invalid controller configuration '{}'", path.display()),
-        )?;
+        let file: ControllerFile =
+            anyhow::Context::with_context(serde_json::from_str(&content), || {
+                format!("invalid controller configuration '{}'", path.display())
+            })?;
         let config = Self {
             schema_version: file.schema_version,
             player: file.player,
@@ -592,14 +693,22 @@ impl ControllerConfig {
         ensure!(
             self.model.gltf_scene_path.ends_with(".glb")
                 && !self.model.gltf_scene_path.starts_with('/')
-                && !self.model.gltf_scene_path.split('/').any(|part| part == "..")
+                && !self
+                    .model
+                    .gltf_scene_path
+                    .split('/')
+                    .any(|part| part == "..")
                 && !self.model.gltf_scene_path.trim().is_empty(),
             "model.gltf_scene_path must be a relative .glb path inside the assets directory"
         );
         ensure!(
             self.crosshair.size_px.is_finite()
                 && (1.0..=20.0).contains(&self.crosshair.size_px)
-                && self.crosshair.color_srgba.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                && self
+                    .crosshair
+                    .color_srgba
+                    .iter()
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
             "crosshair size and color are invalid"
         );
         ensure!(
@@ -629,11 +738,18 @@ impl ControllerConfig {
             );
         }
         ensure!(
-            self.locomotion.walk_sectors.keys().all(|name| sector_names.contains(name.as_str()))
-                && self.locomotion.run_sectors.keys().all(|name| sector_names.contains(name.as_str())),
+            self.locomotion
+                .walk_sectors
+                .keys()
+                .all(|name| sector_names.contains(name.as_str()))
+                && self
+                    .locomotion
+                    .run_sectors
+                    .keys()
+                    .all(|name| sector_names.contains(name.as_str())),
             "walk_sectors and run_sectors cannot define policies for unknown direction sectors"
         );
-                ensure!(
+        ensure!(
             !self.input.forward.trim().is_empty()
                 && !self.input.backward.trim().is_empty()
                 && !self.input.left.trim().is_empty()
@@ -695,16 +811,30 @@ impl ControllerConfig {
                 && self.root_motion.min_stride_distance_m > 0.0
                 && self.root_motion.min_contact_samples >= 2
                 && !self.root_motion.foot_bones.is_empty()
-                && self.root_motion.infer_for_clips.iter().all(|name| !name.trim().is_empty())
-                && self.root_motion.max_velocity_coefficient_of_variation.is_finite()
+                && self
+                    .root_motion
+                    .infer_for_clips
+                    .iter()
+                    .all(|name| !name.trim().is_empty())
+                && self
+                    .root_motion
+                    .max_velocity_coefficient_of_variation
+                    .is_finite()
                 && self.root_motion.max_velocity_coefficient_of_variation > 0.0,
             "root_motion confidence thresholds are invalid"
         );
 
         let mut bone_names = HashSet::new();
         for bone in &self.bones {
-            ensure!(!bone.name.trim().is_empty(), "skeleton bone names cannot be empty");
-            ensure!(bone_names.insert(bone.name.as_str()), "duplicate skeleton bone '{}'", bone.name);
+            ensure!(
+                !bone.name.trim().is_empty(),
+                "skeleton bone names cannot be empty"
+            );
+            ensure!(
+                bone_names.insert(bone.name.as_str()),
+                "duplicate skeleton bone '{}'",
+                bone.name
+            );
         }
         ensure!(
             bone_names.contains(self.root_motion.root_bone.as_str()),
@@ -713,7 +843,12 @@ impl ControllerConfig {
         );
         for bone in &self.bones {
             if let Some(parent) = &bone.parent {
-                ensure!(bone_names.contains(parent.as_str()), "bone '{}' references missing parent '{}'", bone.name, parent);
+                ensure!(
+                    bone_names.contains(parent.as_str()),
+                    "bone '{}' references missing parent '{}'",
+                    bone.name,
+                    parent
+                );
             }
         }
         ensure!(
@@ -726,9 +861,13 @@ impl ControllerConfig {
                 "root_motion foot bone '{}' is not declared in bones",
                 name
             );
-            let point = self.root_motion.foot_local_points.get(name).ok_or_else(|| {
-                anyhow::anyhow!("root_motion.foot_local_points is missing '{}'", name)
-            })?;
+            let point = self
+                .root_motion
+                .foot_local_points
+                .get(name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("root_motion.foot_local_points is missing '{}'", name)
+                })?;
             ensure!(
                 point.iter().all(|value| value.is_finite()),
                 "root_motion foot endpoint for '{}' contains a non-finite coordinate",
@@ -736,28 +875,56 @@ impl ControllerConfig {
             );
         }
         ensure!(
-            self.root_motion.foot_local_points.keys().all(|name| self.root_motion.foot_bones.contains(name)),
+            self.root_motion
+                .foot_local_points
+                .keys()
+                .all(|name| self.root_motion.foot_bones.contains(name)),
             "root_motion.foot_local_points contains an endpoint for an unconfigured foot bone"
         );
         for aim in &self.head_aim.bones {
-            ensure!(bone_names.contains(aim.name.as_str()), "head_aim bone '{}' is not declared in bones", aim.name);
-            ensure!(aim.weight.is_finite() && (0.0..=1.0).contains(&aim.weight), "head_aim weight for '{}' must be in [0, 1]", aim.name);
+            ensure!(
+                bone_names.contains(aim.name.as_str()),
+                "head_aim bone '{}' is not declared in bones",
+                aim.name
+            );
+            ensure!(
+                aim.weight.is_finite() && (0.0..=1.0).contains(&aim.weight),
+                "head_aim weight for '{}' must be in [0, 1]",
+                aim.name
+            );
         }
         for visual in &self.visuals {
-            ensure!(bone_names.contains(visual.bone.as_str()), "visual '{}' references missing bone '{}'", visual.name, visual.bone);
             ensure!(
-                visual.dimensions_m.iter().all(|v| v.is_finite() && *v > 0.0)
+                bone_names.contains(visual.bone.as_str()),
+                "visual '{}' references missing bone '{}'",
+                visual.name,
+                visual.bone
+            );
+            ensure!(
+                visual
+                    .dimensions_m
+                    .iter()
+                    .all(|v| v.is_finite() && *v > 0.0)
                     && visual.offset_m.iter().all(|v| v.is_finite())
-                    && visual.color_srgba.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                    && visual
+                        .color_srgba
+                        .iter()
+                        .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
                 "visual '{}' has invalid dimensions, offset, or color",
                 visual.name
             );
         }
         // Parent-cycle validation prevents recursive hierarchy evaluation from looping.
-        let parents: HashMap<&str, Option<&str>> = self.bones.iter()
+        let parents: HashMap<&str, Option<&str>> = self
+            .bones
+            .iter()
             .map(|bone| (bone.name.as_str(), bone.parent.as_deref()))
             .collect();
-        let roots = self.bones.iter().filter(|bone| bone.parent.is_none()).collect::<Vec<_>>();
+        let roots = self
+            .bones
+            .iter()
+            .filter(|bone| bone.parent.is_none())
+            .collect::<Vec<_>>();
         ensure!(
             roots.len() == 1 && roots[0].name == self.root_motion.root_bone,
             "the configured root bone must be the single hierarchy root"
@@ -766,7 +933,11 @@ impl ControllerConfig {
             let mut seen = HashSet::new();
             let mut current = Some(bone.name.as_str());
             while let Some(name) = current {
-                ensure!(seen.insert(name), "skeleton hierarchy contains a cycle at '{}'", name);
+                ensure!(
+                    seen.insert(name),
+                    "skeleton hierarchy contains a cycle at '{}'",
+                    name
+                );
                 current = parents.get(name).copied().flatten();
             }
         }
@@ -787,7 +958,12 @@ impl ControllerConfig {
                 self.root_motion.root_bone
             );
         }
-        let aim_weight_sum = self.head_aim.bones.iter().map(|bone| bone.weight).sum::<f32>();
+        let aim_weight_sum = self
+            .head_aim
+            .bones
+            .iter()
+            .map(|bone| bone.weight)
+            .sum::<f32>();
         ensure!(
             !self.head_aim.bones.is_empty() && aim_weight_sum > 0.0 && aim_weight_sum <= 1.0001,
             "head_aim bone weights must have a non-zero total no greater than 1"
@@ -859,7 +1035,10 @@ impl RootMotionCurve {
         if phase >= self.times[self.times.len() - 1] {
             return *self.positions.last().unwrap_or(&Vec3::ZERO);
         }
-        let upper = self.times.partition_point(|time| *time < phase).min(self.times.len() - 1);
+        let upper = self
+            .times
+            .partition_point(|time| *time < phase)
+            .min(self.times.len() - 1);
         let lower = upper.saturating_sub(1);
         let span = (self.times[upper] - self.times[lower]).max(f32::EPSILON);
         let t = ((phase - self.times[lower]) / span).clamp(0.0, 1.0);
@@ -886,15 +1065,12 @@ struct ActionTrackFile {
 impl AnimationLibrary {
     fn load(actions_directory: &Path, config: &ControllerConfig) -> Result<Self> {
         let mut files = Vec::new();
-        anyhow::Context::with_context(
-            collect_json_files(actions_directory, &mut files),
-            || {
-                format!(
-                    "could not discover animation JSONs in '{}'",
-                    actions_directory.display()
-                )
-            },
-        )?;
+        anyhow::Context::with_context(collect_json_files(actions_directory, &mut files), || {
+            format!(
+                "could not discover animation JSONs in '{}'",
+                actions_directory.display()
+            )
+        })?;
         files.sort();
 
         let mut library = Self::default();
@@ -923,21 +1099,35 @@ impl AnimationLibrary {
                     || !track.time.windows(2).all(|w| w[0] < w[1])
                     || !track.transform.iter().flatten().all(|v| v.is_finite())
                 {
-                    warn!("Skipping invalid track '{}' in '{}'", track.name, path.display());
+                    warn!(
+                        "Skipping invalid track '{}' in '{}'",
+                        track.name,
+                        path.display()
+                    );
                     continue;
                 }
                 duration = duration.max(*track.time.last().unwrap_or(&0.0));
-                tracks.insert(track.name.clone(), AnimationTrack {
-                    times: track.time,
-                    transforms: track.transform,
-                });
+                tracks.insert(
+                    track.name.clone(),
+                    AnimationTrack {
+                        times: track.time,
+                        transforms: track.transform,
+                    },
+                );
             }
             if tracks.is_empty() || duration <= 0.0 {
-                warn!("Skipping animation '{}' because it has no valid tracks", path.display());
+                warn!(
+                    "Skipping animation '{}' because it has no valid tracks",
+                    path.display()
+                );
                 continue;
             }
 
-            let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+            let name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
             let mut clip = AnimationClip {
                 duration,
                 tracks,
@@ -954,7 +1144,11 @@ impl AnimationLibrary {
             );
             library.clips.insert(name, clip);
         }
-        ensure!(!library.clips.is_empty(), "no valid human action JSON files were found in '{}'", actions_directory.display());
+        ensure!(
+            !library.clips.is_empty(),
+            "no valid human action JSON files were found in '{}'",
+            actions_directory.display()
+        );
         Ok(library)
     }
 }
@@ -968,7 +1162,11 @@ fn collect_json_files(directory: &Path, result: &mut Vec<PathBuf>) -> Result<()>
         let path = entry.path();
         if path.is_dir() {
             collect_json_files(&path, result)?;
-        } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
             result.push(path);
         }
     }
@@ -989,7 +1187,10 @@ impl AnimationTrack {
         if time >= *self.times.last().unwrap_or(&0.0) {
             return transform_from_matrix(self.transforms.last().unwrap());
         }
-        let upper = self.times.partition_point(|t| *t < time).min(self.times.len() - 1);
+        let upper = self
+            .times
+            .partition_point(|t| *t < time)
+            .min(self.times.len() - 1);
         let lower = upper.saturating_sub(1);
         let duration = (self.times[upper] - self.times[lower]).max(f32::EPSILON);
         let alpha = ((time - self.times[lower]) / duration).clamp(0.0, 1.0);
@@ -1013,21 +1214,35 @@ fn rig_space_rotation(config: &ControllerConfig) -> Quat {
     )
 }
 
-fn build_root_motion(clip: &AnimationClip, config: &ControllerConfig, clip_name: &str) -> RootMotionCurve {
+fn build_root_motion(
+    clip: &AnimationClip,
+    config: &ControllerConfig,
+    clip_name: &str,
+) -> RootMotionCurve {
     let settings = &config.root_motion;
     let up = Vec3::from_array(settings.up_axis).normalize();
     if let Some(root_track) = clip.tracks.get(&settings.root_bone) {
         let start = root_track.sample(root_track.times[0]).translation;
-        let end = root_track.sample(*root_track.times.last().unwrap()).translation;
+        let end = root_track
+            .sample(*root_track.times.last().unwrap())
+            .translation;
         let rig_space = rig_space_rotation(config);
         let authored_delta = rig_space * (end - start);
         let authored_horizontal = authored_delta - up * authored_delta.dot(up);
         if authored_horizontal.length() >= settings.authored_root_threshold_m {
-            let times = root_track.times.iter().map(|time| *time - root_track.times[0]).collect::<Vec<_>>();
-            let positions = root_track.times.iter().map(|time| {
-                let delta = rig_space * (root_track.sample(*time).translation - start);
-                delta - up * delta.dot(up)
-            }).collect::<Vec<_>>();
+            let times = root_track
+                .times
+                .iter()
+                .map(|time| *time - root_track.times[0])
+                .collect::<Vec<_>>();
+            let positions = root_track
+                .times
+                .iter()
+                .map(|time| {
+                    let delta = rig_space * (root_track.sample(*time).translation - start);
+                    delta - up * delta.dot(up)
+                })
+                .collect::<Vec<_>>();
             let cycle_delta = *positions.last().unwrap_or(&Vec3::ZERO);
             return RootMotionCurve {
                 duration: clip.duration,
@@ -1039,7 +1254,12 @@ fn build_root_motion(clip: &AnimationClip, config: &ControllerConfig, clip_name:
         }
     }
 
-    if !settings.synthesize_in_place || !settings.infer_for_clips.iter().any(|name| name == clip_name) {
+    if !settings.synthesize_in_place
+        || !settings
+            .infer_for_clips
+            .iter()
+            .any(|name| name == clip_name)
+    {
         return RootMotionCurve::stationary(clip.duration);
     }
     infer_root_motion_from_feet(clip, config).unwrap_or_else(|| {
@@ -1056,7 +1276,9 @@ fn infer_root_motion_from_feet(
 ) -> Option<RootMotionCurve> {
     let settings = &config.root_motion;
     let root_name = settings.root_bone.as_str();
-    let mut times = clip.tracks.values()
+    let mut times = clip
+        .tracks
+        .values()
         .flat_map(|track| track.times.iter().copied())
         .collect::<Vec<_>>();
     times.sort_by(f32::total_cmp);
@@ -1069,7 +1291,9 @@ fn infer_root_motion_from_feet(
         *time -= time_origin;
     }
 
-    let parent_map = config.bones.iter()
+    let parent_map = config
+        .bones
+        .iter()
         .map(|bone| (bone.name.as_str(), bone.parent.as_deref()))
         .collect::<HashMap<_, _>>();
     let up = Vec3::from_array(settings.up_axis).normalize();
@@ -1085,11 +1309,14 @@ fn infer_root_motion_from_feet(
         for time in &times {
             let mut locals = HashMap::new();
             for (name, track) in &clip.tracks {
-                locals.insert(name.as_str(), Mat4::from_scale_rotation_translation(
-                    track.sample(time + time_origin).scale,
-                    track.sample(time + time_origin).rotation,
-                    track.sample(time + time_origin).translation,
-                ));
+                locals.insert(
+                    name.as_str(),
+                    Mat4::from_scale_rotation_translation(
+                        track.sample(time + time_origin).scale,
+                        track.sample(time + time_origin).rotation,
+                        track.sample(time + time_origin).translation,
+                    ),
+                );
             }
             let mut cache = HashMap::new();
             let root_matrix = bone_global_matrix(root_name, &parent_map, &locals, &mut cache)?;
@@ -1102,7 +1329,9 @@ fn infer_root_motion_from_feet(
             let foot_in_root = root_matrix
                 .inverse()
                 .transform_point3(foot_matrix.transform_point3(foot_local_point));
-            let root_bind_rotation = clip.tracks.get(root_name)?
+            let root_bind_rotation = clip
+                .tracks
+                .get(root_name)?
                 .sample(clip.tracks.get(root_name)?.times[0])
                 .rotation;
             let root_local_to_character = rig_space * root_bind_rotation;
@@ -1117,7 +1346,9 @@ fn infer_root_motion_from_feet(
     // A looping gait must return each configured contact bone to its starting position.
     // Non-periodic gestures and one-shot clips are rejected before motion synthesis.
     if foot_positions.values().any(|positions| {
-        positions.first().zip(positions.last())
+        positions
+            .first()
+            .zip(positions.last())
             .is_none_or(|(first, last)| first.distance(*last) > settings.max_cycle_endpoint_error_m)
     }) {
         return None;
@@ -1126,7 +1357,8 @@ fn infer_root_motion_from_feet(
     let interval_count = times.len() - 1;
     let mut candidates = vec![Vec::<f32>::new(); interval_count];
     for positions in foot_positions.values() {
-        let min_height = positions.iter()
+        let min_height = positions
+            .iter()
             .map(|position| position.dot(up))
             .fold(f32::INFINITY, f32::min);
         // The final key duplicates the first cycle pose. Evaluate every unique sample with a
@@ -1160,18 +1392,19 @@ fn infer_root_motion_from_feet(
             let before_horizontal = positions[previous] - up * before_height;
             let after_horizontal = positions[next] - up * after_height;
             let candidate_speed = (-(after_horizontal - before_horizontal) / dt).dot(forward);
-            if (settings.min_forward_speed_m_s..=settings.max_forward_speed_m_s).contains(&candidate_speed) {
+            if (settings.min_forward_speed_m_s..=settings.max_forward_speed_m_s)
+                .contains(&candidate_speed)
+            {
                 candidates[index].push(candidate_speed);
             }
         }
     }
 
-    let measured = candidates.iter()
+    let measured = candidates
+        .iter()
         .enumerate()
         .filter(|(_, values)| !values.is_empty())
-        .map(|(index, values)| {
-            (index, values.iter().sum::<f32>() / values.len() as f32)
-        })
+        .map(|(index, values)| (index, values.iter().sum::<f32>() / values.len() as f32))
         .collect::<Vec<_>>();
     if measured.len() < settings.min_contact_samples {
         return None;
@@ -1181,7 +1414,11 @@ fn infer_root_motion_from_feet(
     if !mean.is_finite() || mean <= settings.min_forward_speed_m_s {
         return None;
     }
-    let variance = raw_speeds.iter().map(|speed| (speed - mean).powi(2)).sum::<f32>() / raw_speeds.len() as f32;
+    let variance = raw_speeds
+        .iter()
+        .map(|speed| (speed - mean).powi(2))
+        .sum::<f32>()
+        / raw_speeds.len() as f32;
     let coefficient_of_variation = variance.sqrt() / mean.max(f32::EPSILON);
     if !coefficient_of_variation.is_finite()
         || coefficient_of_variation > settings.max_velocity_coefficient_of_variation
@@ -1192,16 +1429,27 @@ fn infer_root_motion_from_feet(
     // Fill unobserved swing intervals by cyclic interpolation between measured stance velocities.
     let mut velocities = vec![0.0_f32; interval_count];
     for index in 0..interval_count {
-        if let Some((_, speed)) = measured.iter().find(|(measured_index, _)| *measured_index == index) {
+        if let Some((_, speed)) = measured
+            .iter()
+            .find(|(measured_index, _)| *measured_index == index)
+        {
             velocities[index] = *speed;
             continue;
         }
         let previous = (1..=interval_count)
             .map(|offset| (index + interval_count - offset) % interval_count)
-            .find(|candidate| measured.iter().any(|(measured_index, _)| measured_index == candidate));
+            .find(|candidate| {
+                measured
+                    .iter()
+                    .any(|(measured_index, _)| measured_index == candidate)
+            });
         let next = (1..=interval_count)
             .map(|offset| (index + offset) % interval_count)
-            .find(|candidate| measured.iter().any(|(measured_index, _)| measured_index == candidate));
+            .find(|candidate| {
+                measured
+                    .iter()
+                    .any(|(measured_index, _)| measured_index == candidate)
+            });
         let (Some(previous), Some(next)) = (previous, next) else {
             velocities[index] = mean;
             continue;
@@ -1222,8 +1470,16 @@ fn infer_root_motion_from_feet(
             velocities[index] = mean;
         } else {
             let alpha = ((sample_time - start_time) / (end_time - start_time)).clamp(0.0, 1.0);
-            let start_speed = measured.iter().find(|(i, _)| *i == previous).map(|(_, s)| *s).unwrap_or(mean);
-            let end_speed = measured.iter().find(|(i, _)| *i == next).map(|(_, s)| *s).unwrap_or(mean);
+            let start_speed = measured
+                .iter()
+                .find(|(i, _)| *i == previous)
+                .map(|(_, s)| *s)
+                .unwrap_or(mean);
+            let end_speed = measured
+                .iter()
+                .find(|(i, _)| *i == next)
+                .map(|(_, s)| *s)
+                .unwrap_or(mean);
             velocities[index] = start_speed + (end_speed - start_speed) * alpha;
         }
     }
@@ -1270,19 +1526,29 @@ pub struct EntityPlugin;
 
 impl Plugin for EntityPlugin {
     fn build(&self, app: &mut App) {
-        let human_directory = app.world().resource::<RuntimeConfig>()
-            .paths.data_dir.join("entity_data").join("human");
+        let human_directory = app
+            .world()
+            .resource::<RuntimeConfig>()
+            .paths
+            .data_dir
+            .join("entity_data")
+            .join("human");
         let controller = match ControllerConfig::load(&human_directory) {
             Ok(config) => config,
             Err(error) => {
-                error!("Human controller configuration failed: {error:#}. Player spawning will be disabled.");
+                error!(
+                    "Human controller configuration failed: {error:#}. Player spawning will be disabled."
+                );
                 ControllerConfig::default()
             }
         };
-        let animations = match AnimationLibrary::load(&human_directory.join("actions"), &controller) {
+        let animations = match AnimationLibrary::load(&human_directory.join("actions"), &controller)
+        {
             Ok(library) => library,
             Err(error) => {
-                error!("Human animation library failed: {error:#}. Locomotion will remain stationary.");
+                error!(
+                    "Human animation library failed: {error:#}. Locomotion will remain stationary."
+                );
                 AnimationLibrary::default()
             }
         };
@@ -1338,68 +1604,76 @@ fn spawn_player(
             return;
         }
     }
-    let initial_yaw = cameras.iter().next().map(|camera| camera.yaw_radians).unwrap_or(0.0);
+    let initial_yaw = cameras
+        .iter()
+        .next()
+        .map(|camera| camera.yaw_radians)
+        .unwrap_or(0.0);
     let half_height = config.player.capsule_height_m * 0.5;
-    let spawn_feet = (DVec3::from_array(config.player.spawn_position_m.map(f64::from))
-        - origin.0)
-        .as_vec3();
-    let player = commands.spawn((
-        Name::new("Human Player"),
-        PlayerCharacter,
-        PlayerKinematicController,
-        RigidBody::Kinematic,
-        CustomPositionIntegration,
-        // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
-        // cylindrical segment height excluding the two hemispherical caps.
-        Collider::capsule(
-            config.player.capsule_radius_m,
-            config.player.capsule_height_m - 2.0 * config.player.capsule_radius_m,
-        ),
-        Transform {
-            translation: spawn_feet + Vec3::Y * half_height,
-            rotation: Quat::from_rotation_y(initial_yaw),
-            ..default()
-        },
-        RootMotionIntent::default(),
-        PlayerMotion::default(),
-        AnimationClock {
-            clip: config.locomotion.idle_clip.clone(),
-            phase: 0.0,
-            reverse: false,
-            track_camera_aim: config.locomotion.idle_tracks_camera_aim,
-            body_yaw: initial_yaw,
-        },
-    )).id();
+    let spawn_feet =
+        (DVec3::from_array(config.player.spawn_position_m.map(f64::from)) - origin.0).as_vec3();
+    let player = commands
+        .spawn((
+            Name::new("Human Player"),
+            PlayerCharacter,
+            PlayerKinematicController,
+            RigidBody::Kinematic,
+            CustomPositionIntegration,
+            // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
+            // cylindrical segment height excluding the two hemispherical caps.
+            Collider::capsule(
+                config.player.capsule_radius_m,
+                config.player.capsule_height_m - 2.0 * config.player.capsule_radius_m,
+            ),
+            Transform {
+                translation: spawn_feet + Vec3::Y * half_height,
+                rotation: Quat::from_rotation_y(initial_yaw),
+                ..default()
+            },
+            RootMotionIntent::default(),
+            PlayerMotion::default(),
+            AnimationClock {
+                clip: config.locomotion.idle_clip.clone(),
+                phase: 0.0,
+                reverse: false,
+                track_camera_aim: config.locomotion.idle_tracks_camera_aim,
+                body_yaw: initial_yaw,
+            },
+        ))
+        .id();
 
     // The source rig is Z-up. This configurable parent transform converts the entire
     // authored skeleton into Bevy's Y-up character-local space without rewriting any clip.
-    let rig_space = commands.spawn((
-        Name::new("Human Rig Space"),
-        Transform {
-            translation: Vec3::NEG_Y * half_height,
-            rotation: rig_space_rotation(&config),
-            ..default()
-        },
-        ChildOf(player),
-    )).id();
+    let rig_space = commands
+        .spawn((
+            Name::new("Human Rig Space"),
+            Transform {
+                translation: Vec3::NEG_Y * half_height,
+                rotation: rig_space_rotation(&config),
+                ..default()
+            },
+            ChildOf(player),
+        ))
+        .id();
 
-    let procedural_root = commands.spawn((
-        Name::new("Human Procedural Rig"),
-        ProceduralRigRoot { player },
-        Transform::IDENTITY,
-        if config.model.use_procedural_fallback {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        },
-        ChildOf(rig_space),
-    )).id();
+    let procedural_root = commands
+        .spawn((
+            Name::new("Human Procedural Rig"),
+            ProceduralRigRoot { player },
+            Transform::IDENTITY,
+            if config.model.use_procedural_fallback {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            },
+            ChildOf(rig_space),
+        ))
+        .id();
 
     if config.model.enabled {
         let asset_path = AssetPath::parse(&config.model.gltf_scene_path).into_owned();
-        let model_handle = asset_server.load::<WorldAsset>(
-            GltfAssetLabel::Scene(0).from_asset(asset_path),
-        );
+        let model_handle =
+            asset_server.load::<WorldAsset>(GltfAssetLabel::Scene(0).from_asset(asset_path));
         commands.spawn((
             Name::new("Human Authored GLB"),
             ModelRigRoot {
@@ -1418,22 +1692,32 @@ fn spawn_player(
     let mut pending_bones = config.bones.iter().collect::<Vec<_>>();
     while !pending_bones.is_empty() {
         let Some(ready_index) = pending_bones.iter().position(|bone| {
-            bone.parent.as_ref().is_none_or(|parent| bone_entities.contains_key(parent))
+            bone.parent
+                .as_ref()
+                .is_none_or(|parent| bone_entities.contains_key(parent))
         }) else {
             error!("Cannot instantiate human rig: unresolved or cyclic parent references remain.");
             break;
         };
         let bone = pending_bones.remove(ready_index);
-        let parent = bone.parent.as_ref()
+        let parent = bone
+            .parent
+            .as_ref()
             .and_then(|parent| bone_entities.get(parent))
             .copied()
             .unwrap_or(procedural_root);
-        let entity = commands.spawn((
-            Name::new(bone.name.clone()),
-            RigBone { player, name: bone.name.clone(), rest_transform: Transform::IDENTITY },
-            Transform::IDENTITY,
-            ChildOf(parent),
-        )).id();
+        let entity = commands
+            .spawn((
+                Name::new(bone.name.clone()),
+                RigBone {
+                    player,
+                    name: bone.name.clone(),
+                    rest_transform: Transform::IDENTITY,
+                },
+                Transform::IDENTITY,
+                ChildOf(parent),
+            ))
+            .id();
         bone_entities.insert(bone.name.clone(), entity);
     }
 
@@ -1443,7 +1727,9 @@ fn spawn_player(
         };
         let dimensions = part.dimensions_m;
         let mesh = match part.shape {
-            PrimitiveShape::Cuboid => Mesh::from(Cuboid::new(dimensions[0], dimensions[1], dimensions[2])),
+            PrimitiveShape::Cuboid => {
+                Mesh::from(Cuboid::new(dimensions[0], dimensions[1], dimensions[2]))
+            }
             PrimitiveShape::Sphere => Mesh::from(Sphere::new(dimensions[0])),
             PrimitiveShape::Capsule => Mesh::from(Capsule3d::new(dimensions[0], dimensions[1])),
         };
@@ -1515,21 +1801,18 @@ fn key_pressed(keys: &ButtonInput<KeyCode>, configured_key: &str) -> bool {
     }
 }
 
-fn direction_sector(
-    input: Vec2,
-    sectors: &[DirectionSectorDefinition],
-) -> Option<&str> {
+fn direction_sector(input: Vec2, sectors: &[DirectionSectorDefinition]) -> Option<&str> {
     let direction = input.normalize_or_zero();
     if direction == Vec2::ZERO {
         return None;
     }
-    sectors.iter()
+    sectors
+        .iter()
         .filter_map(|sector| {
             let sector_direction = Vec2::from_array(sector.direction).normalize_or_zero();
             let alignment = direction.dot(sector_direction);
             let minimum_alignment = sector.half_angle_degrees.to_radians().cos();
-            (alignment + 1.0e-4 >= minimum_alignment)
-                .then_some((alignment, sector.name.as_str()))
+            (alignment + 1.0e-4 >= minimum_alignment).then_some((alignment, sector.name.as_str()))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, name)| name)
@@ -1547,7 +1830,15 @@ fn update_player_controller(
     config: Res<ControllerConfig>,
     animations: Res<AnimationLibrary>,
     cameras: Query<&FreeFlyCamera>,
-    mut players: Query<(&mut Transform, &mut AnimationClock, &mut RootMotionIntent, &mut PlayerMotion), With<PlayerCharacter>>,
+    mut players: Query<
+        (
+            &mut Transform,
+            &mut AnimationClock,
+            &mut RootMotionIntent,
+            &mut PlayerMotion,
+        ),
+        With<PlayerCharacter>,
+    >,
 ) {
     let Some(camera) = cameras.iter().next() else {
         return;
@@ -1566,10 +1857,18 @@ fn update_player_controller(
         }
 
         let mut input = Vec2::ZERO;
-        if key_pressed(&keys, &config.input.forward) { input.y += 1.0; }
-        if key_pressed(&keys, &config.input.backward) { input.y -= 1.0; }
-        if key_pressed(&keys, &config.input.right) { input.x += 1.0; }
-        if key_pressed(&keys, &config.input.left) { input.x -= 1.0; }
+        if key_pressed(&keys, &config.input.forward) {
+            input.y += 1.0;
+        }
+        if key_pressed(&keys, &config.input.backward) {
+            input.y -= 1.0;
+        }
+        if key_pressed(&keys, &config.input.right) {
+            input.x += 1.0;
+        }
+        if key_pressed(&keys, &config.input.left) {
+            input.x -= 1.0;
+        }
         let has_directional_input = input.length() > config.locomotion.direction_deadzone;
         if has_directional_input {
             input = input.normalize();
@@ -1596,14 +1895,27 @@ fn update_player_controller(
                 track_camera_aim: config.locomotion.idle_tracks_camera_aim,
             }
         } else if running {
-            config.locomotion.run_sectors.get(sector).copied().unwrap_or_default()
+            config
+                .locomotion
+                .run_sectors
+                .get(sector)
+                .copied()
+                .unwrap_or_default()
         } else {
-            config.locomotion.walk_sectors.get(sector).copied().unwrap_or_default()
+            config
+                .locomotion
+                .walk_sectors
+                .get(sector)
+                .copied()
+                .unwrap_or_default()
         };
 
         let Some(clip) = animations.clips.get(selected_clip) else {
             intent.0 = Vec3::ZERO;
-            warn!("Configured human action '{}' is not loaded; movement is stationary.", selected_clip);
+            warn!(
+                "Configured human action '{}' is not loaded; movement is stationary.",
+                selected_clip
+            );
             continue;
         };
 
@@ -1625,14 +1937,18 @@ fn update_player_controller(
         let root_delta_local = clip.root_motion.delta(previous_phase, clock.phase);
 
         if moving {
-            let travel_direction = (camera_forward * input.y + camera_right * input.x).normalize_or_zero();
+            let travel_direction =
+                (camera_forward * input.y + camera_right * input.x).normalize_or_zero();
             let mut target_yaw = (-travel_direction.x).atan2(-travel_direction.z);
             if rule.face_opposite_travel {
                 target_yaw += std::f32::consts::PI;
             }
             let target_rotation = Quat::from_rotation_y(target_yaw);
             let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
-            transform.rotation = transform.rotation.slerp(target_rotation, turn_alpha).normalize();
+            transform.rotation = transform
+                .rotation
+                .slerp(target_rotation, turn_alpha)
+                .normalize();
             clock.body_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
             intent.0 = transform.rotation * root_delta_local;
         } else {
@@ -1641,8 +1957,10 @@ fn update_player_controller(
 
         let target_aim = if clock.track_camera_aim {
             Vec2::new(
-                shortest_angle(clock.body_yaw, camera_yaw)
-                    .clamp(-config.head_aim.max_yaw_degrees.to_radians(), config.head_aim.max_yaw_degrees.to_radians()),
+                shortest_angle(clock.body_yaw, camera_yaw).clamp(
+                    -config.head_aim.max_yaw_degrees.to_radians(),
+                    config.head_aim.max_yaw_degrees.to_radians(),
+                ),
                 camera_pitch.clamp(
                     -config.head_aim.max_pitch_down_degrees.to_radians(),
                     config.head_aim.max_pitch_up_degrees.to_radians(),
@@ -1657,7 +1975,16 @@ fn update_player_controller(
 }
 
 fn move_player_with_root_motion(
-    mut players: Query<(Entity, &Collider, &mut Transform, &mut RootMotionIntent, &mut PlayerMotion), With<PlayerKinematicController>>,
+    mut players: Query<
+        (
+            Entity,
+            &Collider,
+            &mut Transform,
+            &mut RootMotionIntent,
+            &mut PlayerMotion,
+        ),
+        With<PlayerKinematicController>,
+    >,
     move_and_slide: MoveAndSlide,
     time: Res<Time>,
     config: Res<ControllerConfig>,
@@ -1694,7 +2021,12 @@ fn bind_authored_model(
     asset_server: Res<AssetServer>,
     children: Query<&Children>,
     named_nodes: Query<(&Name, &Transform), Without<RigBone>>,
-    mut models: Query<(Entity, &mut ModelRigRoot, Option<&WorldInstance>, &mut Visibility)>,
+    mut models: Query<(
+        Entity,
+        &mut ModelRigRoot,
+        Option<&WorldInstance>,
+        &mut Visibility,
+    )>,
     mut procedural_roots: Query<(&ProceduralRigRoot, &mut Visibility)>,
 ) {
     for (model_entity, mut model, instance, mut model_visibility) in &mut models {
@@ -1705,14 +2037,19 @@ fn bind_authored_model(
         if let Some(LoadState::Failed(error)) = asset_server.get_load_state(model.handle.id()) {
             model.resolved = true;
             *model_visibility = Visibility::Hidden;
-            warn!("Human GLB '{}' failed to load: {error}", config.model.gltf_scene_path);
+            warn!(
+                "Human GLB '{}' failed to load: {error}",
+                config.model.gltf_scene_path
+            );
             continue;
         }
         if instance.is_none() {
             continue;
         }
 
-        let expected = config.bones.iter()
+        let expected = config
+            .bones
+            .iter()
             .map(|bone| bone.name.as_str())
             .collect::<HashSet<_>>();
         let mut found = HashMap::<String, (Entity, Transform)>::new();
@@ -1724,7 +2061,8 @@ fn bind_authored_model(
             if let Ok((name, transform)) = named_nodes.get(entity) {
                 let bone_name = name.as_str();
                 if expected.contains(bone_name) {
-                    found.entry(bone_name.to_owned())
+                    found
+                        .entry(bone_name.to_owned())
                         .or_insert((entity, *transform));
                 }
             }
@@ -1733,7 +2071,8 @@ fn bind_authored_model(
             }
         }
 
-        let missing = expected.iter()
+        let missing = expected
+            .iter()
             .filter(|name| !found.contains_key(**name))
             .copied()
             .collect::<Vec<_>>();
@@ -1797,8 +2136,7 @@ fn animate_bones(
             let up = Vec3::from_array(config.root_motion.up_axis).normalize();
             let rig_space = rig_space_rotation(&config);
             let delta_in_character_space = rig_space * (pose.translation - initial);
-            let horizontal_delta = delta_in_character_space
-                - up * delta_in_character_space.dot(up);
+            let horizontal_delta = delta_in_character_space - up * delta_in_character_space.dot(up);
             pose.translation -= rig_space.inverse() * horizontal_delta;
         }
         *transform = pose;
@@ -1819,7 +2157,10 @@ fn apply_head_aim(
         if !clock.track_camera_aim {
             continue;
         }
-        let Some(weight) = config.head_aim.bones.iter()
+        let Some(weight) = config
+            .head_aim
+            .bones
+            .iter()
             .find(|entry| entry.name == bone.name)
             .map(|entry| entry.weight)
         else {
@@ -1845,15 +2186,15 @@ fn follow_camera(
         let yaw_rotation = Quat::from_rotation_y(camera.yaw_radians);
         let forward = yaw_rotation * Vec3::NEG_Z;
         let right = yaw_rotation * Vec3::X;
-        let feet_position = player.translation
-            - Vec3::Y * (config.player.capsule_height_m * 0.5);
+        let feet_position = player.translation - Vec3::Y * (config.player.capsule_height_m * 0.5);
         let target = feet_position + Vec3::Y * config.camera.target_height_m;
         let wanted_position = target - forward * config.camera.distance_m
             + right * config.camera.shoulder_offset_m
             + Vec3::Y * config.camera.height_m;
         let alpha = 1.0 - (-config.camera.position_smoothing * dt).exp();
         camera_transform.translation = camera_transform.translation.lerp(wanted_position, alpha);
-        camera_transform.rotation = Quat::from_euler(EulerRot::YXZ, camera.yaw_radians, camera.pitch_radians, 0.0);
+        camera_transform.rotation =
+            Quat::from_euler(EulerRot::YXZ, camera.yaw_radians, camera.pitch_radians, 0.0);
         if let Projection::Perspective(perspective) = &mut *projection {
             perspective.fov = config.camera.fov_degrees.to_radians();
         }
@@ -1867,7 +2208,11 @@ fn sync_crosshair(
 ) {
     let visible = *mode.get() == AppMode::Simulation && !menu.visible;
     for mut visibility in &mut crosshairs {
-        visibility.set_if_neq(if visible { Visibility::Visible } else { Visibility::Hidden });
+        visibility.set_if_neq(if visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 
@@ -1878,14 +2223,38 @@ mod tests {
     #[test]
     fn classifies_all_eight_direction_sectors() {
         let sectors = default_direction_sectors();
-        assert_eq!(direction_sector(Vec2::new(0.0, 1.0), &sectors), Some("forward"));
-        assert_eq!(direction_sector(Vec2::new(1.0, 1.0), &sectors), Some("forward_right"));
-        assert_eq!(direction_sector(Vec2::new(1.0, 0.0), &sectors), Some("right"));
-        assert_eq!(direction_sector(Vec2::new(1.0, -1.0), &sectors), Some("backward_right"));
-        assert_eq!(direction_sector(Vec2::new(0.0, -1.0), &sectors), Some("backward"));
-        assert_eq!(direction_sector(Vec2::new(-1.0, -1.0), &sectors), Some("backward_left"));
-        assert_eq!(direction_sector(Vec2::new(-1.0, 0.0), &sectors), Some("left"));
-        assert_eq!(direction_sector(Vec2::new(-1.0, 1.0), &sectors), Some("forward_left"));
+        assert_eq!(
+            direction_sector(Vec2::new(0.0, 1.0), &sectors),
+            Some("forward")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(1.0, 1.0), &sectors),
+            Some("forward_right")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(1.0, 0.0), &sectors),
+            Some("right")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(1.0, -1.0), &sectors),
+            Some("backward_right")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(0.0, -1.0), &sectors),
+            Some("backward")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(-1.0, -1.0), &sectors),
+            Some("backward_left")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(-1.0, 0.0), &sectors),
+            Some("left")
+        );
+        assert_eq!(
+            direction_sector(Vec2::new(-1.0, 1.0), &sectors),
+            Some("forward_left")
+        );
     }
 
     #[test]
@@ -1920,7 +2289,9 @@ mod tests {
 
         let forward = Vec3::from_array(config.root_motion.forward_axis).normalize();
         for clip_name in [&config.locomotion.walk_clip, &config.locomotion.run_clip] {
-            let clip = animations.clips.get(clip_name)
+            let clip = animations
+                .clips
+                .get(clip_name)
                 .unwrap_or_else(|| panic!("required gait '{clip_name}' must load"));
             assert_eq!(
                 clip.root_motion.source,
@@ -1934,7 +2305,9 @@ mod tests {
             );
         }
 
-        let idle = animations.clips.get(&config.locomotion.idle_clip)
+        let idle = animations
+            .clips
+            .get(&config.locomotion.idle_clip)
             .expect("the configured idle action must load");
         assert_eq!(
             idle.root_motion.source,
@@ -1947,10 +2320,7 @@ mod tests {
     #[test]
     fn action_matrices_are_read_as_row_major_transforms() {
         let matrix = [
-            1.0, 0.0, 0.0, 2.0,
-            0.0, 1.0, 0.0, 3.0,
-            0.0, 0.0, 1.0, 4.0,
-            0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 1.0,
         ];
         let transform = transform_from_matrix(&matrix);
         assert_eq!(transform.translation, Vec3::new(2.0, 3.0, 4.0));
