@@ -1357,6 +1357,18 @@ mod tests {
     }
 
     #[test]
+    fn physical_material_catalog_separates_density_and_hardness_from_block_mass() {
+        let materials: crate::config::schema::MaterialCatalog =
+            serde_json::from_str(include_str!("../../data/materials.json")).unwrap();
+        assert!(materials.materials["dirt"].hardness_index
+            < materials.materials["stone"].hardness_index);
+        assert_eq!(materials.materials["dirt"].density_kg_m3, 1600.0);
+        assert_eq!(materials.materials["stone"].density_kg_m3, 2700.0);
+        assert!((0.0..=1.0).contains(&materials.materials["dirt"].hardness_index));
+        assert!((0.0..=1.0).contains(&materials.materials["stone"].hardness_index));
+    }
+
+    #[test]
     fn block_catalog_distinguishes_granular_dirt_from_immobile_stone() {
         let source = include_str!("../../data/blocks.json");
         let catalog: crate::config::schema::BlockCatalog = serde_json::from_str(source).unwrap();
