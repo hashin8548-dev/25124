@@ -841,7 +841,6 @@ fn segment_segment_distance(
     first_point.distance(second_point)
 }
 
-
 /// Computes a lower-leg-local sole-pad transform. The pad bottom aligns with the
 /// lower-leg capsule's distal extent, and its footprint matches the ground-probe patch.
 fn foot_support_pad_local_translation(
@@ -1403,15 +1402,11 @@ mod tests {
         let front_edge = center.z - half_depth;
         let rear_edge = center.z + half_depth;
         assert!(
-            (front_edge
-                - (ankle.z - settings.balance.foot_forward_offset_m * frame))
-                .abs()
+            (front_edge - (ankle.z - settings.balance.foot_forward_offset_m * frame)).abs()
                 < 1.0e-6
         );
         assert!(
-            (rear_edge
-                - (ankle.z + settings.balance.foot_backward_offset_m * frame))
-                .abs()
+            (rear_edge - (ankle.z + settings.balance.foot_backward_offset_m * frame)).abs()
                 < 1.0e-6
         );
     }
