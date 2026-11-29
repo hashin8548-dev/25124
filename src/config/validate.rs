@@ -375,8 +375,7 @@ pub fn validate_all(
             "material '{id}' density must be positive and finite"
         );
         ensure!(
-            material.hardness_index.is_finite()
-                && (0.0..=1.0).contains(&material.hardness_index),
+            material.hardness_index.is_finite() && (0.0..=1.0).contains(&material.hardness_index),
             "material '{id}' hardness_index must be in [0, 1]"
         );
         ensure!(
