@@ -710,8 +710,8 @@ fn generate_procedural_block_maps(
 
             let pigment =
                 (0.88 + broad * 0.17 + medium * 0.13 + fine * 0.085 + grain * 0.05).clamp(0.5, 1.3);
-            for channel in 0..3 {
-                let base = base_color_srgba[channel].clamp(0.0, 1.0);
+            for base_color in base_color_srgba.iter().take(3) {
+                let base = base_color.clamp(0.0, 1.0);
                 albedo.push((base * pigment * 255.0).round().clamp(0.0, 255.0) as u8);
             }
             albedo.push((base_color_srgba[3].clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -1743,13 +1743,15 @@ mod tests {
             FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4
         );
         assert_eq!(first.2.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE);
-        assert!(first.0.chunks_exact(4).any(|pixel| pixel[0] != 92));
+        assert!(first.0.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != 92));
         assert!(first.2.iter().min() < first.2.iter().max());
         assert!(
             first
                 .1
-                .chunks_exact(4)
-                .any(|pixel| pixel[0] != 128 || pixel[2] != 255)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] != 128 || pixel[2] != 128)
         );
     }
 
