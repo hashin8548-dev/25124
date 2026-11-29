@@ -136,37 +136,6 @@ pub(crate) fn sample_surface_height(
     Some(f64::from(terrain_height(&parameters, world_x, world_z)))
 }
 
-/// Sample the generated surface material at the centre of one configured grid cell.
-pub(crate) fn sample_surface_is_rock(
-    generation: &WorldGeneration,
-    world_x: f64,
-    world_z: f64,
-    cell_size: f64,
-) -> Option<bool> {
-    if !cell_size.is_finite() || cell_size <= 0.0 {
-        return None;
-    }
-    let parameters = TerrainParameters::from_generation(generation)?;
-    let half_cell = cell_size * 0.5;
-    let h00 = terrain_height(&parameters, world_x - half_cell, world_z - half_cell);
-    let h10 = terrain_height(&parameters, world_x + half_cell, world_z - half_cell);
-    let h01 = terrain_height(&parameters, world_x - half_cell, world_z + half_cell);
-    let h11 = terrain_height(&parameters, world_x + half_cell, world_z + half_cell);
-    let slope_x = ((h10 + h11) - (h00 + h01)) / (2.0 * cell_size as f32);
-    let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size as f32);
-    let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
-    let surface_height = (h00 + h10 + h01 + h11) * 0.25;
-    let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
-    Some(exposed_rock(
-        &parameters,
-        &parameters.biomes[biome_index],
-        world_x,
-        world_z,
-        surface_height,
-        slope,
-    ))
-}
-
 fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
     let seed = parameters.seed;
     // Low-frequency domain warping breaks the mechanical symmetry of regular noise lattices.
