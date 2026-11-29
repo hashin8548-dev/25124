@@ -36,7 +36,7 @@ fn cloud_density(world_position: vec3<f32>, absolute_altitude: f32, coverage: f3
     let threshold = mix(0.76, 0.31, clamp(coverage, 0.0, 1.0));
     let coverage_density = smoothstep(threshold, min(threshold + 0.24, 1.0), shape);
 
-    let normalized_height = (absolute_altitude - 900.0) / 4_300.0;
+    let normalized_height = (absolute_altitude - 900.0) / 4300.0;
     let vertical_profile = smooth01(normalized_height / 0.16)
         * (1.0 - smooth01((normalized_height - 0.68) / 0.32));
     return clamp(coverage_density * vertical_profile, 0.0, 1.0);
@@ -48,14 +48,14 @@ fn cloud_layer_interval(
     maximum_distance: f32,
 ) -> vec2<f32> {
     if abs(ray_direction.y) < 0.0001 {
-        if ray_origin.y < 900.0 || ray_origin.y > 5_200.0 {
+        if ray_origin.y < 900.0 || ray_origin.y > 5200.0 {
             return vec2<f32>(1.0, 0.0);
         }
         return vec2<f32>(0.0, maximum_distance);
     }
 
     let bottom = (900.0 - ray_origin.y) / ray_direction.y;
-    let top = (5_200.0 - ray_origin.y) / ray_direction.y;
+    let top = (5200.0 - ray_origin.y) / ray_direction.y;
     let entry = max(min(bottom, top), 0.0);
     let exit = min(max(bottom, top), maximum_distance);
     return vec2<f32>(entry, exit);
@@ -108,7 +108,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // oblique rays. The upper bound makes worst-case per-pixel work deterministic.
     let step_count = u32(clamp(ceil((interval.y - interval.x) / 128.0), 16.0, 128.0));
     let step_length = (interval.y - interval.x) / f32(step_count);
-    let jitter = fract(sin(dot(in.position.xy, vec2<f32>(12.9898, 78.233))) * 43_758.5453);
+    let jitter = fract(sin(dot(in.position.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
     var distance = interval.x + step_length * jitter;
     var transmittance = 1.0;
     var accumulated_light = vec3<f32>(0.0);
@@ -146,7 +146,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let source_color = mix(lunar_color, solar_color, daylight);
             let sunlight = source_color * light_intensity * (0.3 + 0.7 * light_elevation);
             let lighting = storm_ambient + sunlight * direct_light * (0.35 + phase * 0.65);
-            let step_transmittance = exp(-density * step_length * 0.001_05);
+            let step_transmittance = exp(-density * step_length * 0.00105);
             let contribution = transmittance * (1.0 - step_transmittance);
             accumulated_light += lighting * contribution;
             transmittance *= step_transmittance;

@@ -1581,6 +1581,7 @@ fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
 fn run_human_smoke_test(
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    menu: Res<MenuState>,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     players: Query<(Entity, &Transform, &AnimationClock), With<PlayerCharacter>>,
@@ -1592,6 +1593,14 @@ fn run_human_smoke_test(
     crosshairs: Query<&Visibility, With<PlayerCameraCrosshair>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if menu.visible {
+        report_human_smoke_failure(
+            "menu remained visible during the headless gameplay smoke test",
+            &mut exit,
+        );
+        return;
+    }
+
     let dt = time.delta_secs().max(0.0);
     state.total_elapsed += dt;
     state.stage_elapsed += dt;
@@ -1938,6 +1947,7 @@ fn spawn_player(
                 ..default()
             },
             GlobalTransform::default(),
+            Visibility::Inherited,
             RootMotionIntent::default(),
             PlayerMotion::default(),
             AnimationClock {
@@ -1961,6 +1971,7 @@ fn spawn_player(
                 ..default()
             },
             GlobalTransform::default(),
+            Visibility::Inherited,
             ChildOf(player),
         ))
         .id();
@@ -2028,6 +2039,7 @@ fn spawn_player(
                 },
                 Transform::IDENTITY,
                 GlobalTransform::default(),
+                Visibility::Inherited,
                 ChildOf(parent),
             ))
             .id();
@@ -2335,6 +2347,10 @@ fn bind_authored_model(
     asset_server: Res<AssetServer>,
     children: Query<&Children>,
     named_nodes: Query<(&Name, &Transform), Without<RigBone>>,
+    node_visibility: Query<
+        Option<&Visibility>,
+        (Without<ModelRigRoot>, Without<ProceduralRigRoot>),
+    >,
     mut models: Query<
         (
             Entity,
@@ -2377,6 +2393,13 @@ fn bind_authored_model(
             pending.extend_from_slice(root_children);
         }
         while let Some(entity) = pending.pop() {
+            // World-serialized GLTF nodes can omit Visibility on transform-only parents.
+            // Preserve authored visibility where present, and supply the inherited default
+            // only for missing nodes so every descendant has a complete visibility chain.
+            if matches!(node_visibility.get(entity), Ok(None)) {
+                commands.entity(entity).insert(Visibility::Inherited);
+            }
+
             if let Ok((name, transform)) = named_nodes.get(entity) {
                 let bone_name = name.as_str();
                 if expected.contains(bone_name) {

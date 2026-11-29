@@ -12,6 +12,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "src/**"
+      - "assets/shaders/**"
       - "scripts/validate.ps1"
   workflow_dispatch:
 
@@ -25,13 +26,15 @@ concurrency:
 jobs:
   validate-rust:
     name: Rust format, check, tests and Clippy
+    outputs:
+      validated_source_sha: ${{ steps.capture-validated-source.outputs.sha }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: entity-foundation
+          ref: ${{ github.sha }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -42,9 +45,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: human-controller-linux-ci
-
-      - name: Apply Rust formatting
-        run: cargo fmt --all
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -58,37 +58,23 @@ jobs:
       - name: Run Clippy with warnings denied
         run: cargo clippy --locked --all-targets --profile ci -- -D warnings
 
-      - name: Commit formatted Rust source
+      - name: Capture validated source revision
+        id: capture-validated-source
         shell: pwsh
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u -- src
-          git diff --cached --quiet
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Rust source formatting is already current."
-            exit 0
-          }
-          git commit -m "Format human character controller"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git reset --hard HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git fetch origin entity-foundation
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git rebase origin/entity-foundation
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git push origin HEAD:entity-foundation
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
 
   export-human:
     needs: validate-rust
+    outputs:
+      exported_source_sha: ${{ steps.capture-exported-source.outputs.sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: entity-foundation
+          ref: ${{ needs.validate-rust.outputs.validated_source_sha }}
 
       - name: Install Blender 5.3.0 and verify archive
         run: |
@@ -122,6 +108,10 @@ jobs:
           git commit -m "Export authored human rig to GLB"
           git push origin HEAD:entity-foundation
 
+      - name: Capture exported source revision
+        id: capture-exported-source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   runtime-human-smoke:
     name: Headless human gameplay smoke test
     needs: export-human
@@ -131,7 +121,7 @@ jobs:
       - name: Check out exported source and model
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: entity-foundation
+          ref: ${{ needs.export-human.outputs.exported_source_sha }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -171,6 +161,14 @@ jobs:
           set -e
 
           cat "$LOG"
+          if grep --quiet -F "warning[B0004]" "$LOG"; then
+            echo "Human gameplay smoke test emitted a Bevy B0004 hierarchy warning." >&2
+            exit 1
+          fi
+          if grep --quiet -E -i "failed to process shader error|ERROR.*pipeline_cache|shader (compilation|validation).*failed" "$LOG"; then
+            echo "Human gameplay smoke test encountered a shader or render-pipeline compilation failure." >&2
+            exit 1
+          fi
           if ! grep --quiet "HUMAN_SMOKE_SUCCESS" "$LOG"; then
             echo "Human gameplay smoke test did not reach its success checkpoint (exit $STATUS)." >&2
             exit 1
