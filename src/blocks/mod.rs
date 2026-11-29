@@ -20,7 +20,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) struct BlockParcel {
     pub block_id: String,
-    pub mass_units: f32,
+    pub mass_units: f64,
 }
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -62,7 +62,7 @@ impl BlockWorld {
                 let Some(definition) = catalog.blocks.blocks.get(&parcel.block_id) else {
                     return height;
                 };
-                let placements = parcel.mass_units / definition.mass_per_placement;
+                let placements = (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
                 height + definition.height_per_placement_m * placements
             })
         })
@@ -130,9 +130,9 @@ impl BlockWorld {
         &mut self,
         from: (i64, i64),
         to: (i64, i64),
-        requested_mass_units: f32,
+        requested_mass_units: f64,
     ) -> bool {
-        const MASS_EPSILON: f32 = 1.0e-6;
+        const MASS_EPSILON: f64 = 1.0e-12;
 
         if from == to || !requested_mass_units.is_finite() || requested_mass_units <= 0.0 {
             return false;
@@ -586,7 +586,7 @@ struct TransferProposal {
     from: (i64, i64),
     to: (i64, i64),
     excess_slope: f32,
-    mass_units: f32,
+    mass_units: f64,
 }
 
 fn settle_granular_blocks(
@@ -691,7 +691,7 @@ fn settle_granular_blocks(
                     definition.mass_per_placement,
                     definition.mobility,
                 );
-                if mass_units > 1.0e-6 {
+                if mass_units > 1.0e-12 {
                     proposals.push(TransferProposal {
                         from,
                         to,
@@ -738,7 +738,7 @@ fn settle_granular_blocks(
 
 fn mass_for_slope_excess(
     excess_height_m: f32,
-    available_mass_units: f32,
+    available_mass_units: f64,
     height_per_placement_m: f32,
     mass_per_placement: f32,
     mobility: f32,
@@ -757,8 +757,10 @@ fn mass_for_slope_excess(
 
     // Moving m units lowers the source and raises the destination by the same amount.
     // Divide the excess by twice the material's height-per-mass ratio to avoid overshooting.
-    let height_per_mass = height_per_placement_m / mass_per_placement;
-    (excess_height_m * mobility / (2.0 * height_per_mass)).clamp(0.0, available_mass_units)
+    let height_per_mass =
+        f64::from(height_per_placement_m) / f64::from(mass_per_placement);
+    (f64::from(excess_height_m) * f64::from(mobility) / (2.0 * height_per_mass))
+        .clamp(0.0, available_mass_units)
 }
 fn column_height_from_snapshot(
     columns: &BTreeMap<(i64, i64), Vec<BlockParcel>>,
@@ -772,7 +774,7 @@ fn column_height_from_snapshot(
             };
             height
                 + definition.height_per_placement_m
-                    * (parcel.mass_units / definition.mass_per_placement)
+                    * (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32
         })
     })
 }
@@ -1142,9 +1144,9 @@ mod tests {
         );
 
         assert!(world.transfer_top_mass((0, 0), (1, 0), 0.0625));
-        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-6);
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-12);
         assert!((world.column(1, 0).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-6);
-        let total_mass: f32 = world
+        let total_mass: f64 = world
             .columns
             .values()
             .flatten()
@@ -1190,7 +1192,7 @@ mod tests {
         let catalog: crate::config::schema::BlockCatalog = serde_json::from_str(source).unwrap();
         assert_eq!(catalog.blocks["dirt"].behavior, BlockBehavior::Granular);
         assert_eq!(catalog.blocks["stone"].behavior, BlockBehavior::Solid);
-        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f32::EPSILON);
+        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f64::EPSILON);
         assert!((catalog.blocks["stone"].mass_per_placement - 0.25).abs() < f32::EPSILON);
     }
 
