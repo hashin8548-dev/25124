@@ -13,6 +13,7 @@ pub(crate) enum AppMode {
 
 use crate::{
     blocks::BlockPlugin,
+    console::ConsolePlugin,
     camera::CameraPlugin,
     config::RuntimeConfig,
     grid::GridPlugin,
@@ -61,6 +62,7 @@ impl Plugin for EnginePlugin {
                 ContactPlugin,
                 PersistencePlugin,
                 MenuPlugin,
+                ConsolePlugin,
             ));
     }
 }
