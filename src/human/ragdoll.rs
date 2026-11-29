@@ -142,7 +142,6 @@ pub struct HumanInputBindings {
 #[serde(deny_unknown_fields)]
 pub struct HumanTemporaryAssists {
     pub jump_launch: JumpLaunchAssist,
-    pub rotational_assistance: RotationalAssist,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -151,15 +150,6 @@ pub struct JumpLaunchAssist {
     pub kind: String,
     pub enabled: bool,
     pub strength: f32,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RotationalAssist {
-    pub kind: String,
-    pub enabled: bool,
-    pub strength: f32,
-    pub max_torque_nm: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -560,29 +550,13 @@ impl HumanPhysicsSettings {
             "human pose-actuation settings are invalid"
         );
         ensure!(
-            manifest.temporary_assists.jump_launch.kind == "pose_driven_leg_extension"
-                && manifest.temporary_assists.rotational_assistance.kind == "bounded_torque_pd",
-            "human temporary-assist kind is unsupported"
+            manifest.temporary_assists.jump_launch.kind == "pose_driven_leg_extension",
+            "human jump-assist kind is unsupported"
         );
         ensure!(
             manifest.temporary_assists.jump_launch.strength.is_finite()
                 && manifest.temporary_assists.jump_launch.strength >= 0.0
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .strength
-                    .is_finite()
-                && manifest.temporary_assists.rotational_assistance.strength >= 0.0
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .max_torque_nm
-                    .is_finite()
-                && manifest
-                    .temporary_assists
-                    .rotational_assistance
-                    .max_torque_nm
-                    >= 0.0,
+                ,
             "human temporary-assist settings are invalid"
         );
         ensure!(
@@ -1328,7 +1302,6 @@ mod tests {
             .sum();
         assert!((body_mass_sum - settings.total_mass_kg).abs() <= 1.0e-3);
         assert!(settings.temporary_assists.jump_launch.enabled);
-        assert!(settings.temporary_assists.rotational_assistance.enabled);
         let climb_capacity_n = settings.dynamic_friction * settings.climb_contact_push_force_n;
         let body_weight_n = settings.total_mass_kg * 9.81;
         assert!(
@@ -1340,10 +1313,6 @@ mod tests {
             "pose_driven_leg_extension"
         );
         assert_eq!(settings.temporary_assists.jump_launch.strength, 2.0);
-        assert_eq!(
-            settings.temporary_assists.rotational_assistance.kind,
-            "bounded_torque_pd"
-        );
     }
 
     #[test]
