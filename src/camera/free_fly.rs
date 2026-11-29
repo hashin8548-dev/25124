@@ -69,8 +69,7 @@ pub(super) fn spawn_camera(
             pitch_radians: pitch,
         },
         Transform {
-            translation: (camera_spawn_position_absolute(&config) - origin.0)
-                .as_vec3(),
+            translation: (camera_spawn_position_absolute(&config) - origin.0).as_vec3(),
             rotation: Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0),
             ..default()
         },
@@ -162,8 +161,7 @@ pub(super) fn sync_camera_settings(
     for (mut transform, mut controller) in &mut cameras {
         controller.yaw_radians = yaw;
         controller.pitch_radians = pitch;
-        transform.translation =
-            (camera_spawn_position_absolute(&config) - origin.0).as_vec3();
+        transform.translation = (camera_spawn_position_absolute(&config) - origin.0).as_vec3();
         transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
     }
 }
@@ -193,7 +191,6 @@ pub(super) fn update_cursor_grab(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use bevy::math::DVec3;
@@ -219,6 +216,9 @@ mod tests {
     #[test]
     fn non_finite_surface_sample_does_not_modify_camera_spawn() {
         let configured = DVec3::new(7.0, 5.0, 10.0);
-        assert_eq!(ensure_camera_clearance(configured, Some(f64::NAN)), configured);
+        assert_eq!(
+            ensure_camera_clearance(configured, Some(f64::NAN)),
+            configured
+        );
     }
 }
