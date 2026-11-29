@@ -193,7 +193,7 @@ fn measure_action_deviation(
     heading: Quat,
     bodies: &BTreeMap<String, MeasuredBody>,
 ) -> PoseDeviation {
-    let Some(root_target) = sampled.get("Root") else {
+    let Some(_root_target) = sampled.get("Root") else {
         return PoseDeviation::default();
     };
 
@@ -212,10 +212,10 @@ fn measure_action_deviation(
         };
 
         let desired_parent =
-            (heading * root_target.rotation_engine.inverse() * parent_target.rotation_engine)
+            (heading * player.idle_root_rotation_engine.inverse() * parent_target.rotation_engine)
                 .normalize();
         let desired_child =
-            (heading * root_target.rotation_engine.inverse() * child_target.rotation_engine)
+            (heading * player.idle_root_rotation_engine.inverse() * child_target.rotation_engine)
                 .normalize();
         let desired_relative = (desired_parent.inverse() * desired_child).normalize();
         let actual_relative =
