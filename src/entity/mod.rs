@@ -3952,9 +3952,7 @@ fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) ->
 }
 
 fn can_start_ground_jump(grounded: bool, flying: bool, vertical_velocity: f32) -> bool {
-    grounded
-        && !flying
-        && vertical_velocity.abs() <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
+    grounded && !flying && vertical_velocity.abs() <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
 
 fn can_request_ground_jump(
@@ -6220,7 +6218,10 @@ mod tests {
             .expect("the checked-in human controller config must be valid");
         let jump_path = human_directory.join("actions").join("jump.json");
 
-        assert!(jump_path.is_file(), "jump.json must remain in the repository");
+        assert!(
+            jump_path.is_file(),
+            "jump.json must remain in the repository"
+        );
         assert_eq!(config.jump.clip, "jump");
         assert_eq!(config.input.jump.to_ascii_lowercase(), "space");
         assert!((0.01..=100.0).contains(&config.jump.impulse_n_s));
@@ -6250,7 +6251,10 @@ mod tests {
         );
 
         let action = internal_animation_action("jump", &config.jump.clip, u8::MAX);
-        assert!(!action.apply_root_motion, "jump animation must not drive collider motion");
+        assert!(
+            !action.apply_root_motion,
+            "jump animation must not drive collider motion"
+        );
     }
 
     #[test]
