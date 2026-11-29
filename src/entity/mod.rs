@@ -5760,6 +5760,11 @@ mod tests {
             );
         }
         assert!(animations.clips.get("fall").unwrap().duration > 8.0);
+        assert_eq!(
+            animations.clips.get("sneak").unwrap().root_motion.source,
+            RootMotionSource::FootContacts,
+            "the sneak gait must synthesize locomotion from its configured foot contacts"
+        );
     }
 
     #[test]
