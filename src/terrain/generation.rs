@@ -1,16 +1,20 @@
-use crate::{config::WorldGeneration, grid::GridSpec};
+use crate::{
+    config::{TerrainBiomeDefinition, WorldGeneration},
+    grid::GridSpec,
+};
 
 pub(super) const CHUNK_CELLS: i64 = 128;
 pub(super) const SAMPLE_EDGE: usize = CHUNK_CELLS as usize + 3;
 pub(super) const FACE_EDGE: usize = CHUNK_CELLS as usize;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct TerrainParameters {
     pub seed: u64,
     pub base_height_m: f32,
     pub height_amplitude_m: f32,
     pub cliff_strength: f32,
     pub erosion_strength: f32,
+    pub biomes: Vec<TerrainBiomeDefinition>,
 }
 
 impl TerrainParameters {
@@ -21,6 +25,7 @@ impl TerrainParameters {
             height_amplitude_m,
             cliff_strength,
             erosion_strength,
+            biomes,
             ..
         } = generation
         else {
@@ -32,6 +37,7 @@ impl TerrainParameters {
             height_amplitude_m: *height_amplitude_m,
             cliff_strength: *cliff_strength,
             erosion_strength: *erosion_strength,
+            biomes: biomes.clone(),
         })
     }
 }
@@ -42,7 +48,9 @@ pub(super) struct TerrainChunkData {
     pub start_cell: [i64; 2],
     /// 131x131 vertex-height halo around the 129x129 visible vertex patch.
     pub heights: Vec<f32>,
-    /// Palette index per face: 0 = configured surface block, 1 = configured exposed-rock block.
+    /// Per-face biome index into the active world's data-driven biome profile list.
+    pub biome_indices: Vec<u8>,
+    /// Per-face material flag: 0 = biome surface block, 1 = biome exposed-rock block.
     pub surface_materials: Vec<u8>,
 }
 
@@ -53,6 +61,10 @@ impl TerrainChunkData {
 
     pub fn material_sample(&self, x: usize, z: usize) -> u8 {
         self.surface_materials[z * FACE_EDGE + x]
+    }
+
+    pub fn biome_sample(&self, x: usize, z: usize) -> usize {
+        usize::from(self.biome_indices[z * FACE_EDGE + x])
     }
 }
 
@@ -79,10 +91,11 @@ pub(super) fn generate_chunk(
             let cell_z = start_z + z as i64 - 1;
             let world_x = origin.x + cell_x as f64 * cell_size;
             let world_z = origin.z + cell_z as f64 * cell_size;
-            heights[z * SAMPLE_EDGE + x] = terrain_height(parameters, world_x, world_z);
+            heights[z * SAMPLE_EDGE + x] = terrain_height(&parameters, world_x, world_z);
         }
     }
 
+    let mut biome_indices = vec![0_u8; FACE_EDGE * FACE_EDGE];
     let mut surface_materials = vec![0_u8; FACE_EDGE * FACE_EDGE];
     for z in 0..FACE_EDGE {
         for x in 0..FACE_EDGE {
@@ -96,8 +109,19 @@ pub(super) fn generate_chunk(
             let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size as f32);
             let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
-            let rock = exposed_rock(parameters, world_x, world_z, surface_height, slope);
-            surface_materials[z * FACE_EDGE + x] = u8::from(rock);
+            let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
+            let biome = &parameters.biomes[biome_index];
+            let rock = exposed_rock(
+                &parameters,
+                biome,
+                world_x,
+                world_z,
+                surface_height,
+                slope,
+            );
+            let index = z * FACE_EDGE + x;
+            biome_indices[index] = biome_index as u8;
+            surface_materials[index] = u8::from(rock);
         }
     }
 
@@ -105,6 +129,7 @@ pub(super) fn generate_chunk(
         coord,
         start_cell: [start_x, start_z],
         heights,
+        biome_indices,
         surface_materials,
     })
 }
@@ -115,7 +140,7 @@ pub(crate) fn sample_surface_height(
     world_z: f64,
 ) -> Option<f64> {
     let parameters = TerrainParameters::from_generation(generation)?;
-    Some(f64::from(terrain_height(parameters, world_x, world_z)))
+    Some(f64::from(terrain_height(&parameters, world_x, world_z)))
 }
 
 /// Sample the generated surface material at the centre of one configured grid cell.
@@ -130,16 +155,18 @@ pub(crate) fn sample_surface_is_stone(
     }
     let parameters = TerrainParameters::from_generation(generation)?;
     let half_cell = cell_size * 0.5;
-    let h00 = terrain_height(parameters, world_x - half_cell, world_z - half_cell);
-    let h10 = terrain_height(parameters, world_x + half_cell, world_z - half_cell);
-    let h01 = terrain_height(parameters, world_x - half_cell, world_z + half_cell);
-    let h11 = terrain_height(parameters, world_x + half_cell, world_z + half_cell);
+    let h00 = terrain_height(&parameters, world_x - half_cell, world_z - half_cell);
+    let h10 = terrain_height(&parameters, world_x + half_cell, world_z - half_cell);
+    let h01 = terrain_height(&parameters, world_x - half_cell, world_z + half_cell);
+    let h11 = terrain_height(&parameters, world_x + half_cell, world_z + half_cell);
     let slope_x = ((h10 + h11) - (h00 + h01)) / (2.0 * cell_size as f32);
     let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size as f32);
     let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
     let surface_height = (h00 + h10 + h01 + h11) * 0.25;
+    let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
     Some(exposed_rock(
-        parameters,
+        &parameters,
+        &parameters.biomes[biome_index],
         world_x,
         world_z,
         surface_height,
@@ -147,7 +174,7 @@ pub(crate) fn sample_surface_is_stone(
     ))
 }
 
-fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
+fn terrain_height(parameters: &TerrainParameters, x: f64, z: f64) -> f32 {
     let seed = parameters.seed;
     // Low-frequency domain warping breaks the mechanical symmetry of regular noise lattices.
     // Noise coordinates remain f64 so cell detail survives at very large absolute positions.
@@ -168,7 +195,6 @@ fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
     let wx = x + f64::from(warp_x);
     let wz = z + f64::from(warp_z);
 
-    // Continental relief: broad cubic-smoothed fields carry the silhouette over kilometres.
     let continental = octave_noise(
         seed ^ 0x8EBC_6AF0_9C88_C6E3,
         wx,
@@ -176,7 +202,6 @@ fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
         &[4096.0, 2048.0, 1024.0, 512.0, 256.0, 128.0, 64.0],
         &[0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125],
     );
-    // Secondary hill systems add regional shoulders and rolling terrain without voxel steps.
     let hills = octave_noise(
         seed ^ 0x5899_65CC_7537_4CC3,
         wx * 1.11,
@@ -185,7 +210,6 @@ fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
         &[0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625],
     );
 
-    // Separate cliffiness and shelf-height fields produce broad escarpments and rounded benches.
     let cliff_field = octave_noise(
         seed ^ 0x1D8E_4E27_C47D_124F,
         wx,
@@ -225,7 +249,6 @@ fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
     );
     let shelf = shelf_curve(shelf_a * 0.5 - shelf_b * 0.25 + shelf_c * 0.125 - shelf_d * 0.0625);
 
-    // Signed multi-scale erosion breaks down slopes and produces long, asymmetric drainage forms.
     let erosion = octave_noise(
         seed ^ 0xDB4F_0B91_75AE_2165,
         wx * 0.93,
@@ -249,20 +272,140 @@ fn terrain_height(parameters: TerrainParameters, x: f64, z: f64) -> f32 {
     );
 
     let large_relief = continental * 0.72 + hills * 0.28;
-    let shoulder = shelf * parameters.height_amplitude_m * 0.095;
-    let escarpment =
-        (cliff_mask - 0.25).max(0.0) * parameters.height_amplitude_m * 0.16 * cliff_field.signum();
-    let erosion_relief =
-        erosion * parameters.height_amplitude_m * 0.11 * parameters.erosion_strength;
-    parameters.base_height_m
-        + large_relief * parameters.height_amplitude_m * 0.52
-        + shoulder
-        + escarpment
-        + erosion_relief
+    let preliminary_height =
+        parameters.base_height_m + large_relief * parameters.height_amplitude_m * 0.52;
+    let biome_index = select_biome_index(parameters, x, z, preliminary_height);
+    let biome = &parameters.biomes[biome_index];
+
+    let shoulder = shelf * parameters.height_amplitude_m * 0.095 * biome.relief_scale;
+    let escarpment = (cliff_mask - 0.25).max(0.0)
+        * parameters.height_amplitude_m
+        * 0.16
+        * cliff_field.signum()
+        * biome.cliff_scale;
+    let erosion_relief = erosion
+        * parameters.height_amplitude_m
+        * 0.11
+        * parameters.erosion_strength
+        * biome.erosion_scale;
+
+    // A warped zero-contour field forms branching drainage channels. Moisture gates channel
+    // strength, while biome erosion controls their depth; this is not a rasterized river grid.
+    let drainage_warp = octave_noise(
+        seed ^ 0xC13F_A9A9_02A6_328F,
+        x,
+        z,
+        &[1024.0, 512.0, 256.0],
+        &[0.5, 0.25, 0.125],
+    ) * 86.0;
+    let drainage = octave_noise(
+        seed ^ 0x91E1_0DA5_C79E_7B1D,
+        wx + f64::from(drainage_warp),
+        wz - f64::from(drainage_warp) * 0.63,
+        &[2048.0, 1024.0, 512.0, 256.0, 128.0],
+        &[0.5, 0.25, 0.125, 0.0625, 0.03125],
+    );
+    let moisture = climate_fields(parameters, x, z, preliminary_height).1;
+    let channel_mask = 1.0 - smoothstep(0.025, 0.14, drainage.abs());
+    let moisture_gate = smoothstep(-0.55, 0.15, moisture);
+    let river_carve = channel_mask
+        * moisture_gate
+        * parameters.height_amplitude_m
+        * 0.075
+        * biome.erosion_scale;
+
+    preliminary_height + shoulder + escarpment + erosion_relief - river_carve
+}
+
+fn climate_fields(
+    parameters: &TerrainParameters,
+    x: f64,
+    z: f64,
+    surface_height: f32,
+) -> (f32, f32) {
+    let seed = parameters.seed;
+    let temperature = octave_noise(
+        seed ^ 0xA24B_AED4_963E_E407,
+        x - 2831.0,
+        z + 617.0,
+        &[8192.0, 4096.0, 2048.0, 1024.0, 512.0],
+        &[0.5, 0.25, 0.125, 0.0625, 0.03125],
+    );
+    let thermal_lapse = (surface_height - parameters.base_height_m).max(0.0) * 0.0016;
+    let temperature = (temperature - thermal_lapse).clamp(-1.0, 1.0);
+
+    let moisture_warp_x = octave_noise(
+        seed ^ 0x9FB2_1C65_1E98_DF25,
+        x,
+        z,
+        &[2048.0, 1024.0, 512.0],
+        &[0.5, 0.25, 0.125],
+    ) * 128.0;
+    let moisture_warp_z = octave_noise(
+        seed ^ 0xC6A4_A793_5BD1_E995,
+        x - 119.0,
+        z + 877.0,
+        &[2048.0, 1024.0, 512.0],
+        &[0.5, 0.25, 0.125],
+    ) * 128.0;
+    let moisture = octave_noise(
+        seed ^ 0xD6E8_FEB8_6659_FD93,
+        x + f64::from(moisture_warp_x),
+        z + f64::from(moisture_warp_z),
+        &[4096.0, 2048.0, 1024.0, 512.0, 256.0, 128.0],
+        &[0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625],
+    )
+    .clamp(-1.0, 1.0);
+
+    (temperature, moisture)
+}
+
+fn interval_distance(value: f32, interval: [f32; 2]) -> f32 {
+    if value < interval[0] {
+        interval[0] - value
+    } else if value > interval[1] {
+        value - interval[1]
+    } else {
+        0.0
+    }
+}
+
+fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moisture: f32) -> usize {
+    let mut matching: Option<(i32, usize)> = None;
+    let mut nearest: Option<(f32, i32, usize)> = None;
+
+    for (index, biome) in biomes.iter().enumerate() {
+        let distance = interval_distance(temperature, biome.temperature_range)
+            + interval_distance(moisture, biome.moisture_range);
+        if distance == 0.0 && matching.is_none_or(|(priority, _)| biome.priority > priority) {
+            matching = Some((biome.priority, index));
+        }
+        if nearest.is_none_or(|(best_distance, best_priority, _)| {
+            distance < best_distance || (distance == best_distance && biome.priority > best_priority)
+        }) {
+            nearest = Some((distance, biome.priority, index));
+        }
+    }
+
+    matching
+        .map(|(_, index)| index)
+        .or_else(|| nearest.map(|(_, _, index)| index))
+        .unwrap_or(0)
+}
+
+fn select_biome_index(
+    parameters: &TerrainParameters,
+    x: f64,
+    z: f64,
+    surface_height: f32,
+) -> usize {
+    let (temperature, moisture) = climate_fields(parameters, x, z, surface_height);
+    choose_biome_index(&parameters.biomes, temperature, moisture)
 }
 
 fn exposed_rock(
-    parameters: TerrainParameters,
+    parameters: &TerrainParameters,
+    biome: &TerrainBiomeDefinition,
     x: f64,
     z: f64,
     surface_height: f32,
@@ -282,11 +425,16 @@ fn exposed_rock(
         &[64.0, 32.0, 16.0, 8.0],
         &[0.5, 0.25, 0.125, 0.0625],
     );
+    let moisture = climate_fields(parameters, x, z, surface_height).1;
     let altitude = surface_height - parameters.base_height_m;
-    let soil_depth =
-        (1.65 + foliage * 0.75 + rock_patch * 0.25 - slope * 1.05 - altitude.max(0.0) * 0.006)
-            .clamp(0.2, 3.5);
-    slope > 0.78 || (slope > 0.34 && rock_patch > 0.47) || (soil_depth < 0.48 && rock_patch > -0.12)
+    let soil_depth = (biome.soil_depth_m + foliage * 0.45 + moisture * 0.22 + rock_patch * 0.2
+        - slope * 1.05
+        - altitude.max(0.0) * 0.006)
+        .clamp(0.1, 8.0);
+    let cliff_threshold = 0.78 / biome.cliff_scale.max(0.25);
+    slope > cliff_threshold
+        || (slope > 0.34 / biome.cliff_scale.max(0.25) && rock_patch > 0.47)
+        || (soil_depth < 0.48 && rock_patch > -0.12)
 }
 
 fn octave_noise(seed: u64, x: f64, z: f64, scales: &[f64], amplitudes: &[f32]) -> f32 {
