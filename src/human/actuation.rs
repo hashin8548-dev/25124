@@ -312,11 +312,7 @@ pub fn drive_human_action_pose(
         // Jump launch remains an action-specific leg extension boost. No extra
         // rotational assistance is applied to limbs during idle, walk, or other poses.
         let jump_leg_assist = is_jump && jump_assist.enabled && is_leg_joint;
-        let assist_scale = if jump_leg_assist {
-            jump_leg_scale
-        } else {
-            1.0
-        };
+        let assist_scale = if jump_leg_assist { jump_leg_scale } else { 1.0 };
         let stiffness = settings.pose_stiffness_nm_per_rad * assist_scale * torque_scale;
         let damping = settings.pose_damping_nm_s_per_rad * assist_scale * damping_scale;
         let max_torque = settings.max_pose_torque_nm * assist_scale * strength_scale * torque_scale;
