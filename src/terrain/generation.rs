@@ -109,8 +109,16 @@ pub(super) fn generate_chunk(
             let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size as f32);
             let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
             let surface_height = (h00 + h10 + h01 + h11) * 0.25;
-            let biome_index = select_biome_index(&parameters, world_x, world_z, surface_height);
-            let rock = exposed_rock(&parameters, world_x, world_z, surface_height, slope);
+            let climate = climate_fields(&parameters, world_x, world_z, surface_height);
+            let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
+            let rock = exposed_rock(
+                &parameters,
+                world_x,
+                world_z,
+                surface_height,
+                slope,
+                climate,
+            );
             let index = z * FACE_EDGE + x;
             biome_indices[index] = biome_index as u8;
             surface_materials[index] = u8::from(rock);
@@ -404,22 +412,13 @@ fn choose_biome_index(biomes: &[TerrainBiomeDefinition], temperature: f32, moist
         .unwrap_or(0)
 }
 
-fn select_biome_index(
-    parameters: &TerrainParameters,
-    x: f64,
-    z: f64,
-    surface_height: f32,
-) -> usize {
-    let (temperature, moisture) = climate_fields(parameters, x, z, surface_height);
-    choose_biome_index(&parameters.biomes, temperature, moisture)
-}
-
 fn exposed_rock(
     parameters: &TerrainParameters,
     x: f64,
     z: f64,
     surface_height: f32,
     slope: f32,
+    climate: (f32, f32),
 ) -> bool {
     let foliage = octave_noise(
         parameters.seed ^ 0x94D0_49BB_1331_11EB,
@@ -435,12 +434,10 @@ fn exposed_rock(
         &[64.0, 32.0, 16.0, 8.0],
         &[0.5, 0.25, 0.125, 0.0625],
     );
-    let moisture = climate_fields(parameters, x, z, surface_height).1;
+    let moisture = climate.1;
     let altitude = surface_height - parameters.base_height_m;
-    let [_, _, cliff_scale, base_soil_depth] = blended_biome_parameters(
-        &parameters.biomes,
-        climate_fields(parameters, x, z, surface_height),
-    );
+    let [_, _, cliff_scale, base_soil_depth] =
+        blended_biome_parameters(&parameters.biomes, climate);
     let soil_depth = (base_soil_depth + foliage * 0.45 + moisture * 0.22 + rock_patch * 0.2
         - slope * 1.05
         - altitude.max(0.0) * 0.006)
