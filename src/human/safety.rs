@@ -335,6 +335,27 @@ pub(super) fn monitor_human_action(
 
     let delta_seconds = time.delta_secs().max(0.0);
     runtime.elapsed_seconds += delta_seconds;
+    if runtime.mode == HumanControlMode::Ragdoll {
+        return;
+    }
+
+    let body_states = measured_bodies(&bodies);
+    if player
+        .bodies
+        .keys()
+        .any(|name| !body_states.contains_key(name))
+    {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interrupted_action = Some(action_state.action_name.clone());
+        runtime.interruption_reason = Some(HumanInterruptionReason::MissingPhysicsBody);
+        return;
+    }
+    if body_states.values().any(|body| !measured_body_is_finite(body)) {
+        runtime.mode = HumanControlMode::Ragdoll;
+        runtime.interrupted_action = Some(action_state.action_name.clone());
+        runtime.interruption_reason = Some(HumanInterruptionReason::NonFinitePhysicsState);
+        return;
+    }
     if runtime.mode != HumanControlMode::Tracking {
         return;
     }
@@ -355,24 +376,6 @@ pub(super) fn monitor_human_action(
     ) else {
         return;
     };
-    let body_states = measured_bodies(&bodies);
-    if player
-        .bodies
-        .keys()
-        .any(|name| !body_states.contains_key(name))
-    {
-        runtime.mode = HumanControlMode::Ragdoll;
-        runtime.interrupted_action = Some(action_state.action_name.clone());
-        runtime.interruption_reason = Some(HumanInterruptionReason::MissingPhysicsBody);
-        return;
-    }
-    if body_states.values().any(|body| !measured_body_is_finite(body)) {
-        runtime.mode = HumanControlMode::Ragdoll;
-        runtime.interrupted_action = Some(action_state.action_name.clone());
-        runtime.interruption_reason = Some(HumanInterruptionReason::NonFinitePhysicsState);
-        return;
-    }
-
     let heading_yaw = if action_state.heading_yaw_radians.is_finite() {
         action_state.heading_yaw_radians
     } else {
