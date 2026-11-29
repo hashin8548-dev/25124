@@ -260,6 +260,7 @@ fn stream_terrain_chunks(
         );
         let (surface_meshes, collider_mesh) =
             build_terrain_meshes(&data, &block_world, &config, *grid, &parameters);
+        let surface_group_count = surface_meshes.len();
         let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
             state.failed.insert(coord);
             error!(
@@ -315,7 +316,7 @@ fn stream_terrain_chunks(
             coord,
             minimum_height,
             maximum_height,
-            surface_entities.len()
+            surface_group_count
         );
         spawned += 1;
     }
