@@ -374,6 +374,9 @@ pub struct BlockTextureDefinition {
     pub albedo: String,
     pub normal: String,
     pub specular: String,
+    /// Optional linear-space occlusion texture. OldPBR does not define an AO channel.
+    #[serde(default)]
+    pub occlusion: Option<String>,
     pub pbr_format: PbrTextureFormat,
     /// Fallback base color used only when this block's configured texture set is unavailable.
     pub fallback_color_srgba: [f32; 4],
