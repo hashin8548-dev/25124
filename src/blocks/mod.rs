@@ -483,6 +483,9 @@ fn complete_texture_loads(
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
+            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
+                1.0 / definition.textures.texture_scale_m,
+            )),
             normal_map_texture: Some(normal_map),
             flip_normal_map_y: definition.textures.normal_map_y_flip,
             metallic_roughness_texture: Some(metallic_roughness_map),
