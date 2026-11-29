@@ -572,16 +572,12 @@ fn complete_texture_loads(
         warn!(
             "Block '{id}' is using a fallback PBR material because its texture maps are unavailable or unsupported"
         );
-        let material = standard_materials.add(StandardMaterial {
-            base_color: Color::srgba(
-                definition.textures.fallback_color_srgba[0],
-                definition.textures.fallback_color_srgba[1],
-                definition.textures.fallback_color_srgba[2],
-                definition.textures.fallback_color_srgba[3],
-            ),
-            perceptual_roughness: 0.92,
-            ..default()
-        });
+        let material = procedural_fallback_material(
+            id,
+            definition,
+            &mut image_assets,
+            &mut standard_materials,
+        );
         output.materials.insert(id.clone(), material);
     }
 
@@ -591,6 +587,165 @@ fn complete_texture_loads(
         "Loaded {} terrain block PBR material sets",
         output.materials.len()
     );
+}
+
+const FALLBACK_TEXTURE_EDGE: usize = 128;
+
+/// Build a real, tileable tangent-space material when a project's authored texture set is absent.
+/// The generated maps are deterministic per block ID and remain runtime assets (no source PNGs).
+fn procedural_fallback_material(
+    id: &str,
+    definition: &BlockDefinition,
+    image_assets: &mut Assets<Image>,
+    standard_materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let (albedo_bytes, normal_bytes, depth_bytes) =
+        generate_procedural_block_maps(id, definition.textures.fallback_color_srgba);
+    let extent = Extent3d {
+        width: FALLBACK_TEXTURE_EDGE as u32,
+        height: FALLBACK_TEXTURE_EDGE as u32,
+        depth_or_array_layers: 1,
+    };
+    let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+    let albedo = image_assets.add(image_with_rgba8_mip_chain(
+        extent,
+        albedo_bytes,
+        TextureFormat::Rgba8UnormSrgb,
+        MipSemantic::SrgbColor,
+        usage,
+    ));
+    let normal = image_assets.add(image_with_rgba8_mip_chain(
+        extent,
+        normal_bytes,
+        TextureFormat::Rgba8Unorm,
+        MipSemantic::TangentNormal,
+        usage,
+    ));
+    let depth = image_assets.add(image_with_r8_mip_chain(extent, depth_bytes, usage));
+
+    standard_materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(albedo),
+        uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
+            1.0 / definition.textures.texture_scale_m,
+        )),
+        normal_map_texture: Some(normal),
+        flip_normal_map_y: definition.textures.normal_map_y_flip,
+        depth_map: Some(depth),
+        parallax_depth_scale: definition.textures.parallax_depth_scale,
+        parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 5 },
+        max_parallax_layer_count: definition.textures.parallax_layers,
+        metallic: 0.0,
+        perceptual_roughness: 0.94,
+        reflectance: 0.25,
+        ..default()
+    })
+}
+
+/// Generate seamless albedo, tangent-normal, and height maps from periodic value noise.
+fn generate_procedural_block_maps(
+    id: &str,
+    base_color_srgba: [f32; 4],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let seed = id.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    });
+    let edge = FALLBACK_TEXTURE_EDGE;
+    let mut albedo = Vec::with_capacity(edge * edge * 4);
+    let mut heights = vec![0.0_f32; edge * edge];
+    let mut depth = Vec::with_capacity(edge * edge);
+
+    for y in 0..edge {
+        for x in 0..edge {
+            let broad = fallback_texture_noise(seed ^ 0x9E37_79B9_7F4A_7C15, x, y, 64);
+            let medium = fallback_texture_noise(seed ^ 0xD1B5_4A32_D192_ED03, x, y, 32);
+            let fine = fallback_texture_noise(seed ^ 0x94D0_49BB_1331_11EB, x, y, 8);
+            let grain = fallback_texture_noise(seed ^ 0xBF58_476D_1CE4_E5B9, x, y, 4);
+
+            // The broad and medium fields make the material read as soil/stone at distance;
+            // fine grain and pits break up highlights when the camera approaches the surface.
+            let height = (0.5 + broad * 0.20 + medium * 0.13 + fine * 0.07 + grain * 0.025)
+                .clamp(0.05, 0.95);
+            heights[y * edge + x] = height;
+            depth.push((height * 255.0).round() as u8);
+
+            let pigment = (0.88 + broad * 0.17 + medium * 0.13 + fine * 0.085 + grain * 0.05)
+                .clamp(0.5, 1.3);
+            for channel in 0..3 {
+                let base = base_color_srgba[channel].clamp(0.0, 1.0);
+                albedo.push((base * pigment * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+            albedo.push((base_color_srgba[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+    }
+
+    let mut normal = Vec::with_capacity(edge * edge * 4);
+    for y in 0..edge {
+        for x in 0..edge {
+            let left = heights[y * edge + (x + edge - 1) % edge];
+            let right = heights[y * edge + (x + 1) % edge];
+            let up = heights[((y + edge - 1) % edge) * edge + x];
+            let down = heights[((y + 1) % edge) * edge + x];
+            let tangent_normal = Vec3::new(
+                -(right - left) * 5.0,
+                1.0,
+                -(down - up) * 5.0,
+            )
+            .normalize_or_zero();
+            normal.extend_from_slice(&[
+                ((tangent_normal.x * 0.5 + 0.5) * 255.0).round() as u8,
+                ((tangent_normal.y * 0.5 + 0.5) * 255.0).round() as u8,
+                ((tangent_normal.z * 0.5 + 0.5) * 255.0).round() as u8,
+                255,
+            ]);
+        }
+    }
+
+    (albedo, normal, depth)
+}
+
+/// Periodic bicubic noise. All supported scales divide the texture edge, so repeat sampling
+/// has matching values and derivatives on opposite borders.
+fn fallback_texture_noise(seed: u64, x: usize, y: usize, scale: usize) -> f32 {
+    let grid = FALLBACK_TEXTURE_EDGE / scale;
+    let gx = x as f32 / scale as f32;
+    let gy = y as f32 / scale as f32;
+    let x0 = gx.floor() as i64;
+    let y0 = gy.floor() as i64;
+    let tx = gx - x0 as f32;
+    let ty = gy - y0 as f32;
+    let mut rows = [0.0_f32; 4];
+
+    for (row_index, row) in rows.iter_mut().enumerate() {
+        let sample_y = (y0 + row_index as i64 - 1).rem_euclid(grid as i64);
+        let samples = [
+            fallback_texture_hash(seed, (x0 - 1).rem_euclid(grid as i64), sample_y),
+            fallback_texture_hash(seed, x0.rem_euclid(grid as i64), sample_y),
+            fallback_texture_hash(seed, (x0 + 1).rem_euclid(grid as i64), sample_y),
+            fallback_texture_hash(seed, (x0 + 2).rem_euclid(grid as i64), sample_y),
+        ];
+        *row = fallback_cubic_interpolate(samples[0], samples[1], samples[2], samples[3], tx);
+    }
+
+    fallback_cubic_interpolate(rows[0], rows[1], rows[2], rows[3], ty)
+}
+
+fn fallback_texture_hash(seed: u64, x: i64, y: i64) -> f32 {
+    let mut value = seed
+        ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as u64).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^= value >> 31;
+    ((value >> 40) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0
+}
+
+fn fallback_cubic_interpolate(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
+    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    let c = -0.5 * p0 + 0.5 * p2;
+    ((a * t + b) * t + c) * t + p1
 }
 
 fn choose_active_block(
@@ -1474,6 +1629,35 @@ mod tests {
         assert!((moved - expected).abs() < 1.0e-12);
         assert!(moved < 0.25);
         assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
+    }
+
+    #[test]
+    fn generated_fallback_pbr_maps_are_deterministic_and_non_uniform() {
+        let color = [0.36, 0.24, 0.14, 1.0];
+        let first = generate_procedural_block_maps("dirt", color);
+        let repeated = generate_procedural_block_maps("dirt", color);
+        let other = generate_procedural_block_maps("stone", color);
+
+        assert_eq!(first, repeated);
+        assert_ne!(first.0, other.0);
+        assert_eq!(first.0.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4);
+        assert_eq!(first.1.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4);
+        assert_eq!(first.2.len(), FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE);
+        assert!(first.0.chunks_exact(4).any(|pixel| pixel[0] != 92));
+        assert!(first.2.iter().min() < first.2.iter().max());
+        assert!(first.1.chunks_exact(4).any(|pixel| pixel[0] != 128 || pixel[2] != 255));
+    }
+
+    #[test]
+    fn procedural_texture_noise_wraps_at_tile_boundaries() {
+        for scale in [64, 32, 8, 4] {
+            let left = fallback_texture_noise(25_124, 0, 37, scale);
+            let right = fallback_texture_noise(25_124, FALLBACK_TEXTURE_EDGE, 37, scale);
+            let top = fallback_texture_noise(25_124, 53, 0, scale);
+            let bottom = fallback_texture_noise(25_124, 53, FALLBACK_TEXTURE_EDGE, scale);
+            assert!((left - right).abs() < 1.0e-6);
+            assert!((top - bottom).abs() < 1.0e-6);
+        }
     }
 
     #[test]
