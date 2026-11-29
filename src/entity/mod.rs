@@ -4280,36 +4280,34 @@ fn update_player_controller(
 
         // Manual actions are suppressed during descent. The F flight toggle above
         // remains available and switches immediately to the flight controller.
-        if !falling
-            && let Some(requested) = requested_animation_action(&keys, &config.action_bindings)
-        {
-                let may_start = clock
-                    .active_action
-                    .as_ref()
-                    .is_none_or(|active| animation_action_can_interrupt(active, requested));
-                if may_start {
-                    if let Some(interrupted) = start_animation_action(
-                        player_entity,
-                        &mut clock,
-                        &config,
-                        &motion,
-                        &bones,
-                        requested.clone(),
-                    ) {
-                        action_events.write(AnimationActionEvent {
-                            player: player_entity,
-                            action: interrupted.name,
-                            clip: interrupted.clip,
-                            status: AnimationActionEventStatus::Interrupted,
-                        });
-                    }
+        if !falling && let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+            let may_start = clock
+                .active_action
+                .as_ref()
+                .is_none_or(|active| animation_action_can_interrupt(active, requested));
+            if may_start {
+                if let Some(interrupted) = start_animation_action(
+                    player_entity,
+                    &mut clock,
+                    &config,
+                    &motion,
+                    &bones,
+                    requested.clone(),
+                ) {
                     action_events.write(AnimationActionEvent {
                         player: player_entity,
-                        action: requested.name.clone(),
-                        clip: requested.clip.clone(),
-                        status: AnimationActionEventStatus::Started,
+                        action: interrupted.name,
+                        clip: interrupted.clip,
+                        status: AnimationActionEventStatus::Interrupted,
                     });
                 }
+                action_events.write(AnimationActionEvent {
+                    player: player_entity,
+                    action: requested.name.clone(),
+                    clip: requested.clip.clone(),
+                    status: AnimationActionEventStatus::Started,
+                });
+            }
         }
 
         if let Some(active_action) = clock.active_action.clone() {
