@@ -3649,8 +3649,7 @@ mod tests {
         let source = human_directory.join("actions/idle.json");
         let temporary_directory = temporary_action_test_directory();
         let nested_directory = temporary_directory.join("nested");
-        fs::create_dir_all(&nested_directory)
-            .expect("nested action directory must be created");
+        fs::create_dir_all(&nested_directory).expect("nested action directory must be created");
         fs::copy(&source, temporary_directory.join("idle.json"))
             .expect("root action fixture must be copied");
         fs::copy(&source, nested_directory.join("idle.json"))
