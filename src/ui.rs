@@ -3115,6 +3115,7 @@ fn update_world_list_scroll(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toggle_menu_with_escape(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<AppMode>>,
