@@ -305,11 +305,11 @@ mod tests {
         );
 
         let tilted = upright * Quat::from_rotation_z(0.2);
-        let correction = super::upright_pd_torque(tilted, Vec3::ZERO, upright, 100.0, 30.0, 80.0);
+        let correction = super::root_pose_pd_torque(tilted, Vec3::ZERO, upright, 100.0, 30.0, 80.0);
         assert!(correction.length() > 0.0);
         assert!(correction.dot(Vec3::Z) < 0.0);
 
-        let damping = super::upright_pd_torque(upright, Vec3::X, upright, 100.0, 30.0, 80.0);
+        let damping = super::root_pose_pd_torque(upright, Vec3::X, upright, 100.0, 30.0, 80.0);
         assert!(damping.x < 0.0);
         assert!(damping.length() <= 80.0);
     }
