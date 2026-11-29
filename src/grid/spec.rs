@@ -206,8 +206,13 @@ impl GridSpec {
         let mut position = [0.0_f64; 3];
 
         for axis in 0..3 {
+            let coordinate_as_f64 = coordinates[axis] as f64;
+            if coordinate_as_f64 as i128 != i128::from(coordinates[axis]) {
+                return Err(GridError::WorldPositionPrecisionExhausted { axis });
+            }
+
             let value = self.origin_absolute_world_units[axis]
-                + (coordinates[axis] as f64) * self.cell_size_world_units
+                + coordinate_as_f64 * self.cell_size_world_units
                 + offset;
             if !value.is_finite() {
                 return Err(GridError::WorldPositionOutOfRange { axis });
@@ -414,6 +419,12 @@ mod tests {
         ));
         assert!(matches!(
             spec.cell_min_corner(GridCoord::new(i64::MAX, 0, 0)),
+            Err(GridError::WorldPositionPrecisionExhausted { axis: 0 })
+        ));
+
+        let wider_grid = GridSpec::new(512.0, DVec3::ZERO).unwrap();
+        assert!(matches!(
+            wider_grid.cell_bounds(GridCoord::new(9_007_199_254_740_993, 0, 0)),
             Err(GridError::WorldPositionPrecisionExhausted { axis: 0 })
         ));
     }
