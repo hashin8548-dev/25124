@@ -787,10 +787,11 @@ fn choose_active_block(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<AppMode>>,
     menu: Res<MenuState>,
+    console: Res<crate::console::ConsoleState>,
     config: Res<RuntimeConfig>,
     mut world: ResMut<BlockWorld>,
 ) {
-    if *mode.get() != AppMode::Simulation || menu.visible {
+    if *mode.get() != AppMode::Simulation || menu.visible || console.open {
         return;
     }
     let selected_index = [
@@ -821,6 +822,7 @@ fn interact_with_terrain(
     buttons: Res<ButtonInput<MouseButton>>,
     mode: Res<State<AppMode>>,
     menu: Res<MenuState>,
+    console: Res<crate::console::ConsoleState>,
     config: Res<RuntimeConfig>,
     grid: Res<GridSpec>,
     origin: Res<WorldOrigin>,
@@ -828,7 +830,7 @@ fn interact_with_terrain(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<crate::camera::FreeFlyCamera>>,
 ) {
-    if *mode.get() != AppMode::Simulation || menu.visible {
+    if *mode.get() != AppMode::Simulation || menu.visible || console.open {
         return;
     }
     let placing = buttons.just_pressed(MouseButton::Left);
