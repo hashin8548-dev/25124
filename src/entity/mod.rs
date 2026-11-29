@@ -6,9 +6,11 @@ use std::{
 
 use anyhow::{Result, ensure};
 use avian3d::{
+    dynamics::rigid_body::forces::{ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, MoveAndSlide, MoveAndSlideConfig,
+        Collider, CustomPositionIntegration, Forces, GravityScale, LinearDamping,
+        LinearVelocity, LockedAxes, MoveAndSlide, MoveAndSlideConfig,
         MoveAndSlideHitResponse, RigidBody, ShapeCastConfig, SpatialQueryFilter,
     },
 };
@@ -111,7 +113,7 @@ enum FallAnimationTransition {
 }
 
 #[derive(Component)]
-struct PlayerKinematicController;
+struct PlayerPhysicsController;
 
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AnimationActionEvent {
@@ -190,7 +192,6 @@ struct PlayerSettings {
     spawn_position_m: [f32; 3],
     capsule_radius_m: f32,
     capsule_height_m: f32,
-    gravity_m_s2: f32,
     turn_smoothing: f32,
 }
 
@@ -200,7 +201,6 @@ impl Default for PlayerSettings {
             spawn_position_m: [0.0, 2.5, 0.0],
             capsule_radius_m: 0.32,
             capsule_height_m: 2.0,
-            gravity_m_s2: 9.81,
             turn_smoothing: 14.0,
         }
     }
@@ -342,7 +342,7 @@ struct AirMovementSettings {
     fly_sprint_clip: String,
     fall_start_delay_s: f32,
     landing_min_fall_animation_s: f32,
-    jump_impulse_m_s: f32,
+    jump_launch_speed_m_s: f32,
     fly_horizontal_speed_m_s: f32,
     fly_sprint_speed_multiplier: f32,
     fly_vertical_speed_m_s: f32,
@@ -362,7 +362,7 @@ impl Default for AirMovementSettings {
             fly_sprint_clip: "fly".to_owned(),
             fall_start_delay_s: 0.0,
             landing_min_fall_animation_s: 1.0,
-            jump_impulse_m_s: 4.5,
+            jump_launch_speed_m_s: 6.5,
             fly_horizontal_speed_m_s: 6.0,
             fly_sprint_speed_multiplier: 1.5,
             fly_vertical_speed_m_s: 4.0,
@@ -838,11 +838,9 @@ impl ControllerConfig {
                 && (0.05..=1.0).contains(&self.player.capsule_radius_m)
                 && self.player.capsule_height_m.is_finite()
                 && self.player.capsule_height_m > self.player.capsule_radius_m * 2.0
-                && self.player.gravity_m_s2.is_finite()
-                && self.player.gravity_m_s2 > 0.0
                 && self.player.turn_smoothing.is_finite()
                 && self.player.turn_smoothing > 0.0,
-            "player dimensions, gravity, spawn position, and turn smoothing are invalid"
+            "player dimensions, spawn position, and turn smoothing are invalid"
         );
         ensure!(
             self.camera.shoulder_offset_m.is_finite()
@@ -1031,8 +1029,8 @@ impl ControllerConfig {
                 && self.air_movement.fall_start_delay_s >= 0.0
                 && self.air_movement.landing_min_fall_animation_s.is_finite()
                 && self.air_movement.landing_min_fall_animation_s > 0.0
-                && self.air_movement.jump_impulse_m_s.is_finite()
-                && self.air_movement.jump_impulse_m_s > 0.0
+                && self.air_movement.jump_launch_speed_m_s.is_finite()
+                && self.air_movement.jump_launch_speed_m_s > 0.0
                 && self.air_movement.fly_horizontal_speed_m_s.is_finite()
                 && self.air_movement.fly_horizontal_speed_m_s > 0.0
                 && self.air_movement.fly_sprint_speed_multiplier.is_finite()
@@ -3304,9 +3302,13 @@ fn spawn_player(
         .spawn((
             Name::new("Human Player"),
             PlayerCharacter,
-            PlayerKinematicController,
-            RigidBody::Kinematic,
+            PlayerPhysicsController,
+            RigidBody::Dynamic,
             CustomPositionIntegration,
+            LockedAxes::ROTATION_LOCKED,
+            LinearDamping(0.0),
+            GravityScale(1.0),
+            LinearVelocity::default(),
             // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
             // cylindrical segment height excluding the two hemispherical caps.
             Collider::capsule(
@@ -3799,8 +3801,19 @@ fn hold_jump_pose_at_endpoint(clock: &mut AnimationClock, clip: &str, duration: 
     clock.last_root_velocity_local = Vec3::ZERO;
 }
 
-fn integrate_vertical_velocity(vertical_speed: f32, gravity_m_s2: f32, dt: f32) -> f32 {
-    vertical_speed - gravity_m_s2 * dt.max(0.0)
+fn impulse_for_velocity_change(inverse_mass: f32, delta_velocity: Vec3) -> Vec3 {
+    if inverse_mass.is_finite() && inverse_mass > 0.0 && delta_velocity.is_finite() {
+        delta_velocity / inverse_mass
+    } else {
+        Vec3::ZERO
+    }
+}
+
+fn jump_launch_impulse(inverse_mass: f32, current_vertical_speed: f32, target_speed: f32) -> Vec3 {
+    impulse_for_velocity_change(
+        inverse_mass,
+        Vec3::Y * (target_speed - current_vertical_speed),
+    )
 }
 
 fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) -> bool {
@@ -4009,6 +4022,8 @@ fn update_player_controller(
             &mut AnimationClock,
             &mut RootMotionIntent,
             &mut PlayerMotion,
+            Forces,
+            &mut GravityScale,
         ),
         With<PlayerCharacter>,
     >,
@@ -4024,7 +4039,20 @@ fn update_player_controller(
     let camera_forward = camera_rotation * Vec3::NEG_Z;
     let camera_right = camera_rotation * Vec3::X;
 
-    for (player_entity, mut transform, mut clock, mut intent, mut motion) in &mut players {
+    for (
+        player_entity,
+        mut transform,
+        mut clock,
+        mut intent,
+        mut motion,
+        mut forces,
+        mut gravity_scale,
+    ) in &mut players
+    {
+        // Avian owns vertical velocity. This cache feeds animation-state logic;
+        // gravity is never integrated manually by the character controller.
+        motion.vertical_speed = forces.linear_velocity().y;
+
         if menu.visible {
             intent.0 = Vec3::ZERO;
             clock.last_root_velocity_local = Vec3::ZERO;
@@ -4061,8 +4089,10 @@ fn update_player_controller(
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
+                gravity_scale.0 = 0.0;
                 motion.jump_active = false;
                 motion.air_horizontal_velocity = Vec3::ZERO;
+                forces.linear_velocity_mut().y = 0.0;
                 motion.vertical_speed = 0.0;
                 if let Some(interrupted) = clock.active_action.take() {
                     action_events.write(AnimationActionEvent {
@@ -4073,7 +4103,11 @@ fn update_player_controller(
                     });
                 }
             } else if !motion.grounded {
+                gravity_scale.0 = 1.0;
+                forces.linear_velocity_mut().y = 0.0;
                 motion.vertical_speed = 0.0;
+            } else {
+                gravity_scale.0 = 1.0;
             }
         }
 
@@ -4150,6 +4184,7 @@ fn update_player_controller(
                 0.0
             };
             motion.vertical_speed = (ascend - descend) * config.air_movement.fly_vertical_speed_m_s;
+            forces.linear_velocity_mut().y = motion.vertical_speed;
 
             if moving {
                 let mut target_yaw = (-travel_direction.x).atan2(-travel_direction.z);
@@ -4374,8 +4409,15 @@ fn update_player_controller(
                 }
                 motion.air_horizontal_velocity =
                     transform.rotation * clock.last_root_velocity_local;
+                let launch_speed = config.air_movement.jump_launch_speed_m_s;
+                let launch_impulse = jump_launch_impulse(
+                    forces.inverse_mass(),
+                    forces.linear_velocity().y,
+                    launch_speed,
+                );
+                forces.apply_linear_impulse(launch_impulse);
                 motion.jump_active = true;
-                motion.vertical_speed = config.air_movement.jump_impulse_m_s;
+                motion.vertical_speed = launch_speed;
                 motion.grounded = false;
                 reset_fall_timers(&mut motion);
                 action_events.write(AnimationActionEvent {
@@ -4600,8 +4642,9 @@ fn move_player_with_root_motion(
             &mut Transform,
             &mut RootMotionIntent,
             &mut PlayerMotion,
+            &mut LinearVelocity,
         ),
-        With<PlayerKinematicController>,
+        With<PlayerPhysicsController>,
     >,
     move_and_slide: MoveAndSlide,
     time: Res<Time>,
@@ -4623,18 +4666,19 @@ fn move_player_with_root_motion(
     let max_ground_angle = config.air_movement.ground_max_angle_degrees.to_radians();
     let up = Dir3::Y;
 
-    for (entity, collider, mut transform, mut intent, mut motion) in &mut players {
+    for (entity, collider, mut transform, mut intent, mut motion, mut linear_velocity) in
+        &mut players
+    {
         let was_grounded = motion.grounded;
-        if !motion.fly_enabled {
-            if motion.grounded && motion.vertical_speed < 0.0 {
-                motion.vertical_speed = 0.0;
-            }
-            motion.vertical_speed =
-                integrate_vertical_velocity(motion.vertical_speed, config.player.gravity_m_s2, dt);
+        if motion.fly_enabled {
+            // Flight is direct velocity control; ballistic movement uses Avian.
+            linear_velocity.y = motion.vertical_speed;
+        } else if motion.grounded && linear_velocity.y < 0.0 {
+            linear_velocity.y = 0.0;
         }
 
         let requested_root_velocity = intent.0 / dt;
-        let requested_vertical_speed = motion.vertical_speed;
+        let requested_vertical_speed = linear_velocity.y;
         let requested_velocity = requested_root_velocity + Vec3::Y * requested_vertical_speed;
         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         let output = move_and_slide.move_and_slide(
@@ -4666,7 +4710,9 @@ fn move_player_with_root_motion(
         let grounded = ground_probe_confirms_ground(ground_contact, requested_vertical_speed);
 
         motion.grounded = grounded;
+        linear_velocity.0 = output.projected_velocity;
         if grounded && output.projected_velocity.y <= 0.0 {
+            linear_velocity.y = 0.0;
             motion.vertical_speed = 0.0;
             motion.air_horizontal_velocity = Vec3::ZERO;
         } else {
@@ -5784,17 +5830,30 @@ mod tests {
     }
 
     #[test]
-    fn gravity_is_applied_once_without_descent_damping() {
-        let launch_speed = 4.5;
-        let gravity = 9.81;
-        let step = 0.1;
-        let first = integrate_vertical_velocity(launch_speed, gravity, step);
-        assert!((first - (launch_speed - gravity * step)).abs() < 1.0e-6);
-        let after_half_second = (0..5).fold(launch_speed, |speed, _| {
-            integrate_vertical_velocity(speed, gravity, step)
-        });
-        assert!((after_half_second - (launch_speed - gravity * 0.5)).abs() < 1.0e-5);
-        assert!(after_half_second < 0.0);
+    fn jump_impulse_is_applied_once_and_scales_with_body_mass() {
+        let inverse_mass = 1.0 / 75.0;
+        let launch_speed = 6.5;
+        let impulse = jump_launch_impulse(inverse_mass, 0.0, launch_speed);
+        let resulting_velocity_change = impulse * inverse_mass;
+        assert_eq!(impulse.x, 0.0);
+        assert_eq!(impulse.z, 0.0);
+        assert!((impulse.y - 75.0 * launch_speed).abs() < 1.0e-4);
+        assert!((resulting_velocity_change.y - launch_speed).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn jump_impulse_replaces_existing_vertical_speed_instead_of_stacking() {
+        let inverse_mass = 1.0 / 75.0;
+        let current_speed = -3.0;
+        let launch_speed = 6.5;
+        let impulse = jump_launch_impulse(inverse_mass, current_speed, launch_speed);
+        assert!(((impulse * inverse_mass).y - (launch_speed - current_speed)).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn invalid_inverse_mass_cannot_generate_a_non_finite_jump_impulse() {
+        assert_eq!(jump_launch_impulse(0.0, 0.0, 6.5), Vec3::ZERO);
+        assert_eq!(jump_launch_impulse(f32::NAN, 0.0, 6.5), Vec3::ZERO);
     }
 
     #[test]
