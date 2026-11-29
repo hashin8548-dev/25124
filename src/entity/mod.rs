@@ -2598,6 +2598,11 @@ fn run_human_smoke_test(
                     &probe,
                     &filter,
                 );
+                let ground_contact = hit.as_ref().is_some_and(|hit| {
+                    hit.normal1.dot(Vec3::Y) >= config.air_movement.ground_max_angle_degrees
+                        .to_radians()
+                        .cos()
+                });
                 let hit_state = hit.map(|hit| {
                     (
                         hit.entity,
@@ -2607,9 +2612,12 @@ fn run_human_smoke_test(
                     )
                 });
                 info!(
-                    "HUMAN_SMOKE_GROUND_LOST player_y={:.3} vertical_velocity={:.4} movement_start_y={:.3} probe_distance_m={:.3} probe_hit={hit_state:?}",
+                    "HUMAN_SMOKE_GROUND_LOST player_y={:.6} vertical_velocity={:+.9e} vertical_gate={} motion_grounded={} ground_contact={} movement_start_y={:.6} probe_distance_m={:.3} probe_hit={hit_state:?}",
                     player_transform.translation.y,
                     linear_velocity.y,
+                    linear_velocity.y <= 0.0,
+                    motion.grounded,
+                    ground_contact,
                     state.movement_start.unwrap_or_default().y,
                     probe_distance,
                 );
