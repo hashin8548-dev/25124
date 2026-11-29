@@ -18,6 +18,26 @@ locomotion.sectors defines the angular sectors used to classify the normalized i
 
 The locomotion.transition_duration_s setting controls a smoothstep cross-fade between idle, walk and run poses. A value of 0 disables cross-fading; positive values are bounded to one second. The transition source clip continues advancing during a normal fade. If input changes again before a fade completes, the currently blended bone pose and root-motion velocity are captured as the new source so the transition does not snap back to an earlier clip. Root displacement is blended separately from the rendered bone pose and continues through the existing collider movement path.
 
+## One-shot actions
+
+One-shot triggers are optional and data-driven through the top-level `action_bindings` array in `controller.json`. Each entry requires a unique `name`, an action JSON filename stem in `clip`, a `key`, a numeric `priority` from 0 to 255, and explicit `interruptible`, `apply_root_motion`, and `track_camera_aim` policies. For example:
+
+    {
+      "name": "wave",
+      "clip": "wave",
+      "key": "e",
+      "priority": 10,
+      "interruptible": true,
+      "apply_root_motion": false,
+      "track_camera_aim": true
+    }
+
+The referenced clip must exist beneath `actions/` and must not be one of the configured locomotion clips. Action keys accept letters, digits, Space, Enter, Tab, Escape, and F1-F12; keys cannot collide with movement/run bindings or another action trigger. No one-shot action or binding is shipped by default because the current authored action set contains only idle, walk, and run.
+
+A triggered action takes full-body animation control and temporarily holds directional locomotion and body turning. Its phase is clamped at the clip endpoint. The final pose is rendered before a `Completed` event is published and the controller cross-fades back to the current input-selected idle, walk, or run clip. An active action can be interrupted only when it is marked `interruptible` and the requested action has strictly higher priority. Simultaneous requests resolve by descending priority, then lexicographically by action name. Requests that cannot interrupt are ignored rather than queued.
+
+Actions never receive synthesized foot-contact locomotion. Collider translation is disabled unless `apply_root_motion` is true, in which case the clip must contain meaningful authored horizontal root displacement; this is validated before the player spawns. One-shot root sampling is clamped to the authored clip duration and cannot accumulate loop cycles. The entity plugin publishes `AnimationActionEvent` messages with `Started`, `Completed`, and `Interrupted` status for gameplay systems that need to react to the lifecycle.
+
 Each MovementRule independently controls:
 
 - reverse_playback: reverse the selected clip (used for backward and reverse-diagonal walking).

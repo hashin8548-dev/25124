@@ -69,6 +69,7 @@
       "forward_left":   { "reverse_playback": false, "face_opposite_travel": false, "track_camera_aim": true }
     }
   },
+  "action_bindings": [],
   "root_motion": {
     "root_bone": "Root",
     "rig_space_rotation_degrees_xyz": [-90.0, 0.0, 0.0],

@@ -79,10 +79,13 @@ struct AnimationClock {
     transition_from_clip: Option<String>,
     transition_from_phase: f32,
     transition_from_reverse: bool,
+    transition_from_looping: bool,
+    transition_from_root_motion_enabled: bool,
     transition_from_pose: HashMap<String, Transform>,
     transition_elapsed_s: f32,
     transition_from_root_velocity_local: Vec3,
     last_root_velocity_local: Vec3,
+    active_action: Option<AnimationActionBinding>,
 }
 
 #[derive(Component, Default)]
@@ -94,6 +97,21 @@ struct PlayerMotion {
 #[derive(Component)]
 struct PlayerKinematicController;
 
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnimationActionEvent {
+    pub(crate) player: Entity,
+    pub(crate) action: String,
+    pub(crate) clip: String,
+    pub(crate) status: AnimationActionEventStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnimationActionEventStatus {
+    Started,
+    Completed,
+    Interrupted,
+}
+
 #[derive(Resource, Clone, Debug)]
 struct ControllerConfig {
     schema_version: u32,
@@ -103,6 +121,7 @@ struct ControllerConfig {
     model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
+    action_bindings: Vec<AnimationActionBinding>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
     bones: Vec<BoneDefinition>,
@@ -119,6 +138,7 @@ struct ControllerFile {
     model: ModelSettings,
     input: InputSettings,
     locomotion: LocomotionSettings,
+    action_bindings: Vec<AnimationActionBinding>,
     root_motion: RootMotionSettings,
     head_aim: HeadAimSettings,
     bones: Vec<BoneDefinition>,
@@ -136,6 +156,7 @@ impl Default for ControllerFile {
             model: defaults.model,
             input: defaults.input,
             locomotion: defaults.locomotion,
+            action_bindings: defaults.action_bindings,
             root_motion: defaults.root_motion,
             head_aim: defaults.head_aim,
             bones: defaults.bones,
@@ -274,6 +295,18 @@ impl Default for LocomotionSettings {
             run_sectors: default_run_rules(),
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnimationActionBinding {
+    name: String,
+    clip: String,
+    key: String,
+    priority: u8,
+    interruptible: bool,
+    apply_root_motion: bool,
+    track_camera_aim: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -621,6 +654,7 @@ impl Default for ControllerConfig {
             model: ModelSettings::default(),
             input: InputSettings::default(),
             locomotion: LocomotionSettings::default(),
+            action_bindings: Vec::new(),
             root_motion: RootMotionSettings::default(),
             head_aim: HeadAimSettings::default(),
             bones,
@@ -672,6 +706,7 @@ impl ControllerConfig {
             model: file.model,
             input: file.input,
             locomotion: file.locomotion,
+            action_bindings: file.action_bindings,
             root_motion: file.root_motion,
             head_aim: file.head_aim,
             bones: file.bones,
@@ -780,6 +815,51 @@ impl ControllerConfig {
                 && !self.input.run.trim().is_empty(),
             "input key bindings cannot be empty"
         );
+
+        let movement_keys = [
+            &self.input.forward,
+            &self.input.backward,
+            &self.input.left,
+            &self.input.right,
+            &self.input.run,
+        ]
+        .into_iter()
+        .flat_map(|key| movement_key_codes(key))
+        .collect::<HashSet<_>>();
+        let mut action_names = HashSet::new();
+        let mut action_keys = HashSet::new();
+        for action in &self.action_bindings {
+            ensure!(
+                !action.name.trim().is_empty() && action_names.insert(action.name.as_str()),
+                "animation action names must be non-empty and unique ('{}')",
+                action.name
+            );
+            ensure!(
+                !action.clip.trim().is_empty()
+                    && action.clip != self.locomotion.idle_clip
+                    && action.clip != self.locomotion.walk_clip
+                    && action.clip != self.locomotion.run_clip,
+                "animation action '{}' must reference a non-locomotion clip",
+                action.name
+            );
+            let key = action_key_code(&action.key).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "animation action '{}' uses unsupported key '{}'",
+                    action.name,
+                    action.key
+                )
+            })?;
+            ensure!(
+                action_keys.insert(key),
+                "animation action key '{}' is assigned more than once",
+                action.key
+            );
+            ensure!(
+                !movement_keys.contains(&key),
+                "animation action '{}' cannot share a key with a movement binding",
+                action.name
+            );
+        }
         ensure!(
             !self.locomotion.idle_clip.trim().is_empty()
                 && !self.locomotion.walk_clip.trim().is_empty()
@@ -1094,6 +1174,17 @@ impl RootMotionCurve {
         phase_position + self.cycle_delta * cycles
     }
 
+    fn position_at_once(&self, phase: f32) -> Vec3 {
+        if !phase.is_finite() || self.duration <= 0.0 || self.times.len() < 2 {
+            return Vec3::ZERO;
+        }
+        self.sample_phase(phase.clamp(0.0, self.duration))
+    }
+
+    fn delta_once(&self, from: f32, to: f32) -> Vec3 {
+        self.position_at_once(to) - self.position_at_once(from)
+    }
+
     fn sample_phase(&self, phase: f32) -> Vec3 {
         if phase <= self.times[0] {
             return self.positions[0];
@@ -1230,6 +1321,25 @@ impl AnimationLibrary {
     }
 }
 
+fn validate_action_assets(config: &ControllerConfig, library: &AnimationLibrary) -> Result<()> {
+    for action in &config.action_bindings {
+        let clip = library.clips.get(&action.clip).ok_or_else(|| {
+            anyhow::anyhow!(
+                "animation action '{}' references unloaded clip '{}'",
+                action.name,
+                action.clip
+            )
+        })?;
+        ensure!(
+            !action.apply_root_motion || clip.root_motion.source == RootMotionSource::Authored,
+            "animation action '{}' requests root motion, but clip '{}' has no authored horizontal root displacement",
+            action.name,
+            action.clip
+        );
+    }
+    Ok(())
+}
+
 fn collect_json_files(directory: &Path, result: &mut Vec<PathBuf>) -> Result<()> {
     if !directory.exists() {
         return Ok(());
@@ -1282,6 +1392,13 @@ impl AnimationTrack {
         let a = transform_from_matrix(&self.transforms[lower]);
         let b = transform_from_matrix(&self.transforms[upper]);
         Self::interpolate(a, b, alpha)
+    }
+
+    fn sample_once(&self, time: f32, clip_duration: f32) -> Transform {
+        if !clip_duration.is_finite() || clip_duration <= 0.0 {
+            return self.sample(time);
+        }
+        self.sample(time.clamp(0.0, clip_duration))
     }
 
     fn sample_looping(&self, time: f32, clip_duration: f32) -> Transform {
@@ -2654,6 +2771,7 @@ impl Plugin for EntityPlugin {
         };
 
         app.add_observer(mark_authored_model_instance_ready)
+            .add_message::<AnimationActionEvent>()
             .insert_resource(controller)
             .insert_resource(animations)
             .add_systems(Startup, spawn_crosshair)
@@ -2705,6 +2823,11 @@ fn spawn_player(
             return;
         }
     }
+
+    if let Err(error) = validate_action_assets(&config, &animations) {
+        error!("Cannot spawn the human player because action bindings are invalid: {error:#}");
+        return;
+    }
     let initial_yaw = cameras
         .iter()
         .next()
@@ -2744,10 +2867,13 @@ fn spawn_player(
                 transition_from_clip: None,
                 transition_from_phase: 0.0,
                 transition_from_reverse: false,
+                transition_from_looping: false,
+                transition_from_root_motion_enabled: false,
                 transition_from_pose: HashMap::new(),
                 transition_elapsed_s: 0.0,
                 transition_from_root_velocity_local: Vec3::ZERO,
                 last_root_velocity_local: Vec3::ZERO,
+                active_action: None,
             },
         ))
         .id();
@@ -2919,6 +3045,73 @@ fn key_pressed(keys: &ButtonInput<KeyCode>, configured_key: &str) -> bool {
     }
 }
 
+fn action_key_code(configured_key: &str) -> Option<KeyCode> {
+    match configured_key.trim().to_ascii_lowercase().as_str() {
+        "a" | "key_a" => Some(KeyCode::KeyA),
+        "b" | "key_b" => Some(KeyCode::KeyB),
+        "c" | "key_c" => Some(KeyCode::KeyC),
+        "d" | "key_d" => Some(KeyCode::KeyD),
+        "e" | "key_e" => Some(KeyCode::KeyE),
+        "f" | "key_f" => Some(KeyCode::KeyF),
+        "g" | "key_g" => Some(KeyCode::KeyG),
+        "h" | "key_h" => Some(KeyCode::KeyH),
+        "i" | "key_i" => Some(KeyCode::KeyI),
+        "j" | "key_j" => Some(KeyCode::KeyJ),
+        "k" | "key_k" => Some(KeyCode::KeyK),
+        "l" | "key_l" => Some(KeyCode::KeyL),
+        "m" | "key_m" => Some(KeyCode::KeyM),
+        "n" | "key_n" => Some(KeyCode::KeyN),
+        "o" | "key_o" => Some(KeyCode::KeyO),
+        "p" | "key_p" => Some(KeyCode::KeyP),
+        "q" | "key_q" => Some(KeyCode::KeyQ),
+        "r" | "key_r" => Some(KeyCode::KeyR),
+        "s" | "key_s" => Some(KeyCode::KeyS),
+        "t" | "key_t" => Some(KeyCode::KeyT),
+        "u" | "key_u" => Some(KeyCode::KeyU),
+        "v" | "key_v" => Some(KeyCode::KeyV),
+        "w" | "key_w" => Some(KeyCode::KeyW),
+        "x" | "key_x" => Some(KeyCode::KeyX),
+        "y" | "key_y" => Some(KeyCode::KeyY),
+        "z" | "key_z" => Some(KeyCode::KeyZ),
+        "0" | "digit0" => Some(KeyCode::Digit0),
+        "1" | "digit1" => Some(KeyCode::Digit1),
+        "2" | "digit2" => Some(KeyCode::Digit2),
+        "3" | "digit3" => Some(KeyCode::Digit3),
+        "4" | "digit4" => Some(KeyCode::Digit4),
+        "5" | "digit5" => Some(KeyCode::Digit5),
+        "6" | "digit6" => Some(KeyCode::Digit6),
+        "7" | "digit7" => Some(KeyCode::Digit7),
+        "8" | "digit8" => Some(KeyCode::Digit8),
+        "9" | "digit9" => Some(KeyCode::Digit9),
+        "space" => Some(KeyCode::Space),
+        "enter" | "return" => Some(KeyCode::Enter),
+        "tab" => Some(KeyCode::Tab),
+        "escape" | "esc" => Some(KeyCode::Escape),
+        "f1" => Some(KeyCode::F1),
+        "f2" => Some(KeyCode::F2),
+        "f3" => Some(KeyCode::F3),
+        "f4" => Some(KeyCode::F4),
+        "f5" => Some(KeyCode::F5),
+        "f6" => Some(KeyCode::F6),
+        "f7" => Some(KeyCode::F7),
+        "f8" => Some(KeyCode::F8),
+        "f9" => Some(KeyCode::F9),
+        "f10" => Some(KeyCode::F10),
+        "f11" => Some(KeyCode::F11),
+        "f12" => Some(KeyCode::F12),
+        _ => None,
+    }
+}
+
+fn movement_key_codes(configured_key: &str) -> Vec<KeyCode> {
+    match configured_key.trim().to_ascii_lowercase().as_str() {
+        "shift" => vec![KeyCode::ShiftLeft, KeyCode::ShiftRight],
+        "shift_left" => vec![KeyCode::ShiftLeft],
+        "shift_right" => vec![KeyCode::ShiftRight],
+        _ => action_key_code(configured_key).into_iter().collect(),
+    }
+}
+
 fn direction_sector(input: Vec2, sectors: &[DirectionSectorDefinition]) -> Option<&str> {
     let direction = input.normalize_or_zero();
     if direction == Vec2::ZERO {
@@ -2959,9 +3152,169 @@ fn clear_animation_transition(clock: &mut AnimationClock) {
     clock.transition_from_clip = None;
     clock.transition_from_phase = 0.0;
     clock.transition_from_reverse = false;
+    clock.transition_from_looping = false;
+    clock.transition_from_root_motion_enabled = false;
     clock.transition_from_pose.clear();
     clock.transition_elapsed_s = 0.0;
     clock.transition_from_root_velocity_local = Vec3::ZERO;
+}
+
+fn begin_animation_transition(
+    player_entity: Entity,
+    clock: &mut AnimationClock,
+    config: &ControllerConfig,
+    motion: &PlayerMotion,
+    bones: &Query<(&RigBone, &Transform), Without<PlayerCharacter>>,
+) {
+    if config.locomotion.transition_duration_s <= 0.0 {
+        clear_animation_transition(clock);
+        return;
+    }
+
+    let source_is_looping = clock.active_action.is_none();
+    let source_root_motion_enabled = clock
+        .active_action
+        .as_ref()
+        .is_none_or(|action| action.apply_root_motion);
+    let was_transitioning =
+        animation_transition_is_active(clock, config.locomotion.transition_duration_s);
+    if was_transitioning {
+        let mut snapshot = HashMap::new();
+        for (bone, bone_transform) in bones.iter() {
+            if bone.player == player_entity {
+                snapshot.insert(
+                    bone.name.clone(),
+                    remove_head_aim_from_pose(
+                        config,
+                        clock,
+                        motion,
+                        &bone.name,
+                        *bone_transform,
+                    ),
+                );
+            }
+        }
+        clock.transition_from_pose = snapshot;
+        clock.transition_from_clip = None;
+        clock.transition_from_looping = false;
+        if clock.transition_from_pose.is_empty() {
+            // Before the rig binds, retain a sampleable source rather than an empty snapshot.
+            clock.transition_from_clip = Some(clock.clip.clone());
+            clock.transition_from_phase = clock.phase;
+            clock.transition_from_reverse = clock.reverse;
+            clock.transition_from_looping = source_is_looping;
+            clock.transition_from_root_motion_enabled = source_root_motion_enabled;
+        } else {
+            // The captured pose and velocity already represent the blended output.
+            clock.transition_from_root_motion_enabled = true;
+        }
+    } else {
+        clock.transition_from_clip = Some(clock.clip.clone());
+        clock.transition_from_phase = clock.phase;
+        clock.transition_from_reverse = clock.reverse;
+        clock.transition_from_looping = source_is_looping;
+        clock.transition_from_root_motion_enabled = source_root_motion_enabled;
+        clock.transition_from_pose.clear();
+    }
+    clock.transition_from_root_velocity_local = clock.last_root_velocity_local;
+    clock.transition_elapsed_s = 0.0;
+}
+
+fn root_motion_delta_with_transition(
+    clock: &mut AnimationClock,
+    animations: &AnimationLibrary,
+    target_root_delta: Vec3,
+    dt: f32,
+    transition_duration_s: f32,
+) -> Vec3 {
+    let transition_was_active =
+        animation_transition_is_active(clock, transition_duration_s);
+    let previous_transition_phase = clock.transition_from_phase;
+    if dt > 0.0 {
+        if clock.transition_from_clip.is_some() && clock.transition_from_looping {
+            clock.transition_from_phase += if clock.transition_from_reverse { -dt } else { dt };
+        }
+        if transition_was_active {
+            clock.transition_elapsed_s += dt;
+        }
+    }
+
+    let root_delta = if transition_was_active {
+        let source_root_delta = if let Some(source_name) = &clock.transition_from_clip {
+            if clock.transition_from_looping && clock.transition_from_root_motion_enabled {
+                animations
+                    .clips
+                    .get(source_name)
+                    .map(|source| {
+                        source
+                            .root_motion
+                            .delta(previous_transition_phase, clock.transition_from_phase)
+                    })
+                    .unwrap_or_else(|| clock.transition_from_root_velocity_local * dt)
+            } else {
+                // One-shots hold their captured pose; fade their last actual velocity without wrapping.
+                clock.transition_from_root_velocity_local * dt
+            }
+        } else {
+            clock.transition_from_root_velocity_local * dt
+        };
+        source_root_delta.lerp(
+            target_root_delta,
+            animation_transition_weight(clock.transition_elapsed_s, transition_duration_s),
+        )
+    } else {
+        target_root_delta
+    };
+
+    clock.last_root_velocity_local = if dt > 0.0 {
+        root_delta / dt
+    } else {
+        Vec3::ZERO
+    };
+    if transition_was_active && clock.transition_elapsed_s >= transition_duration_s {
+        clear_animation_transition(clock);
+    }
+    root_delta
+}
+
+fn advance_one_shot_phase(phase: f32, dt: f32, duration: f32) -> f32 {
+    if !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let phase = if phase.is_finite() {
+        phase.clamp(0.0, duration)
+    } else {
+        0.0
+    };
+    let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    (phase + dt).min(duration)
+}
+
+fn one_shot_is_finished(phase: f32, duration: f32) -> bool {
+    duration.is_finite() && duration > 0.0 && phase >= duration
+}
+
+fn animation_action_can_interrupt(
+    active: &AnimationActionBinding,
+    requested: &AnimationActionBinding,
+) -> bool {
+    active.interruptible && requested.priority > active.priority
+}
+
+fn requested_animation_action<'a>(
+    keys: &ButtonInput<KeyCode>,
+    bindings: &'a [AnimationActionBinding],
+) -> Option<&'a AnimationActionBinding> {
+    bindings
+        .iter()
+        .filter(|binding| {
+            action_key_code(&binding.key).is_some_and(|key| keys.just_pressed(key))
+        })
+        .min_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| a.name.cmp(&b.name))
+        })
 }
 
 fn blend_animation_pose(from: Transform, to: Transform, weight: f32) -> Transform {
@@ -3005,14 +3358,21 @@ fn sample_animation_bone_pose(
     bone_name: &str,
     rest_transform: Transform,
     phase: f32,
+    looping: bool,
+    extract_root_motion: bool,
 ) -> Transform {
     let Some(track) = clip.tracks.get(bone_name) else {
         return rest_transform;
     };
-    let mut pose = track.sample_looping(phase, clip.duration);
+    let mut pose = if looping {
+        track.sample_looping(phase, clip.duration)
+    } else {
+        track.sample_once(phase, clip.duration)
+    };
 
     // Authored horizontal root displacement is moved to the character collider exactly once.
-    if bone_name == config.root_motion.root_bone
+    if extract_root_motion
+        && bone_name == config.root_motion.root_bone
         && clip.root_motion.source == RootMotionSource::Authored
     {
         let initial = track.sample(track.times[0]).translation;
@@ -3033,6 +3393,7 @@ fn update_player_controller(
     config: Res<ControllerConfig>,
     animations: Res<AnimationLibrary>,
     cameras: Query<&FreeFlyCamera>,
+    mut action_events: MessageWriter<AnimationActionEvent>,
     mut players: Query<
         (
             Entity,
@@ -3116,6 +3477,122 @@ fn update_player_controller(
                 .unwrap_or_default()
         };
 
+        // Complete only after the final sample has been rendered by the previous frame.
+        if let Some(completed_action) = clock.active_action.as_ref().and_then(|active| {
+            animations
+                .clips
+                .get(&active.clip)
+                .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
+                .map(|_| active.clone())
+        }) {
+            begin_animation_transition(
+                player_entity,
+                &mut clock,
+                &config,
+                &motion,
+                &bones,
+            );
+            clock.active_action = None;
+            action_events.write(AnimationActionEvent {
+                player: player_entity,
+                action: completed_action.name,
+                clip: completed_action.clip,
+                status: AnimationActionEventStatus::Completed,
+            });
+            let locomotion_clip = animations
+                .clips
+                .get(selected_clip)
+                .expect("configured locomotion clips are validated before player spawn");
+            clock.clip = selected_clip.to_owned();
+            clock.reverse = rule.reverse_playback;
+            clock.phase = if rule.reverse_playback {
+                locomotion_clip.duration - 0.0001_f32.min(locomotion_clip.duration * 0.001)
+            } else {
+                0.0
+            };
+        }
+
+        // Trigger requests are not queued. Simultaneous requests resolve by priority,
+        // then stable action-name ordering.
+        if let Some(requested) = requested_animation_action(&keys, &config.action_bindings) {
+            let may_start = clock
+                .active_action
+                .as_ref()
+                .is_none_or(|active| animation_action_can_interrupt(active, requested));
+            if may_start {
+                begin_animation_transition(
+                    player_entity,
+                    &mut clock,
+                    &config,
+                    &motion,
+                    &bones,
+                );
+                if let Some(interrupted) = clock.active_action.take() {
+                    action_events.write(AnimationActionEvent {
+                        player: player_entity,
+                        action: interrupted.name,
+                        clip: interrupted.clip,
+                        status: AnimationActionEventStatus::Interrupted,
+                    });
+                }
+                clock.active_action = Some(requested.clone());
+                clock.clip = requested.clip.clone();
+                clock.phase = 0.0;
+                clock.reverse = false;
+                clock.track_camera_aim = requested.track_camera_aim;
+                action_events.write(AnimationActionEvent {
+                    player: player_entity,
+                    action: requested.name.clone(),
+                    clip: requested.clip.clone(),
+                    status: AnimationActionEventStatus::Started,
+                });
+            }
+        }
+
+        if let Some(active_action) = clock.active_action.clone() {
+            let Some(clip) = animations.clips.get(&active_action.clip) else {
+                intent.0 = Vec3::ZERO;
+                clock.last_root_velocity_local = Vec3::ZERO;
+                continue;
+            };
+            clock.track_camera_aim = active_action.track_camera_aim;
+            let previous_phase = clock.phase;
+            clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
+            let target_root_delta = if active_action.apply_root_motion {
+                clip.root_motion.delta_once(previous_phase, clock.phase)
+            } else {
+                Vec3::ZERO
+            };
+            let root_delta_local = root_motion_delta_with_transition(
+                &mut clock,
+                &animations,
+                target_root_delta,
+                dt,
+                config.locomotion.transition_duration_s,
+            );
+            // One-shots own the full-body pose and suppress WASD movement/turning.
+            // Only explicitly enabled authored root displacement reaches the collider.
+            intent.0 = transform.rotation * root_delta_local;
+
+            let target_aim = if clock.track_camera_aim {
+                Vec2::new(
+                    shortest_angle(clock.body_yaw, camera_yaw).clamp(
+                        -config.head_aim.max_yaw_degrees.to_radians(),
+                        config.head_aim.max_yaw_degrees.to_radians(),
+                    ),
+                    camera_pitch.clamp(
+                        -config.head_aim.max_pitch_down_degrees.to_radians(),
+                        config.head_aim.max_pitch_up_degrees.to_radians(),
+                    ),
+                )
+            } else {
+                Vec2::ZERO
+            };
+            let aim_alpha = 1.0 - (-config.head_aim.smoothing * dt).exp();
+            motion.aim_angles = motion.aim_angles.lerp(target_aim, aim_alpha);
+            continue;
+        }
+
         let Some(clip) = animations.clips.get(selected_clip) else {
             intent.0 = Vec3::ZERO;
             warn!(
@@ -3126,44 +3603,13 @@ fn update_player_controller(
         };
 
         if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
-            let transition_duration = config.locomotion.transition_duration_s;
-            if transition_duration > 0.0 {
-                let was_transitioning = animation_transition_is_active(&clock, transition_duration);
-                if was_transitioning {
-                    let mut snapshot = HashMap::new();
-                    for (bone, bone_transform) in &bones {
-                        if bone.player == player_entity {
-                            let pose = remove_head_aim_from_pose(
-                                &config,
-                                &clock,
-                                &motion,
-                                &bone.name,
-                                *bone_transform,
-                            );
-                            snapshot.insert(bone.name.clone(), pose);
-                        }
-                    }
-                    clock.transition_from_pose = snapshot;
-                    clock.transition_from_clip = None;
-                    if clock.transition_from_pose.is_empty() {
-                        // The authored rig may not have bound yet. Preserve a dynamic
-                        // source clip instead of creating an empty transition snapshot.
-                        clock.transition_from_clip = Some(clock.clip.clone());
-                        clock.transition_from_phase = clock.phase;
-                        clock.transition_from_reverse = clock.reverse;
-                    }
-                } else {
-                    clock.transition_from_clip = Some(clock.clip.clone());
-                    clock.transition_from_phase = clock.phase;
-                    clock.transition_from_reverse = clock.reverse;
-                    clock.transition_from_pose.clear();
-                }
-                clock.transition_from_root_velocity_local = clock.last_root_velocity_local;
-                clock.transition_elapsed_s = 0.0;
-            } else {
-                clear_animation_transition(&mut clock);
-            }
-
+            begin_animation_transition(
+                player_entity,
+                &mut clock,
+                &config,
+                &motion,
+                &bones,
+            );
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
             clock.phase = if rule.reverse_playback {
@@ -3175,57 +3621,17 @@ fn update_player_controller(
         clock.track_camera_aim = rule.track_camera_aim;
 
         let previous_phase = clock.phase;
-        let previous_transition_phase = clock.transition_from_phase;
-        let transition_was_active =
-            animation_transition_is_active(&clock, config.locomotion.transition_duration_s);
         if dt > 0.0 {
             clock.phase += if clock.reverse { -dt } else { dt };
-            if clock.transition_from_clip.is_some() {
-                clock.transition_from_phase += if clock.transition_from_reverse {
-                    -dt
-                } else {
-                    dt
-                };
-            }
-            if transition_was_active {
-                clock.transition_elapsed_s += dt;
-            }
         }
         let target_root_delta = clip.root_motion.delta(previous_phase, clock.phase);
-        let root_delta_local = if transition_was_active {
-            let source_root_delta = if let Some(source_name) = &clock.transition_from_clip {
-                animations
-                    .clips
-                    .get(source_name)
-                    .map(|source| {
-                        source
-                            .root_motion
-                            .delta(previous_transition_phase, clock.transition_from_phase)
-                    })
-                    .unwrap_or_else(|| clock.transition_from_root_velocity_local * dt)
-            } else {
-                clock.transition_from_root_velocity_local * dt
-            };
-            source_root_delta.lerp(
-                target_root_delta,
-                animation_transition_weight(
-                    clock.transition_elapsed_s,
-                    config.locomotion.transition_duration_s,
-                ),
-            )
-        } else {
-            target_root_delta
-        };
-        if dt > 0.0 {
-            clock.last_root_velocity_local = root_delta_local / dt;
-        } else {
-            clock.last_root_velocity_local = Vec3::ZERO;
-        }
-        if clock.transition_elapsed_s >= config.locomotion.transition_duration_s
-            || config.locomotion.transition_duration_s <= 0.0
-        {
-            clear_animation_transition(&mut clock);
-        }
+        let root_delta_local = root_motion_delta_with_transition(
+            &mut clock,
+            &animations,
+            target_root_delta,
+            dt,
+            config.locomotion.transition_duration_s,
+        );
 
         if moving {
             let travel_direction =
@@ -3430,8 +3836,18 @@ fn animate_bones(
             continue;
         };
 
-        let target_pose =
-            sample_animation_bone_pose(&config, clip, &bone.name, bone.rest_transform, clock.phase);
+        let target_pose = sample_animation_bone_pose(
+            &config,
+            clip,
+            &bone.name,
+            bone.rest_transform,
+            clock.phase,
+            clock.active_action.is_none(),
+            clock
+                .active_action
+                .as_ref()
+                .is_none_or(|action| action.apply_root_motion),
+        );
         let pose = if animation_transition_is_active(clock, config.locomotion.transition_duration_s)
         {
             let source_pose = clock
@@ -3450,6 +3866,8 @@ fn animate_bones(
                                 &bone.name,
                                 bone.rest_transform,
                                 clock.transition_from_phase,
+                                clock.transition_from_looping,
+                                clock.transition_from_root_motion_enabled,
                             )
                         })
                 });
@@ -4077,10 +4495,13 @@ mod tests {
             transition_from_clip: None,
             transition_from_phase: 0.0,
             transition_from_reverse: false,
+            transition_from_looping: false,
+            transition_from_root_motion_enabled: false,
             transition_from_pose: HashMap::new(),
             transition_elapsed_s: 0.0,
             transition_from_root_velocity_local: Vec3::ZERO,
             last_root_velocity_local: Vec3::ZERO,
+            active_action: None,
         };
         let motion = PlayerMotion {
             vertical_speed: 0.0,
@@ -4158,10 +4579,13 @@ mod tests {
             transition_from_clip: Some("walk".to_owned()),
             transition_from_phase: 0.4,
             transition_from_reverse: false,
+            transition_from_looping: true,
+            transition_from_root_motion_enabled: true,
             transition_from_pose: HashMap::new(),
             transition_elapsed_s: 0.07,
             transition_from_root_velocity_local: Vec3::Z,
             last_root_velocity_local: Vec3::NEG_Z,
+            active_action: None,
         };
 
         assert!(animation_transition_is_active(&clock, 0.18));
@@ -4185,7 +4609,175 @@ mod tests {
     }
 
     #[test]
-    fn action_matrices_are_read_as_row_major_transforms() {
+    fn action_matrices_are_read_as_row_major_transforms() {    #[test]
+    fn one_shot_track_sampling_clamps_at_the_authored_endpoint() {
+        let matrix = |translation: Vec3| {
+            Mat4::from_translation(translation)
+                .transpose()
+                .to_cols_array()
+        };
+        let track = AnimationTrack {
+            times: vec![0.0, 1.0],
+            transforms: vec![matrix(Vec3::ZERO), matrix(Vec3::X)],
+        };
+
+        assert_eq!(track.sample_once(-0.5, 1.0).translation, Vec3::ZERO);
+        assert_eq!(track.sample_once(1.0, 1.0).translation, Vec3::X);
+        assert_eq!(track.sample_once(4.0, 1.0).translation, Vec3::X);
+        assert!(
+            track.sample_looping(1.1, 1.0).translation.distance(Vec3::X) > 0.5,
+            "looping and one-shot endpoint sampling must remain distinct"
+        );
+    }
+
+    #[test]
+    fn one_shot_root_motion_clamps_instead_of_accumulating_loop_cycles() {
+        let curve = RootMotionCurve {
+            duration: 1.0,
+            times: vec![0.0, 1.0],
+            positions: vec![Vec3::ZERO, Vec3::X],
+            cycle_delta: Vec3::X,
+            source: RootMotionSource::Authored,
+        };
+
+        let final_partial_step = curve.delta_once(0.9, 1.2);
+        assert!((final_partial_step.x - 0.1).abs() < 0.0001);
+        assert_eq!(curve.delta_once(1.0, 2.0), Vec3::ZERO);
+        assert!(curve.delta(0.9, 1.2).x > final_partial_step.x);
+    }
+
+    #[test]
+    fn one_shot_phase_clamps_and_completes_without_wrapping() {
+        assert_eq!(advance_one_shot_phase(0.0, 0.4, 1.0), 0.4);
+        assert_eq!(advance_one_shot_phase(0.8, 0.4, 1.0), 1.0);
+        assert_eq!(advance_one_shot_phase(1.0, 0.4, 1.0), 1.0);
+        assert!(one_shot_is_finished(1.0, 1.0));
+        assert!(!one_shot_is_finished(0.999, 1.0));
+        assert_eq!(advance_one_shot_phase(0.2, -1.0, 1.0), 0.2);
+    }
+
+    #[test]
+    fn action_interruptions_require_a_higher_priority_and_an_interruptible_source() {
+        let binding = |name: &str, priority, interruptible| AnimationActionBinding {
+            name: name.to_owned(),
+            clip: name.to_owned(),
+            key: "e".to_owned(),
+            priority,
+            interruptible,
+            apply_root_motion: false,
+            track_camera_aim: true,
+        };
+        let active = binding("active", 10, true);
+        assert!(animation_action_can_interrupt(&active, &binding("higher", 11, true)));
+        assert!(!animation_action_can_interrupt(&active, &binding("equal", 10, true)));
+        assert!(!animation_action_can_interrupt(&active, &binding("lower", 9, true)));
+        assert!(!animation_action_can_interrupt(
+            &binding("locked", 1, false),
+            &binding("higher", u8::MAX, true)
+        ));
+    }
+
+    #[test]
+    fn action_bindings_are_optional_unique_and_do_not_shadow_movement() {
+        let mut config = ControllerConfig::default();
+        assert!(config.validate().is_ok());
+
+        config.action_bindings.push(AnimationActionBinding {
+            name: "wave".to_owned(),
+            clip: "wave".to_owned(),
+            key: "e".to_owned(),
+            priority: 5,
+            interruptible: true,
+            apply_root_motion: false,
+            track_camera_aim: true,
+        });
+        assert!(config.validate().is_ok());
+
+        config.action_bindings[0].key = "w".to_owned();
+        assert!(config.validate().is_err());
+        config.action_bindings[0].key = "e".to_owned();
+        config.action_bindings.push(AnimationActionBinding {
+            name: "wave_alias".to_owned(),
+            clip: "wave".to_owned(),
+            key: "E".to_owned(),
+            priority: 6,
+            interruptible: true,
+            apply_root_motion: false,
+            track_camera_aim: true,
+        });
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn action_root_motion_must_be_explicitly_authored() {
+        let mut config = ControllerConfig::default();
+        config.action_bindings.push(AnimationActionBinding {
+            name: "dash".to_owned(),
+            clip: "dash".to_owned(),
+            key: "e".to_owned(),
+            priority: 5,
+            interruptible: true,
+            apply_root_motion: true,
+            track_camera_aim: false,
+        });
+        let stationary = AnimationClip {
+            duration: 1.0,
+            tracks: HashMap::new(),
+            root_motion: RootMotionCurve::stationary(1.0),
+        };
+        let library = AnimationLibrary {
+            clips: HashMap::from([("dash".to_owned(), stationary.clone())]),
+        };
+        assert!(validate_action_assets(&config, &library).is_err());
+
+        config.action_bindings[0].apply_root_motion = false;
+        assert!(validate_action_assets(&config, &library).is_ok());
+        assert!(validate_action_assets(&config, &AnimationLibrary::default()).is_err());
+
+        config.action_bindings[0].apply_root_motion = true;
+        let authored = AnimationClip {
+            root_motion: RootMotionCurve {
+                source: RootMotionSource::Authored,
+                ..stationary.root_motion.clone()
+            },
+            ..stationary
+        };
+        let library = AnimationLibrary {
+            clips: HashMap::from([("dash".to_owned(), authored)]),
+        };
+        assert!(validate_action_assets(&config, &library).is_ok());
+    }
+
+    #[test]
+    fn simultaneous_action_triggers_resolve_by_priority_then_name() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyE);
+        keys.press(KeyCode::KeyF);
+        let bindings = vec![
+            AnimationActionBinding {
+                name: "zeta".to_owned(),
+                clip: "zeta".to_owned(),
+                key: "e".to_owned(),
+                priority: 10,
+                interruptible: true,
+                apply_root_motion: false,
+                track_camera_aim: true,
+            },
+            AnimationActionBinding {
+                name: "alpha".to_owned(),
+                clip: "alpha".to_owned(),
+                key: "f".to_owned(),
+                priority: 10,
+                interruptible: true,
+                apply_root_motion: false,
+                track_camera_aim: true,
+            },
+        ];
+        let selected = requested_animation_action(&keys, &bindings).unwrap();
+        assert_eq!(selected.name, "alpha");
+    }
+
+
         let matrix = [
             1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 1.0,
         ];
