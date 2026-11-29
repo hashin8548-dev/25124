@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use crate::{
-    blocks::{BlockMaterials, BlockWorld},
+    blocks::{BlockMaterials, BlockParcel, BlockWorld},
     camera::FreeFlyCamera,
     config::{RuntimeConfig, WorldGeneration},
     engine::AppMode,
@@ -20,7 +20,7 @@ use crate::{
     world::WorldOrigin,
 };
 
-use generation::{CHUNK_CELLS, SAMPLE_EDGE, TerrainChunkData, TerrainParameters};
+use generation::{CHUNK_CELLS, TerrainChunkData, TerrainParameters};
 
 #[derive(Component)]
 struct TerrainChunkRoot {
@@ -440,6 +440,83 @@ fn horizontal_distance_to_chunk(x: f64, z: f64, coord: [i64; 2], grid: GridSpec)
     ((x - nearest_x).powi(2) + (z - nearest_z).powi(2)).sqrt()
 }
 
+#[derive(Clone, Copy)]
+enum TerrainCellEdge {
+    PositiveX,
+    PositiveZ,
+}
+
+#[derive(Clone, Copy)]
+enum QuadWinding {
+    Up,
+    PositiveX,
+    NegativeX,
+    PositiveZ,
+    NegativeZ,
+}
+
+impl QuadWinding {
+    fn indices(self) -> [u32; 6] {
+        match self {
+            Self::PositiveX | Self::NegativeZ => [0, 2, 1, 1, 2, 3],
+            Self::Up | Self::NegativeX | Self::PositiveZ => [0, 1, 2, 2, 1, 3],
+        }
+    }
+}
+
+#[derive(Default)]
+struct TerrainMeshBuffers {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    tangents: Vec<[f32; 4]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+impl TerrainMeshBuffers {
+    fn push_quad(
+        &mut self,
+        positions: [[f32; 3]; 4],
+        normals: [[f32; 3]; 4],
+        tangents: [[f32; 4]; 4],
+        uvs: [[f32; 2]; 4],
+        winding: QuadWinding,
+    ) {
+        let base = self.positions.len() as u32;
+        self.positions.extend(positions);
+        self.normals.extend(normals);
+        self.tangents.extend(tangents);
+        self.uvs.extend(uvs);
+        self.indices
+            .extend(winding.indices().into_iter().map(|index| base + index));
+    }
+
+    fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
+        mesh.insert_indices(Indices::U32(self.indices));
+        mesh
+    }
+}
+
+fn append_collider_quad(
+    positions: &mut Vec<[f32; 3]>,
+    indices: &mut Vec<u32>,
+    quad: [[f32; 3]; 4],
+    winding: QuadWinding,
+) {
+    let base = positions.len() as u32;
+    positions.extend(quad);
+    indices.extend(winding.indices().into_iter().map(|index| base + index));
+}
+
+/// Build an independently offset top quad for every material column. Shared vertices are not
+/// suitable for excavation: averaging adjacent cut depths turns a discrete 0.25 m cut into a
+/// shallow depression. Duplicated face vertices let the mesher close each real height step with
+/// a vertical, geology-aware wall while retaining smooth normals over the natural heightfield.
 fn build_terrain_meshes(
     data: &TerrainChunkData,
     block_world: &BlockWorld,
@@ -448,54 +525,26 @@ fn build_terrain_meshes(
     parameters: &TerrainParameters<'_>,
 ) -> (Vec<(String, Mesh)>, Mesh) {
     let cell_size = grid.cell_size_world_units() as f32;
-    let mut positions = Vec::with_capacity(129 * 129);
-    let mut normals = Vec::with_capacity(129 * 129);
-    let mut tangents = Vec::with_capacity(129 * 129);
-    let mut heights = vec![0.0_f32; SAMPLE_EDGE * SAMPLE_EDGE];
-
-    for z in 0..SAMPLE_EDGE {
-        for x in 0..SAMPLE_EDGE {
-            let excavation = averaged_vertex_excavation(data, x, z, block_world);
-            let overlay = averaged_vertex_overlay(data, x, z, block_world, config);
-            heights[z * SAMPLE_EDGE + x] = data.height_sample(x, z) - excavation + overlay;
-        }
-    }
-
-    for z in 0..=128 {
-        for x in 0..=128 {
-            let sample_x = x + 1;
-            let sample_z = z + 1;
-            let left = heights[sample_z * SAMPLE_EDGE + sample_x - 1];
-            let right = heights[sample_z * SAMPLE_EDGE + sample_x + 1];
-            let back = heights[(sample_z - 1) * SAMPLE_EDGE + sample_x];
-            let front = heights[(sample_z + 1) * SAMPLE_EDGE + sample_x];
-            let dhdx = (right - left) / (2.0 * cell_size);
-            let dhdz = (front - back) / (2.0 * cell_size);
-            let normal = Vec3::new(-dhdx, 1.0, -dhdz).normalize_or_zero();
-            let tangent = Vec3::new(1.0, dhdx, 0.0).normalize_or_zero();
-            let height = heights[sample_z * SAMPLE_EDGE + sample_x];
-
-            positions.push([
-                x as f32 * cell_size,
-                height - parameters.base_height_m,
-                z as f32 * cell_size,
-            ]);
-            normals.push(normal.to_array());
-            // UV0 grows toward +Z. The negative handedness converts N x T into +Z.
-            tangents.push([tangent.x, tangent.y, tangent.z, -1.0]);
-        }
-    }
-
-    let mut surface_indices = HashMap::<String, Vec<u32>>::new();
+    let cell_size_world = grid.cell_size_world_units();
+    let absolute_origin = grid.origin_absolute_world_units();
+    let chunk_origin_x = absolute_origin.x + data.start_cell[0] as f64 * cell_size_world;
+    let chunk_origin_z = absolute_origin.z + data.start_cell[1] as f64 * cell_size_world;
+    let base_height = parameters.base_height_m;
+    let mut groups = HashMap::<String, TerrainMeshBuffers>::new();
+    let mut collider_positions = Vec::with_capacity(128 * 128 * 4);
     let mut collider_indices = Vec::with_capacity(128 * 128 * 6);
-    for z in 0..128 {
-        for x in 0..128 {
+
+    for z in 0..128_usize {
+        for x in 0..128_usize {
             let cell_x = data.start_cell[0] + x as i64;
             let cell_z = data.start_cell[1] + z as i64;
+            let cell = [cell_x, cell_z];
+            let excavation = block_world.excavation_depth(cell_x, cell_z);
+            let overlay_height = block_world.column_height(cell_x, cell_z, config);
+            let surface_offset = -excavation + overlay_height;
             let biome = &parameters.biomes[data.biome_sample(x, z)];
-            let excavated_depth = block_world.excavation_depth(cell_x, cell_z);
             let generated_block_id = if data.material_sample(x, z) == 1
-                || excavated_depth >= data.soil_depth_sample(x, z)
+                || excavation >= data.soil_depth_sample(x, z)
             {
                 biome.rock_block_id.as_str()
             } else {
@@ -505,60 +554,398 @@ fn build_terrain_meshes(
                 .top_block_id(cell_x, cell_z)
                 .filter(|id| config.blocks.blocks.contains_key(*id))
                 .unwrap_or(generated_block_id);
-            let first = (z * 129 + x) as u32;
-            let next_z = first + 129;
-            let next_x = first + 1;
-            let diagonal = next_z + 1;
-            let triangles = [first, next_z, next_x, next_x, next_z, diagonal];
-            collider_indices.extend_from_slice(&triangles);
-            surface_indices
-                .entry(block_id.to_owned())
-                .or_default()
-                .extend_from_slice(&triangles);
+
+            let positions = [
+                terrain_vertex_position(data, x, z, surface_offset, base_height, cell_size),
+                terrain_vertex_position(data, x, z + 1, surface_offset, base_height, cell_size),
+                terrain_vertex_position(data, x + 1, z, surface_offset, base_height, cell_size),
+                terrain_vertex_position(data, x + 1, z + 1, surface_offset, base_height, cell_size),
+            ];
+            let frames = [
+                terrain_vertex_frame(data, x, z, cell_size),
+                terrain_vertex_frame(data, x, z + 1, cell_size),
+                terrain_vertex_frame(data, x + 1, z, cell_size),
+                terrain_vertex_frame(data, x + 1, z + 1, cell_size),
+            ];
+            let normals = frames.map(|frame| frame.0);
+            let tangents = frames.map(|frame| frame.1);
+            let texture_scale = block_texture_scale(config, block_id);
+            let uvs = [
+                world_aligned_uv(chunk_origin_x, chunk_origin_z, x as f64 * cell_size_world, z as f64 * cell_size_world, texture_scale),
+                world_aligned_uv(chunk_origin_x, chunk_origin_z, x as f64 * cell_size_world, (z + 1) as f64 * cell_size_world, texture_scale),
+                world_aligned_uv(chunk_origin_x, chunk_origin_z, (x + 1) as f64 * cell_size_world, z as f64 * cell_size_world, texture_scale),
+                world_aligned_uv(chunk_origin_x, chunk_origin_z, (x + 1) as f64 * cell_size_world, (z + 1) as f64 * cell_size_world, texture_scale),
+            ];
+            groups.entry(block_id.to_owned()).or_default().push_quad(
+                positions,
+                normals,
+                tangents,
+                uvs,
+                QuadWinding::Up,
+            );
+            append_collider_quad(
+                &mut collider_positions,
+                &mut collider_indices,
+                positions,
+                QuadWinding::Up,
+            );
+
+            // Emit each undirected edge once: the west/south cell owns its +X/+Z boundary.
+            // A neighboring chunk's sample halo supplies the exact shared edge heights, while
+            // the outside face's biome profile is sampled deterministically from absolute space.
+            let east_cell = [cell_x + 1, cell_z];
+            let east_excavation = block_world.excavation_depth(east_cell[0], east_cell[1]);
+            let east_overlay = block_world.column_height(east_cell[0], east_cell[1], config);
+            append_boundary_wall(
+                TerrainCellEdge::PositiveX,
+                cell,
+                east_cell,
+                excavation,
+                surface_offset,
+                east_excavation,
+                -east_excavation + east_overlay,
+                data,
+                block_world,
+                config,
+                grid,
+                parameters,
+                chunk_origin_x,
+                chunk_origin_z,
+                &mut groups,
+                &mut collider_positions,
+                &mut collider_indices,
+            );
+
+            let north_cell = [cell_x, cell_z + 1];
+            let north_excavation = block_world.excavation_depth(north_cell[0], north_cell[1]);
+            let north_overlay = block_world.column_height(north_cell[0], north_cell[1], config);
+            append_boundary_wall(
+                TerrainCellEdge::PositiveZ,
+                cell,
+                north_cell,
+                excavation,
+                surface_offset,
+                north_excavation,
+                -north_excavation + north_overlay,
+                data,
+                block_world,
+                config,
+                grid,
+                parameters,
+                chunk_origin_x,
+                chunk_origin_z,
+                &mut groups,
+                &mut collider_positions,
+                &mut collider_indices,
+            );
         }
     }
 
     let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
     let mut collider = Mesh::new(PrimitiveTopology::TriangleList, usage);
-    collider.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
+    collider.insert_attribute(Mesh::ATTRIBUTE_POSITION, collider_positions);
     collider.insert_indices(Indices::U32(collider_indices));
 
     let mut surface_meshes = Vec::new();
-    let mut material_groups = surface_indices.into_iter().collect::<Vec<_>>();
+    let mut material_groups = groups.into_iter().collect::<Vec<_>>();
     material_groups.sort_by(|left, right| left.0.cmp(&right.0));
-    for (block_id, indices) in material_groups {
-        let texture_scale_m = config
-            .blocks
-            .blocks
-            .get(&block_id)
-            .map_or(1.0, |definition| definition.textures.texture_scale_m);
-        let mut uvs = Vec::with_capacity(129 * 129);
-        let absolute_origin = grid.origin_absolute_world_units();
-        let cell_size = grid.cell_size_world_units();
-        let chunk_origin_x = absolute_origin.x + data.start_cell[0] as f64 * cell_size;
-        let chunk_origin_z = absolute_origin.z + data.start_cell[1] as f64 * cell_size;
-        for z in 0..=128 {
-            for x in 0..=128 {
-                uvs.push(world_aligned_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    x as f64 * cell_size,
-                    z as f64 * cell_size,
-                    texture_scale_m,
-                ));
-            }
-        }
-
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.clone());
-        mesh.insert_indices(Indices::U32(indices));
-        surface_meshes.push((block_id, mesh));
+    for (block_id, buffers) in material_groups {
+        surface_meshes.push((block_id, buffers.into_mesh(usage)));
     }
 
     (surface_meshes, collider)
+}
+
+fn terrain_vertex_position(
+    data: &TerrainChunkData,
+    vertex_x: usize,
+    vertex_z: usize,
+    surface_offset: f32,
+    base_height: f32,
+    cell_size: f32,
+) -> [f32; 3] {
+    [
+        vertex_x as f32 * cell_size,
+        data.height_sample(vertex_x + 1, vertex_z + 1) + surface_offset - base_height,
+        vertex_z as f32 * cell_size,
+    ]
+}
+
+fn terrain_vertex_frame(
+    data: &TerrainChunkData,
+    vertex_x: usize,
+    vertex_z: usize,
+    cell_size: f32,
+) -> ([f32; 3], [f32; 4]) {
+    let sample_x = vertex_x + 1;
+    let sample_z = vertex_z + 1;
+    let left = data.height_sample(sample_x - 1, sample_z);
+    let right = data.height_sample(sample_x + 1, sample_z);
+    let back = data.height_sample(sample_x, sample_z - 1);
+    let front = data.height_sample(sample_x, sample_z + 1);
+    let dhdx = (right - left) / (2.0 * cell_size);
+    let dhdz = (front - back) / (2.0 * cell_size);
+    let normal = Vec3::new(-dhdx, 1.0, -dhdz).normalize_or_zero();
+    let tangent = Vec3::new(1.0, dhdx, 0.0).normalize_or_zero();
+    (
+        normal.to_array(),
+        [tangent.x, tangent.y, tangent.z, -1.0],
+    )
+}
+
+fn block_texture_scale(config: &RuntimeConfig, block_id: &str) -> f32 {
+    config
+        .blocks
+        .blocks
+        .get(block_id)
+        .map_or(1.0, |definition| definition.textures.texture_scale_m)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_boundary_wall(
+    edge: TerrainCellEdge,
+    current_cell: [i64; 2],
+    neighbor_cell: [i64; 2],
+    current_excavation: f32,
+    current_offset: f32,
+    neighbor_excavation: f32,
+    neighbor_offset: f32,
+    data: &TerrainChunkData,
+    block_world: &BlockWorld,
+    config: &RuntimeConfig,
+    grid: GridSpec,
+    parameters: &TerrainParameters<'_>,
+    chunk_origin_x: f64,
+    chunk_origin_z: f64,
+    groups: &mut HashMap<String, TerrainMeshBuffers>,
+    collider_positions: &mut Vec<[f32; 3]>,
+    collider_indices: &mut Vec<u32>,
+) {
+    if (current_offset - neighbor_offset).abs() <= 1.0e-4 {
+        return;
+    }
+    let (high_cell, high_excavation, low_offset, high_offset, high_is_current) =
+        if current_offset > neighbor_offset {
+            (
+                current_cell,
+                current_excavation,
+                neighbor_offset,
+                current_offset,
+                true,
+            )
+        } else {
+            (
+                neighbor_cell,
+                neighbor_excavation,
+                current_offset,
+                neighbor_offset,
+                false,
+            )
+        };
+
+    let geology = terrain_cell_geology(data, high_cell, grid, parameters);
+    let biome = &parameters.biomes[geology.biome_index];
+    let overlay_layers = block_world.column(high_cell[0], high_cell[1]).unwrap_or(&[]);
+    let segments = geological_sidewall_segments(
+        low_offset,
+        high_offset,
+        high_excavation,
+        overlay_layers,
+        &config.blocks.blocks,
+        geology.soil_depth_m,
+        geology.naturally_exposed_rock,
+        &biome.surface_block_id,
+        &biome.rock_block_id,
+    );
+    if segments.is_empty() {
+        return;
+    }
+
+    let local_x = (current_cell[0] - data.start_cell[0]) as usize;
+    let local_z = (current_cell[1] - data.start_cell[1]) as usize;
+    let (start, end, base_start, base_end, along_start, along_end, normal, tangent, handedness, winding) =
+        match edge {
+            TerrainCellEdge::PositiveX => {
+                let start_z = local_z as f32 * grid.cell_size_world_units() as f32;
+                let end_z = (local_z + 1) as f32 * grid.cell_size_world_units() as f32;
+                let sign = if high_is_current { 1.0 } else { -1.0 };
+                (
+                    [((local_x + 1) as f32 * grid.cell_size_world_units() as f32), 0.0, start_z],
+                    [((local_x + 1) as f32 * grid.cell_size_world_units() as f32), 0.0, end_z],
+                    data.height_sample(local_x + 2, local_z + 1),
+                    data.height_sample(local_x + 2, local_z + 2),
+                    chunk_origin_z + local_z as f64 * grid.cell_size_world_units(),
+                    chunk_origin_z + (local_z + 1) as f64 * grid.cell_size_world_units(),
+                    Vec3::X * sign,
+                    Vec3::Z,
+                    -sign,
+                    if sign > 0.0 { QuadWinding::PositiveX } else { QuadWinding::NegativeX },
+                )
+            }
+            TerrainCellEdge::PositiveZ => {
+                let start_x = local_x as f32 * grid.cell_size_world_units() as f32;
+                let end_x = (local_x + 1) as f32 * grid.cell_size_world_units() as f32;
+                let sign = if high_is_current { 1.0 } else { -1.0 };
+                (
+                    [start_x, 0.0, ((local_z + 1) as f32 * grid.cell_size_world_units() as f32)],
+                    [end_x, 0.0, ((local_z + 1) as f32 * grid.cell_size_world_units() as f32)],
+                    data.height_sample(local_x + 1, local_z + 2),
+                    data.height_sample(local_x + 2, local_z + 2),
+                    chunk_origin_x + local_x as f64 * grid.cell_size_world_units(),
+                    chunk_origin_x + (local_x + 1) as f64 * grid.cell_size_world_units(),
+                    Vec3::Z * sign,
+                    Vec3::X,
+                    sign,
+                    if sign > 0.0 { QuadWinding::PositiveZ } else { QuadWinding::NegativeZ },
+                )
+            }
+        };
+
+    for (block_id, bottom_offset, top_offset) in segments {
+        let bottom_start_y = base_start + bottom_offset - parameters.base_height_m;
+        let bottom_end_y = base_end + bottom_offset - parameters.base_height_m;
+        let top_start_y = base_start + top_offset - parameters.base_height_m;
+        let top_end_y = base_end + top_offset - parameters.base_height_m;
+        let quad = [
+            [start[0], bottom_start_y, start[2]],
+            [end[0], bottom_end_y, end[2]],
+            [start[0], top_start_y, start[2]],
+            [end[0], top_end_y, end[2]],
+        ];
+        let normal_array = normal.to_array();
+        let tangent_array = [tangent.x, tangent.y, tangent.z, handedness];
+        let normals = [normal_array; 4];
+        let tangents = [tangent_array; 4];
+        let texture_scale = block_texture_scale(config, &block_id);
+        let uvs = [
+            world_aligned_wall_uv(along_start, f64::from(base_start + bottom_offset), texture_scale),
+            world_aligned_wall_uv(along_end, f64::from(base_end + bottom_offset), texture_scale),
+            world_aligned_wall_uv(along_start, f64::from(base_start + top_offset), texture_scale),
+            world_aligned_wall_uv(along_end, f64::from(base_end + top_offset), texture_scale),
+        ];
+        groups.entry(block_id).or_default().push_quad(
+            quad,
+            normals,
+            tangents,
+            uvs,
+            winding,
+        );
+        append_collider_quad(collider_positions, collider_indices, quad, winding);
+    }
+
+}
+
+fn terrain_cell_geology(
+    data: &TerrainChunkData,
+    cell: [i64; 2],
+    grid: GridSpec,
+    parameters: &TerrainParameters<'_>,
+) -> generation::SurfaceGeology {
+    let local_x = cell[0] - data.start_cell[0];
+    let local_z = cell[1] - data.start_cell[1];
+    if (0..CHUNK_CELLS).contains(&local_x) && (0..CHUNK_CELLS).contains(&local_z) {
+        let x = local_x as usize;
+        let z = local_z as usize;
+        return generation::SurfaceGeology {
+            biome_index: data.biome_sample(x, z),
+            naturally_exposed_rock: data.material_sample(x, z) == 1,
+            soil_depth_m: data.soil_depth_sample(x, z),
+        };
+    }
+
+    let origin = grid.origin_absolute_world_units();
+    let cell_size = grid.cell_size_world_units();
+    let world_x = origin.x + cell[0] as f64 * cell_size + cell_size * 0.5;
+    let world_z = origin.z + cell[1] as f64 * cell_size + cell_size * 0.5;
+    generation::sample_surface_geology(parameters, world_x, world_z, cell_size)
+}
+
+fn geological_sidewall_segments(
+    low_offset: f32,
+    high_offset: f32,
+    high_excavation: f32,
+    overlay_layers: &[BlockParcel],
+    block_definitions: &HashMap<String, crate::config::schema::BlockDefinition>,
+    soil_depth_m: f32,
+    naturally_exposed_rock: bool,
+    soil_block_id: &str,
+    rock_block_id: &str,
+) -> Vec<(String, f32, f32)> {
+    if !low_offset.is_finite()
+        || !high_offset.is_finite()
+        || !high_excavation.is_finite()
+        || !soil_depth_m.is_finite()
+        || high_offset <= low_offset
+    {
+        return Vec::new();
+    }
+
+    let mut segments = Vec::new();
+    let floor_offset = -high_excavation;
+    let geology_top = high_offset.min(floor_offset);
+    if geology_top > low_offset {
+        if naturally_exposed_rock {
+            segments.push((rock_block_id.to_owned(), low_offset, geology_top));
+        } else {
+            let rock_boundary_offset = -soil_depth_m;
+            let rock_top = geology_top.min(rock_boundary_offset);
+            if rock_top > low_offset {
+                segments.push((rock_block_id.to_owned(), low_offset, rock_top));
+            }
+            let soil_bottom = low_offset.max(rock_boundary_offset);
+            if geology_top > soil_bottom {
+                segments.push((soil_block_id.to_owned(), soil_bottom, geology_top));
+            }
+        }
+    }
+
+    let mut layer_bottom = floor_offset;
+    for parcel in overlay_layers {
+        let Some(definition) = block_definitions.get(&parcel.block_id) else {
+            continue;
+        };
+        if !parcel.mass_units.is_finite()
+            || parcel.mass_units <= 0.0
+            || !definition.mass_per_placement.is_finite()
+            || definition.mass_per_placement <= 0.0
+            || !definition.height_per_placement_m.is_finite()
+            || definition.height_per_placement_m <= 0.0
+        {
+            continue;
+        }
+        let layer_height = definition.height_per_placement_m
+            * (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
+        if !layer_height.is_finite() || layer_height <= 0.0 {
+            continue;
+        }
+        let layer_top = layer_bottom + layer_height;
+        let clipped_bottom = low_offset.max(layer_bottom);
+        let clipped_top = high_offset.min(layer_top);
+        if clipped_top > clipped_bottom {
+            segments.push((parcel.block_id.clone(), clipped_bottom, clipped_top));
+        }
+        layer_bottom = layer_top;
+    }
+
+    segments.sort_by(|left, right| {
+        left.1
+            .total_cmp(&right.1)
+            .then_with(|| left.2.total_cmp(&right.2))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    segments
+}
+
+fn world_aligned_wall_uv(along_world: f64, world_y: f64, texture_scale_m: f32) -> [f32; 2] {
+    let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
+        f64::from(texture_scale_m)
+    } else {
+        1.0
+    };
+    [
+        along_world.rem_euclid(period) as f32,
+        world_y.rem_euclid(period) as f32,
+    ]
 }
 
 /// Return unwrapped local UV distances in metres. Only the chunk origin is reduced modulo
@@ -581,45 +968,6 @@ fn world_aligned_uv(
         (chunk_origin_x.rem_euclid(period) + local_x) as f32,
         (chunk_origin_z.rem_euclid(period) + local_z) as f32,
     ]
-}
-
-fn averaged_vertex_excavation(
-    data: &TerrainChunkData,
-    sample_x: usize,
-    sample_z: usize,
-    block_world: &BlockWorld,
-) -> f32 {
-    // Match the vertex's four adjacent faces so neighboring excavations form one continuous
-    // surface and normals remain stable across chunk edges.
-    let cell_x = data.start_cell[0] + sample_x as i64 - 2;
-    let cell_z = data.start_cell[1] + sample_z as i64 - 2;
-    let depths = [
-        block_world.excavation_depth(cell_x, cell_z),
-        block_world.excavation_depth(cell_x + 1, cell_z),
-        block_world.excavation_depth(cell_x, cell_z + 1),
-        block_world.excavation_depth(cell_x + 1, cell_z + 1),
-    ];
-    depths.iter().sum::<f32>() * 0.25
-}
-
-fn averaged_vertex_overlay(
-    data: &TerrainChunkData,
-    sample_x: usize,
-    sample_z: usize,
-    block_world: &BlockWorld,
-    config: &RuntimeConfig,
-) -> f32 {
-    // A heightfield vertex is shared by four face cells. Average their added material heights
-    // to avoid cracks and preserve a continuous normal field across deposited block boundaries.
-    let cell_x = data.start_cell[0] + sample_x as i64 - 2;
-    let cell_z = data.start_cell[1] + sample_z as i64 - 2;
-    let heights = [
-        block_world.column_height(cell_x, cell_z, config),
-        block_world.column_height(cell_x + 1, cell_z, config),
-        block_world.column_height(cell_x, cell_z + 1, config),
-        block_world.column_height(cell_x + 1, cell_z + 1, config),
-    ];
-    heights.iter().sum::<f32>() * 0.25
 }
 
 #[cfg(test)]
@@ -744,4 +1092,96 @@ mod tests {
     fn chunk_world_size_is_exactly_thirty_two_metres() {
         assert_eq!(CHUNK_CELLS as f64 * 0.25, 32.0);
     }
+    #[test]
+    fn excavation_sidewalls_split_soil_and_rock_at_the_profile_boundary() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let segments = geological_sidewall_segments(
+            -2.0,
+            0.0,
+            0.0,
+            &[],
+            &catalog.blocks,
+            1.5,
+            false,
+            "dirt",
+            "stone",
+        );
+        assert_eq!(
+            segments,
+            vec![
+                ("stone".to_owned(), -2.0, -1.5),
+                ("dirt".to_owned(), -1.5, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn naturally_exposed_sidewalls_remain_rock_through_the_full_cut_depth() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let segments = geological_sidewall_segments(
+            -3.0,
+            0.0,
+            0.0,
+            &[],
+            &catalog.blocks,
+            2.0,
+            true,
+            "dirt",
+            "stone",
+        );
+        assert_eq!(segments, vec![("stone".to_owned(), -3.0, 0.0)]);
+    }
+
+    #[test]
+    fn overlay_sidewalls_retain_each_data_driven_parcel_material() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let overlays = [
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.25,
+            },
+            BlockParcel {
+                block_id: "stone".to_owned(),
+                mass_units: 0.25,
+            },
+        ];
+        let segments = geological_sidewall_segments(
+            0.1,
+            0.425,
+            0.0,
+            &overlays,
+            &catalog.blocks,
+            2.0,
+            false,
+            "dirt",
+            "stone",
+        );
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].0, "dirt");
+        assert!((segments[0].1 - 0.1).abs() < 1.0e-6);
+        assert!((segments[0].2 - 0.175).abs() < 1.0e-6);
+        assert_eq!(segments[1].0, "stone");
+        assert!((segments[1].1 - 0.175).abs() < 1.0e-6);
+        assert!((segments[1].2 - 0.425).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn sidewall_winding_faces_the_low_column_without_reversing_top_faces() {
+        let a = Vec3::ZERO;
+        let bottom_end = Vec3::Z;
+        let top_start = Vec3::Y;
+        let positive_x = (top_start - a).cross(bottom_end - a);
+        let negative_x = (bottom_end - a).cross(top_start - a);
+        let top_positive_y = Vec3::Z.cross(Vec3::X);
+        assert!(positive_x.dot(Vec3::X) > 0.0);
+        assert!(negative_x.dot(-Vec3::X) > 0.0);
+        assert!(top_positive_y.dot(Vec3::Y) > 0.0);
+        assert_eq!(QuadWinding::PositiveX.indices(), [0, 2, 1, 1, 2, 3]);
+        assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
+    }
+
+
 }

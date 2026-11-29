@@ -123,28 +123,17 @@ pub(super) fn generate_chunk(
         for x in 0..FACE_EDGE {
             let world_x = origin.x + (start_x + x as i64) as f64 * cell_size + cell_size * 0.5;
             let world_z = origin.z + (start_z + z as i64) as f64 * cell_size + cell_size * 0.5;
-            let h00 = heights[(z + 1) * SAMPLE_EDGE + x + 1];
-            let h10 = heights[(z + 1) * SAMPLE_EDGE + x + 2];
-            let h01 = heights[(z + 2) * SAMPLE_EDGE + x + 1];
-            let h11 = heights[(z + 2) * SAMPLE_EDGE + x + 2];
-            let slope_x = ((h10 + h11) - (h00 + h01)) / (2.0 * cell_size as f32);
-            let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size as f32);
-            let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
-            let surface_height = (h00 + h10 + h01 + h11) * 0.25;
-            let climate = climate_fields(&parameters, world_x, world_z, surface_height);
-            let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
-            let (rock, soil_depth) = exposed_rock(
-                &parameters,
-                world_x,
-                world_z,
-                surface_height,
-                slope,
-                climate,
-            );
+            let samples = [
+                heights[(z + 1) * SAMPLE_EDGE + x + 1],
+                heights[(z + 1) * SAMPLE_EDGE + x + 2],
+                heights[(z + 2) * SAMPLE_EDGE + x + 1],
+                heights[(z + 2) * SAMPLE_EDGE + x + 2],
+            ];
+            let geology = surface_geology_from_samples(&parameters, world_x, world_z, samples, cell_size);
             let index = z * FACE_EDGE + x;
-            biome_indices[index] = biome_index as u8;
-            surface_materials[index] = u8::from(rock);
-            soil_depths_m[index] = soil_depth;
+            biome_indices[index] = geology.biome_index as u8;
+            surface_materials[index] = u8::from(geology.naturally_exposed_rock);
+            soil_depths_m[index] = geology.soil_depth_m;
         }
     }
 
@@ -156,6 +145,60 @@ pub(super) fn generate_chunk(
         surface_materials,
         soil_depths_m,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SurfaceGeology {
+    pub biome_index: usize,
+    pub naturally_exposed_rock: bool,
+    pub soil_depth_m: f32,
+}
+
+/// Sample a face-centred geology profile outside a resident chunk, using the same four-corner
+/// slope and climate inputs as the asynchronous chunk generator.
+pub(super) fn sample_surface_geology(
+    parameters: &TerrainParameters<'_>,
+    world_x: f64,
+    world_z: f64,
+    cell_size_m: f64,
+) -> SurfaceGeology {
+    let half_cell = cell_size_m * 0.5;
+    let samples = [
+        terrain_height(parameters, world_x - half_cell, world_z - half_cell),
+        terrain_height(parameters, world_x + half_cell, world_z - half_cell),
+        terrain_height(parameters, world_x - half_cell, world_z + half_cell),
+        terrain_height(parameters, world_x + half_cell, world_z + half_cell),
+    ];
+    surface_geology_from_samples(parameters, world_x, world_z, samples, cell_size_m)
+}
+
+fn surface_geology_from_samples(
+    parameters: &TerrainParameters<'_>,
+    world_x: f64,
+    world_z: f64,
+    samples: [f32; 4],
+    cell_size_m: f64,
+) -> SurfaceGeology {
+    let [h00, h10, h01, h11] = samples;
+    let slope_x = ((h10 + h11) - (h00 + h01)) / (2.0 * cell_size_m as f32);
+    let slope_z = ((h01 + h11) - (h00 + h10)) / (2.0 * cell_size_m as f32);
+    let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
+    let surface_height = (h00 + h10 + h01 + h11) * 0.25;
+    let climate = climate_fields(parameters, world_x, world_z, surface_height);
+    let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
+    let (naturally_exposed_rock, soil_depth_m) = exposed_rock(
+        parameters,
+        world_x,
+        world_z,
+        surface_height,
+        slope,
+        climate,
+    );
+    SurfaceGeology {
+        biome_index,
+        naturally_exposed_rock,
+        soil_depth_m,
+    }
 }
 
 pub(crate) fn sample_surface_height(
@@ -186,26 +229,9 @@ pub(crate) fn sample_surface_block_id(
         return None;
     }
 
-    let surface_height = terrain_height(&parameters, world_x, world_z);
-    let before_x = terrain_height(&parameters, world_x - cell_size_m, world_z);
-    let after_x = terrain_height(&parameters, world_x + cell_size_m, world_z);
-    let before_z = terrain_height(&parameters, world_x, world_z - cell_size_m);
-    let after_z = terrain_height(&parameters, world_x, world_z + cell_size_m);
-    let slope_x = (after_x - before_x) / (2.0 * cell_size_m as f32);
-    let slope_z = (after_z - before_z) / (2.0 * cell_size_m as f32);
-    let slope = (slope_x * slope_x + slope_z * slope_z).sqrt();
-    let climate = climate_fields(&parameters, world_x, world_z, surface_height);
-    let biome_index = choose_biome_index(&parameters.biomes, climate.0, climate.1);
-    let biome = &parameters.biomes[biome_index];
-    let (naturally_exposed_rock, soil_depth_m) = exposed_rock(
-        &parameters,
-        world_x,
-        world_z,
-        surface_height,
-        slope,
-        climate,
-    );
-    let block_id = if naturally_exposed_rock || excavation_depth_m >= soil_depth_m {
+    let geology = sample_surface_geology(&parameters, world_x, world_z, cell_size_m);
+    let biome = &parameters.biomes[geology.biome_index];
+    let block_id = if geology.naturally_exposed_rock || excavation_depth_m >= geology.soil_depth_m {
         &biome.rock_block_id
     } else {
         &biome.surface_block_id
@@ -864,4 +890,23 @@ mod tests {
         let b = terrain_height(&p, x + 0.25, -82_000_000.125);
         assert_ne!(a, b);
     }
+    #[test]
+    fn independent_face_geology_sampler_matches_generated_chunk_profiles() {
+        let grid = GridSpec::new(0.25, DVec3::ZERO).unwrap();
+        let p = params();
+        let data = generate_chunk([0, 0], p.clone(), grid).unwrap();
+        let cell_x = 43_usize;
+        let cell_z = 77_usize;
+        let world_x = (cell_x as f64 + 0.5) * grid.cell_size_world_units();
+        let world_z = (cell_z as f64 + 0.5) * grid.cell_size_world_units();
+        let sampled = sample_surface_geology(&p, world_x, world_z, grid.cell_size_world_units());
+        assert_eq!(sampled.biome_index, data.biome_sample(cell_x, cell_z));
+        assert_eq!(
+            sampled.naturally_exposed_rock,
+            data.material_sample(cell_x, cell_z) == 1
+        );
+        assert!((sampled.soil_depth_m - data.soil_depth_sample(cell_x, cell_z)).abs() < 1.0e-4);
+    }
+
+
 }
