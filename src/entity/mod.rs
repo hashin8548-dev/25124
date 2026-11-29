@@ -12,7 +12,7 @@ use avian3d::{
         MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody, SpatialQueryFilter,
     },
 };
-use bevy::{math::Mat4, prelude::*};
+use bevy::{math::{DVec3, Mat4}, prelude::*};
 use serde::Deserialize;
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
     config::RuntimeConfig,
     engine::AppMode,
     ui::MenuState,
+    world::WorldOrigin,
 };
 
 #[derive(Component)]
@@ -140,9 +141,9 @@ impl Default for FollowCameraSettings {
     fn default() -> Self {
         Self {
             shoulder_offset_m: 0.42,
-            height_m: 1.15,
+            height_m: 0.30,
             distance_m: 3.75,
-            target_height_m: 1.45,
+            target_height_m: 1.35,
             fov_degrees: 76.0,
             position_smoothing: 12.0,
         }
@@ -327,9 +328,9 @@ impl Default for RootMotionSettings {
         Self {
             root_bone: "Root".to_owned(),
             rig_space_rotation_degrees_xyz: [-90.0, 0.0, 0.0],
-            foot_bones: vec!["Leg_L".to_owned(), "Leg_R".to_owned()],
+            foot_bones: vec!["Knee_L".to_owned(), "Knee_R".to_owned()],
             infer_for_clips: vec!["walk".to_owned(), "run".to_owned()],
-            forward_axis: [0.0, 0.0, 1.0],
+            forward_axis: [0.0, 0.0, -1.0],
             up_axis: [0.0, 1.0, 0.0],
             synthesize_in_place: true,
             authored_root_threshold_m: 0.015,
@@ -365,7 +366,7 @@ impl Default for HeadAimSettings {
             max_pitch_down_degrees: 45.0,
             smoothing: 12.0,
             yaw_axis: [0.0, 1.0, 0.0],
-            pitch_axis: [-1.0, 0.0, 0.0],
+            pitch_axis: [1.0, 0.0, 0.0],
             bones: vec![
                 BoneAimWeight { name: "Torso".to_owned(), weight: 0.12 },
                 BoneAimWeight { name: "Chest".to_owned(), weight: 0.28 },
@@ -416,11 +417,11 @@ impl Default for ControllerConfig {
             bone("Chest", Some("Torso")),
             bone("Head", Some("Chest")),
             bone("Thigh_R", Some("Root")),
-            bone("Knee_R", Some("Thigh_R")),
-            bone("Leg_R", Some("Knee_R")),
+            bone("Leg_R", Some("Thigh_R")),
+            bone("Knee_R", Some("Leg_R")),
             bone("Thigh_L", Some("Root")),
-            bone("Knee_L", Some("Thigh_L")),
-            bone("Leg_L", Some("Knee_L")),
+            bone("Leg_L", Some("Thigh_L")),
+            bone("Knee_L", Some("Leg_L")),
             bone("Shoulder_R", Some("Chest")),
             bone("Arm_R", Some("Shoulder_R")),
             bone("Elbow_R", Some("Arm_R")),
@@ -442,9 +443,9 @@ impl Default for ControllerConfig {
             visual("upper_arm_l", "Arm_L", PrimitiveShape::Capsule, [0.075, 0.23, 0.075], [0.0, 0.12, 0.0], [0.18, 0.30, 0.42, 1.0]),
             visual("forearm_l", "Elbow_L", PrimitiveShape::Capsule, [0.065, 0.22, 0.065], [0.0, 0.11, 0.0], [0.72, 0.60, 0.48, 1.0]),
             visual("thigh_r", "Thigh_R", PrimitiveShape::Capsule, [0.09, 0.25, 0.09], [0.0, -0.12, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("shin_r", "Knee_R", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
+            visual("shin_r", "Leg_R", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
             visual("thigh_l", "Thigh_L", PrimitiveShape::Capsule, [0.09, 0.25, 0.09], [0.0, -0.12, 0.0], [0.12, 0.18, 0.24, 1.0]),
-            visual("shin_l", "Knee_L", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
+            visual("shin_l", "Leg_L", PrimitiveShape::Capsule, [0.07, 0.23, 0.07], [0.0, 0.11, 0.0], [0.12, 0.18, 0.24, 1.0]),
         ];
         Self {
             schema_version: 1,
@@ -497,6 +498,7 @@ impl ControllerConfig {
             schema_version: file.schema_version,
             player: file.player,
             camera: file.camera,
+            crosshair: file.crosshair,
             input: file.input,
             locomotion: file.locomotion,
             root_motion: file.root_motion,
@@ -679,6 +681,11 @@ impl ControllerConfig {
         let parents: HashMap<&str, Option<&str>> = self.bones.iter()
             .map(|bone| (bone.name.as_str(), bone.parent.as_deref()))
             .collect();
+        let roots = self.bones.iter().filter(|bone| bone.parent.is_none()).collect::<Vec<_>>();
+        ensure!(
+            roots.len() == 1 && roots[0].name == self.root_motion.root_bone,
+            "the configured root bone must be the single hierarchy root"
+        );
         for bone in &self.bones {
             let mut seen = HashSet::new();
             let mut current = Some(bone.name.as_str());
@@ -687,6 +694,28 @@ impl ControllerConfig {
                 current = parents.get(name).copied().flatten();
             }
         }
+        for foot_name in &self.root_motion.foot_bones {
+            let mut current = Some(foot_name.as_str());
+            let mut descends_from_root = false;
+            while let Some(name) = current {
+                if name == self.root_motion.root_bone {
+                    descends_from_root = true;
+                    break;
+                }
+                current = parents.get(name).copied().flatten();
+            }
+            ensure!(
+                descends_from_root,
+                "root-motion foot bone '{}' must descend from '{}'",
+                foot_name,
+                self.root_motion.root_bone
+            );
+        }
+        let aim_weight_sum = self.head_aim.bones.iter().map(|bone| bone.weight).sum::<f32>();
+        ensure!(
+            !self.head_aim.bones.is_empty() && aim_weight_sum > 0.0 && aim_weight_sum <= 1.0001,
+            "head_aim bone weights must have a non-zero total no greater than 1"
+        );
         Ok(())
     }
 }
@@ -1198,6 +1227,7 @@ fn spawn_player(
     config: Res<ControllerConfig>,
     animations: Res<AnimationLibrary>,
     cameras: Query<&FreeFlyCamera>,
+    origin: Res<WorldOrigin>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -1218,13 +1248,11 @@ fn spawn_player(
             return;
         }
     }
-    let initial_yaw = cameras
-        .iter()
-        .next()
-        .map(|camera| camera.yaw_radians + std::f32::consts::PI)
-        .unwrap_or(std::f32::consts::PI);
+    let initial_yaw = cameras.iter().next().map(|camera| camera.yaw_radians).unwrap_or(0.0);
     let half_height = config.player.capsule_height_m * 0.5;
-    let spawn_feet = Vec3::from_array(config.player.spawn_position_m);
+    let spawn_feet = (DVec3::from_array(config.player.spawn_position_m.map(f64::from))
+        - origin.0)
+        .as_vec3();
     let player = commands.spawn((
         Name::new("Human Player"),
         PlayerCharacter,
@@ -1461,7 +1489,11 @@ fn update_player_controller(
         if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
             clock.clip = selected_clip.to_owned();
             clock.reverse = rule.reverse_playback;
-            clock.phase = if rule.reverse_playback { clip.duration } else { 0.0 };
+            clock.phase = if rule.reverse_playback {
+                clip.duration - 0.0001_f32.min(clip.duration * 0.001)
+            } else {
+                0.0
+            };
         }
         clock.track_camera_aim = rule.track_camera_aim;
 
@@ -1473,7 +1505,7 @@ fn update_player_controller(
 
         if moving {
             let travel_direction = (camera_forward * input.y + camera_right * input.x).normalize_or_zero();
-            let mut target_yaw = travel_direction.x.atan2(travel_direction.z);
+            let mut target_yaw = (-travel_direction.x).atan2(-travel_direction.z);
             if rule.face_opposite_travel {
                 target_yaw += std::f32::consts::PI;
             }
@@ -1488,7 +1520,7 @@ fn update_player_controller(
 
         let target_aim = if clock.track_camera_aim {
             Vec2::new(
-                shortest_angle(clock.body_yaw, camera_yaw + std::f32::consts::PI)
+                shortest_angle(clock.body_yaw, camera_yaw)
                     .clamp(-config.head_aim.max_yaw_degrees.to_radians(), config.head_aim.max_yaw_degrees.to_radians()),
                 camera_pitch.clamp(
                     -config.head_aim.max_pitch_down_degrees.to_radians(),
