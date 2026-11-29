@@ -1724,8 +1724,15 @@ enum HumanSmokeStage {
     AwaitAuthoredRig,
     Movement,
     MouseAim,
+    Collision,
     Verify,
 }
+
+const HUMAN_SMOKE_BARRIER_OFFSET_M: f32 = 0.85;
+const HUMAN_SMOKE_BARRIER_HALF_WIDTH_M: f32 = 1.25;
+const HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M: f32 = 1.5;
+const HUMAN_SMOKE_BARRIER_HALF_DEPTH_M: f32 = 0.10;
+const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
     app.insert_resource(HumanSmokeTest::default())
@@ -1796,6 +1803,7 @@ fn begin_human_smoke_movement(
 
 #[allow(clippy::too_many_arguments)]
 fn run_human_smoke_test(
+    mut commands: Commands,
     time: Res<Time>,
     config: Res<ControllerConfig>,
     runtime: Res<RuntimeConfig>,
@@ -2166,6 +2174,93 @@ fn run_human_smoke_test(
                 yaw_delta.to_degrees(),
                 pitch_delta.to_degrees(),
                 aim_error.to_degrees()
+            );
+
+            let barrier_rotation = Quat::from_rotation_y(camera.yaw_radians);
+            let barrier_forward = barrier_rotation * Vec3::NEG_Z;
+            let mut barrier_translation =
+                player_transform.translation + barrier_forward * HUMAN_SMOKE_BARRIER_OFFSET_M;
+            barrier_translation.y = HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M;
+            commands.spawn((
+                Name::new("Human smoke-test collision barrier"),
+                RigidBody::Static,
+                Collider::cuboid(
+                    HUMAN_SMOKE_BARRIER_HALF_WIDTH_M,
+                    HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M,
+                    HUMAN_SMOKE_BARRIER_HALF_DEPTH_M,
+                ),
+                Transform {
+                    translation: barrier_translation,
+                    rotation: barrier_rotation,
+                    ..default()
+                },
+                GlobalTransform::default(),
+            ));
+
+            state.movement_start = Some(player_transform.translation);
+            keys.press(KeyCode::KeyW);
+            state.stage = HumanSmokeStage::Collision;
+            state.stage_elapsed = 0.0;
+        }
+        HumanSmokeStage::Collision => {
+            if clock.clip != config.locomotion.walk_clip || clock.reverse {
+                if state.stage_elapsed > 3.0 {
+                    report_human_smoke_failure(
+                        "collision-barrier test did not enter forward walking",
+                        &mut exit,
+                    );
+                }
+                return;
+            }
+            if state.stage_elapsed < 1.25 {
+                return;
+            }
+            keys.release(KeyCode::KeyW);
+
+            let Some(start) = state.movement_start else {
+                report_human_smoke_failure(
+                    "collision-barrier test did not record its starting transform",
+                    &mut exit,
+                );
+                return;
+            };
+            let horizontal_delta = Vec2::new(
+                player_transform.translation.x - start.x,
+                player_transform.translation.z - start.z,
+            );
+            let distance = horizontal_delta.length();
+            let Some((_, camera)) = cameras.iter().next() else {
+                report_human_smoke_failure(
+                    "third-person camera was not present during collision verification",
+                    &mut exit,
+                );
+                return;
+            };
+            let expected_travel =
+                (Quat::from_rotation_y(camera.yaw_radians) * Vec3::NEG_Z).normalize_or_zero();
+            let actual_travel =
+                Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.y).normalize_or_zero();
+            let travel_alignment = actual_travel.dot(expected_travel);
+            let maximum_allowed_distance = (HUMAN_SMOKE_BARRIER_OFFSET_M
+                - HUMAN_SMOKE_BARRIER_HALF_DEPTH_M
+                - config.player.capsule_radius_m
+                + HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M)
+                .min(state.walk_distance_m * 0.5);
+            if distance < 0.05
+                || distance > maximum_allowed_distance
+                || travel_alignment < 0.80
+            {
+                report_human_smoke_failure(
+                    &format!(
+                        "animation root motion was not constrained by the static barrier (distance={distance:.3}, maximum={maximum_allowed_distance:.3}, alignment={travel_alignment:.3})"
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
+            println!(
+                "HUMAN_SMOKE_STAGE=collision_barrier distance_m={distance:.3} max_distance_m={maximum_allowed_distance:.3} travel_alignment={travel_alignment:.3}"
             );
             state.stage = HumanSmokeStage::Verify;
             state.stage_elapsed = 0.0;
