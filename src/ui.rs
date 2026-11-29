@@ -2757,9 +2757,13 @@ fn handle_create_world(
         }
     };
     selected.paths.project_root = project_root.clone();
-    selected.engine.camera.spawn_position_m = [0.0, 112.0, 0.0];
+    // Spawn relative to the generated surface instead of a fixed altitude. The previous
+    // 112 m spawn and shallow pitch placed the initial view far above the near-field terrain.
+    let spawn_surface_height =
+        crate::terrain::sample_surface_height(&selected, 0.0, 0.0).unwrap_or(24.0);
+    selected.engine.camera.spawn_position_m = [0.0, (spawn_surface_height + 32.0) as f32, 0.0];
     selected.engine.camera.yaw_degrees = -135.0;
-    selected.engine.camera.pitch_degrees = -36.0;
+    selected.engine.camera.pitch_degrees = -50.0;
     apply_user_preferences(&mut selected, &menu_state.preferences);
 
     let selected_state =
