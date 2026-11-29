@@ -529,11 +529,15 @@ fn complete_texture_loads(
                 )))
             }
             Some(_) => {
-                warn!("Block '{id}' occlusion map must be a matching linear RGBA8 image; omitting AO");
+                warn!(
+                    "Block '{id}' occlusion map must be a matching linear RGBA8 image; omitting AO"
+                );
                 None
             }
             None if handles.occlusion.is_some() => {
-                warn!("Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO");
+                warn!(
+                    "Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO"
+                );
                 None
             }
             None => None,
