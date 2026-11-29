@@ -8,7 +8,7 @@
       0
     ],
     "fixed_hz": 120,
-    "substeps": 16,
+    "substeps": 6,
     "restitution_threshold_m_s": 1,
     "restitution_iterations": 16,
     "contact_damping_ratio": 10,
@@ -50,7 +50,7 @@
     "unload_radius_chunks": 3,
     "object_chunk_size_m": 16,
     "max_parallel_chunk_loads": 2,
-    "max_chunk_spawns_per_frame": 2,
+    "max_chunk_spawns_per_frame": 1,
     "greedy_meshing_enabled": true,
     "lod_enabled": true,
     "lod_near_distance_chunks": 1,
