@@ -81,7 +81,7 @@ pub(in crate::environment) fn update_cloud_render_settings(
             weather.storm_activity.clamp(0.0, 1.0),
             weather.precipitation.clamp(0.0, 1.0),
         );
-        settings.cloud_world_offset_max_distance = stable_offset.extend(100_000.0);
+        settings.cloud_world_offset_max_distance = stable_offset.extend(perspective.far);
     }
 }
 
