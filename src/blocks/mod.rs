@@ -697,9 +697,7 @@ fn interact_with_terrain(
         };
         let active_block_id = world.active_block_id.clone();
         world.deposit(coordinate, &definition, &active_block_id);
-    } else if removing
-        && let Some(removed) = world.remove_top(coordinate, &config.blocks.blocks)
-    {
+    } else if removing && let Some(removed) = world.remove_top(coordinate, &config.blocks.blocks) {
         let block_id = removed.block_id.clone();
         let mass_units = removed.mass_units;
         world.add_to_inventory(removed);
