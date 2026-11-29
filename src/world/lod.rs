@@ -12,8 +12,8 @@ use crate::{
     camera::FreeFlyCamera,
     config::{RuntimeConfig, WorldGeneration},
     engine::AppMode,
-    physics::DestructionJournal,
     grid::{GridRegionCoord, GridSpec},
+    physics::DestructionJournal,
     world::{WorldOrigin, generation::PLATFORM_COMPONENT, parse_voxel_instance_id},
 };
 
@@ -59,7 +59,11 @@ pub(super) fn update_chunk_lod(
 
     let streaming = &config.engine.streaming;
     let camera_absolute = world_origin.0 + camera_transform.translation.as_dvec3();
-    let camera_forward = camera_transform.forward().as_vec3().as_dvec3().normalize_or_zero();
+    let camera_forward = camera_transform
+        .forward()
+        .as_vec3()
+        .as_dvec3()
+        .normalize_or_zero();
     let (viewport_height_px, tan_half_fov_y, near_clip_m) = match projection {
         Projection::Perspective(perspective) => {
             let viewport_height = camera
@@ -91,10 +95,14 @@ pub(super) fn update_chunk_lod(
 
     if config.is_changed() || *effective_region_size_m <= 0.0 {
         selection_cache.clear();
-        let maximum_authored_chunk_extent_m = config.chunks.iter().map(|chunk| {
-            chunk.dimensions.iter().copied().max().unwrap_or(0) as f64
-                * f64::from(chunk.voxel_size_m)
-        }).fold(0.0_f64, f64::max);
+        let maximum_authored_chunk_extent_m = config
+            .chunks
+            .iter()
+            .map(|chunk| {
+                chunk.dimensions.iter().copied().max().unwrap_or(0) as f64
+                    * f64::from(chunk.voxel_size_m)
+            })
+            .fold(0.0_f64, f64::max);
         *effective_region_size_m = streaming
             .lod_region_size_world_units
             .max(maximum_authored_chunk_extent_m);
@@ -105,29 +113,31 @@ pub(super) fn update_chunk_lod(
         for (mut lod, visibility) in visuals.iter_mut() {
             if config.is_changed() {
                 let chunk_extent_m = lod.half_extents.max_element() * 2.0;
-                lod.near_distance_m = f64::from(streaming.lod_near_distance_chunks) * chunk_extent_m;
+                lod.near_distance_m =
+                    f64::from(streaming.lod_near_distance_chunks) * chunk_extent_m;
                 lod.mid_distance_m = f64::from(streaming.lod_mid_distance_chunks) * chunk_extent_m;
                 lod.far_distance_m = f64::from(streaming.lod_far_distance_chunks) * chunk_extent_m;
                 lod.unload_distance_m =
                     f64::from(streaming.lod_visibility_distance_chunks) * chunk_extent_m;
             }
 
-            let decision = decisions
-                .entry(lod.chunk_id.clone())
-                .or_insert_with(|| ChunkLodDecision {
-                    center_absolute: lod.center_absolute,
-                    half_extents: lod.half_extents,
-                    near_distance_m: lod.near_distance_m,
-                    mid_distance_m: lod.mid_distance_m,
-                    far_distance_m: lod.far_distance_m,
-                    unload_distance_m: lod.unload_distance_m,
-                    max_level: 0,
-                    current_level: None,
-                    distance_m: 0.0,
-                    region: None,
-                    damaged: false,
-                    target_level: None,
-                });
+            let decision =
+                decisions
+                    .entry(lod.chunk_id.clone())
+                    .or_insert_with(|| ChunkLodDecision {
+                        center_absolute: lod.center_absolute,
+                        half_extents: lod.half_extents,
+                        near_distance_m: lod.near_distance_m,
+                        mid_distance_m: lod.mid_distance_m,
+                        far_distance_m: lod.far_distance_m,
+                        unload_distance_m: lod.unload_distance_m,
+                        max_level: 0,
+                        current_level: None,
+                        distance_m: 0.0,
+                        region: None,
+                        damaged: false,
+                        target_level: None,
+                    });
 
             decision.damaged |= damaged_chunks.contains(&lod.chunk_id);
             if !lod.fallback_on_damage {
@@ -156,10 +166,7 @@ pub(super) fn update_chunk_lod(
             decision.center_absolute + decision.half_extents,
         );
         decision.region = grid
-            .world_to_region(
-                decision.center_absolute,
-                *effective_region_size_m,
-            )
+            .world_to_region(decision.center_absolute, *effective_region_size_m)
             .ok();
 
         if decision.damaged {
@@ -490,9 +497,9 @@ pub(super) fn update_physics_body_lod(
         let distance = camera_position.distance(body_absolute);
         let full_detail_radius =
             f64::from(config.engine.streaming.load_radius_chunks) * f64::from(body.radius_m);
-        let lod_visibility_radius = f64::from(
-            config.engine.streaming.lod_visibility_distance_chunks,
-        ) * f64::from(body.radius_m);
+        let lod_visibility_radius =
+            f64::from(config.engine.streaming.lod_visibility_distance_chunks)
+                * f64::from(body.radius_m);
 
         // Hysteresis keeps one representation active through the threshold band. The owner
         // and proxy are switched in one update, so the pair is never rendered simultaneously.
@@ -902,15 +909,15 @@ fn lod_level_is_visible(
 mod tests {
     use super::{
         ChunkLodVisual, body_lod_visibility, distance_to_aabb, enforce_neighbor_lod_step,
-        far_platform_camera_cell, projected_error_scale, select_lod_level,
-        far_platform_local_translation, flat_platform_lod_frontier, flat_platform_lod_rectangles,
-        lod_level_is_visible, lod_quality_matches, lod_visual_is_visible,
+        far_platform_camera_cell, far_platform_local_translation, flat_platform_lod_frontier,
+        flat_platform_lod_rectangles, lod_level_is_visible, lod_quality_matches,
+        lod_visual_is_visible, projected_error_scale, select_lod_level,
     };
+    use crate::grid::GridRegionCoord;
     use bevy::{
         math::DVec3,
         mesh::{Mesh, VertexAttributeValues},
     };
-    use crate::grid::GridRegionCoord;
     use std::collections::BTreeMap;
 
     #[test]
@@ -942,10 +949,22 @@ mod tests {
 
     #[test]
     fn screen_space_lod_selection_respects_pixel_error_and_hysteresis() {
-        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, None), Some(2));
-        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, Some(1)), Some(2));
-        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 11.0, 2.0, Some(2)), Some(2));
-        assert_eq!(select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 12.0, 2.0, Some(2)), Some(1));
+        assert_eq!(
+            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, None),
+            Some(2)
+        );
+        assert_eq!(
+            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 5.0, 2.0, Some(1)),
+            Some(2)
+        );
+        assert_eq!(
+            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 11.0, 2.0, Some(2)),
+            Some(2)
+        );
+        assert_eq!(
+            select_lod_level(30.0, 10.0, 20.0, 30.0, 100.0, 3, 0.1, 12.0, 2.0, Some(2)),
+            Some(1)
+        );
     }
 
     #[test]
