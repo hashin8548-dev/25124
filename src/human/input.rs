@@ -234,7 +234,7 @@ pub fn update_human_controls(
             HumanControlMode::Recovering => {}
             HumanControlMode::Ragdoll => {
                 if horizontal_input || crouching || jump_pressed {
-                    action_state.select(available_action, available_action == action && reverse);
+                    action_state.restart(available_action, available_action == action && reverse);
                     runtime.mode = HumanControlMode::Tracking;
                     runtime.interrupted_action = None;
                     runtime.interruption_reason = None;
