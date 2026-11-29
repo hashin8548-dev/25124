@@ -508,8 +508,8 @@ fn world_aligned_uv(world_x: f64, world_z: f64, texture_scale_m: f32) -> [f32; 2
         1.0
     };
     [
-        (world_x.rem_euclid(period) / period) as f32,
-        (world_z.rem_euclid(period) / period) as f32,
+        world_x.rem_euclid(period) as f32,
+        world_z.rem_euclid(period) as f32,
     ]
 }
 
@@ -551,6 +551,19 @@ mod tests {
         let left_edge = world_aligned_uv(32.0, -17.25, scale);
         let right_edge = world_aligned_uv(32.0, -17.25, scale);
         assert_eq!(left_edge, right_edge);
+    }
+
+    #[test]
+    fn world_aligned_uvs_match_the_material_uv_transform() {
+        let scale = 0.8_f32;
+        let raw = world_aligned_uv(32.0, -17.25, scale);
+        let shader_uv = [raw[0] / scale, raw[1] / scale];
+        let expected = [
+            (32.0_f64 / f64::from(scale)).rem_euclid(1.0) as f32,
+            (-17.25_f64 / f64::from(scale)).rem_euclid(1.0) as f32,
+        ];
+        assert!((shader_uv[0] - expected[0]).abs() < 1.0e-6);
+        assert!((shader_uv[1] - expected[1]).abs() < 1.0e-6);
     }
 
     #[test]
