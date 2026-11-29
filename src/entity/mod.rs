@@ -1483,7 +1483,10 @@ impl AnimationLibrary {
     }
 }
 
-fn validate_action_assets(config: &ControllerConfig, library: &AnimationLibrary) -> Result<()> {
+fn validate_required_movement_assets(
+    config: &ControllerConfig,
+    library: &AnimationLibrary,
+) -> Result<()> {
     for required_clip in [
         &config.locomotion.idle_clip,
         &config.locomotion.walk_clip,
@@ -1503,6 +1506,10 @@ fn validate_action_assets(config: &ControllerConfig, library: &AnimationLibrary)
             required_clip
         );
     }
+    Ok(())
+}
+
+fn validate_action_assets(config: &ControllerConfig, library: &AnimationLibrary) -> Result<()> {
     for action in &config.action_bindings {
         let clip = library.clips.get(&action.clip).ok_or_else(|| {
             anyhow::anyhow!(
@@ -4858,6 +4865,21 @@ mod tests {
             .expect("the checked-in human controller config must be valid");
         let walk = &config.locomotion.walk_sectors;
         let run = &config.locomotion.run_sectors;
+        let sneak = &config.locomotion.sneak_sectors;
+
+        assert_eq!(sneak.len(), config.locomotion.sectors.len());
+        for sector in ["forward", "forward_right", "forward_left", "right", "left"] {
+            let rule = sneak.get(sector).unwrap();
+            assert!(!rule.reverse_playback, "{sector} sneak should play forward");
+            assert!(!rule.face_opposite_travel, "{sector} sneak should face travel");
+            assert!(rule.track_camera_aim, "{sector} sneak should follow camera aim");
+        }
+        for sector in ["backward", "backward_right", "backward_left"] {
+            let rule = sneak.get(sector).unwrap();
+            assert!(rule.reverse_playback, "{sector} sneak should reverse");
+            assert!(rule.face_opposite_travel, "{sector} sneak should face backward");
+            assert!(rule.track_camera_aim, "{sector} sneak should follow camera aim");
+        }
 
         for sector in ["forward", "forward_right", "forward_left"] {
             let rule = walk.get(sector).unwrap();
@@ -5432,6 +5454,8 @@ mod tests {
             transition_elapsed_s: 0.07,
             transition_from_root_velocity_local: Vec3::Z,
             last_root_velocity_local: Vec3::NEG_Z,
+            looping: true,
+            root_motion_enabled: true,
             active_action: None,
         };
 
@@ -5630,6 +5654,117 @@ mod tests {
         ];
         let selected = requested_animation_action(&keys, &bindings).unwrap();
         assert_eq!(selected.name, "alpha");
+    }
+
+    #[test]
+    fn fall_animation_and_landing_require_strictly_more_than_one_second() {
+        let mut motion = PlayerMotion {
+            grounded: false,
+            vertical_speed: -1.0,
+            ..default()
+        };
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.5, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.5, 1.0, 1.0),
+            FallAnimationTransition::None,
+            "a fall lasting exactly one second must not start the fall pose"
+        );
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.001, 1.0, 1.0),
+            FallAnimationTransition::Started
+        );
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 1.0, 1.0, 1.0),
+            FallAnimationTransition::None,
+            "one second of fall animation is not enough to land"
+        );
+        assert_eq!(motion.fall_animation_elapsed_s, 1.0);
+        advance_fall_animation_state(&mut motion, 0.001, 1.0, 1.0);
+        motion.grounded = true;
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.0, 1.0, 1.0),
+            FallAnimationTransition::Landed
+        );
+        assert!(!motion.fall_animation_started);
+    }
+
+    #[test]
+    fn brief_falls_and_upward_motion_do_not_start_fall_or_landing() {
+        let mut motion = PlayerMotion {
+            grounded: false,
+            vertical_speed: -1.0,
+            ..default()
+        };
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.9, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        motion.grounded = true;
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.0, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        motion.grounded = false;
+        motion.vertical_speed = 4.0;
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.2, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        assert_eq!(motion.fall_elapsed_s, 0.0);
+        assert!(!motion.fall_animation_started);
+    }
+
+    #[test]
+    fn flying_clears_fall_state() {
+        let mut motion = PlayerMotion {
+            grounded: false,
+            fly_enabled: true,
+            vertical_speed: -4.0,
+            fall_elapsed_s: 1.5,
+            fall_animation_elapsed_s: 1.2,
+            fall_animation_started: true,
+            ..default()
+        };
+        assert_eq!(
+            advance_fall_animation_state(&mut motion, 0.5, 1.0, 1.0),
+            FallAnimationTransition::None
+        );
+        assert_eq!(motion.fall_elapsed_s, 0.0);
+        assert_eq!(motion.fall_animation_elapsed_s, 0.0);
+        assert!(!motion.fall_animation_started);
+    }
+
+    #[test]
+    fn checked_in_sneak_and_air_movement_assets_are_loaded() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action files must load");
+        validate_required_movement_assets(&config, &animations)
+            .expect("all sneak and air movement clips must load");
+        for name in [
+            "kneel",
+            "sneak",
+            "jump",
+            "fall",
+            "landing",
+            "fly",
+            "creative_fly_forward",
+            "creative_fly_backward",
+        ] {
+            assert!(
+                animations.clips.contains_key(name),
+                "required movement clip '{name}' was not loaded"
+            );
+        }
+        assert!(animations.clips.get("fall").unwrap().duration > 8.0);
     }
 
     #[test]
