@@ -507,17 +507,17 @@ impl TerrainMeshBuffers {
         for index in 0..4 {
             let vertex_index =
                 if let Some(&cached) = self.shared_top_vertex_indices.get(&vertex_keys[index]) {
-                cached
-            } else {
-                let vertex_index = self.positions.len() as u32;
-                self.positions.push(positions[index]);
-                self.normals.push(normals[index]);
-                self.tangents.push(tangents[index]);
-                self.uvs.push(uvs[index]);
-                self.shared_top_vertex_indices
-                    .insert(vertex_keys[index], vertex_index);
-                vertex_index
-            };
+                    cached
+                } else {
+                    let vertex_index = self.positions.len() as u32;
+                    self.positions.push(positions[index]);
+                    self.normals.push(normals[index]);
+                    self.tangents.push(tangents[index]);
+                    self.uvs.push(uvs[index]);
+                    self.shared_top_vertex_indices
+                        .insert(vertex_keys[index], vertex_index);
+                    vertex_index
+                };
             quad_indices[index] = vertex_index;
         }
         self.indices.extend(
