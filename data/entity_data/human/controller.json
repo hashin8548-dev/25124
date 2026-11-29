@@ -38,7 +38,7 @@
         "left": "a",
         "right": "d",
         "run": "shift",
-        "jump": "space",
+        "ascend": "space",
         "sneak": "control",
         "fly": "f"
     },
@@ -713,7 +713,6 @@
         }
     ],
     "air_movement": {
-        "jump_clip": "jump",
         "fall_clip": "fall",
         "landing_clip": "landing",
         "fly_idle_clip": "creative_idle",
@@ -726,7 +725,6 @@
         "ground_probe_distance_m": 0.08,
         "ground_max_angle_degrees": 48,
         "fly_sprint_clip": "fly",
-        "fly_sprint_speed_multiplier": 1.5,
-        "jump_launch_speed_m_s": 6.5
+        "fly_sprint_speed_multiplier": 1.5
     }
 }
