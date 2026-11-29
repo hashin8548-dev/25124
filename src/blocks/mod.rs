@@ -212,6 +212,45 @@ impl BlockWorld {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Apply a bounded rectangular fill as stacked surface material columns.
+    /// This is a developer command path; it intentionally creates material mass.
+    pub(crate) fn fill_rectangle(
+        &mut self,
+        minimum_xz: (i64, i64),
+        maximum_xz: (i64, i64),
+        parcel: &BlockParcel,
+    ) -> Result<usize, String> {
+        const MAX_FILL_CELLS: i128 = 65_536;
+
+        if minimum_xz.0 > maximum_xz.0 || minimum_xz.1 > maximum_xz.1 {
+            return Err("fill bounds must be ordered from minimum to maximum".to_owned());
+        }
+        if parcel.block_id.trim().is_empty()
+            || !parcel.mass_units.is_finite()
+            || parcel.mass_units <= 0.0
+        {
+            return Err("fill material and mass must be valid and positive".to_owned());
+        }
+
+        let width = i128::from(maximum_xz.0) - i128::from(minimum_xz.0) + 1;
+        let depth = i128::from(maximum_xz.1) - i128::from(minimum_xz.1) + 1;
+        let cell_count = width
+            .checked_mul(depth)
+            .filter(|count| *count <= MAX_FILL_CELLS)
+            .ok_or_else(|| "fill exceeds the 65,536-column safety limit".to_owned())?;
+
+        for z in minimum_xz.1..=maximum_xz.1 {
+            for x in minimum_xz.0..=maximum_xz.0 {
+                let coordinate = (x, z);
+                self.push_parcel(coordinate, parcel.clone());
+                self.dirty_columns.insert(coordinate);
+            }
+        }
+
+        self.revision = self.revision.wrapping_add(1);
+        Ok(cell_count as usize)
+    }
+
     fn add_to_inventory(&mut self, parcel: BlockParcel) {
         *self.inventory.entry(parcel.block_id).or_default() += parcel.mass_units;
     }
@@ -1625,6 +1664,55 @@ mod tests {
         assert!((moved - expected).abs() < 1.0e-12);
         assert!(moved < 0.25);
         assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
+    }
+
+    #[test]
+    fn rectangular_fill_creates_dirty_surface_columns_with_conserved_parcel_mass() {
+        let parcel = BlockParcel {
+            block_id: "dirt".to_owned(),
+            mass_units: 0.75,
+        };
+        let mut world = BlockWorld::default();
+
+        let filled = world
+            .fill_rectangle((-1, 2), (1, 3), &parcel)
+            .unwrap();
+
+        assert_eq!(filled, 6);
+        assert_eq!(world.revision(), 1);
+        assert_eq!(world.dirty_columns().count(), 6);
+        assert_eq!(world.column(-1, 2).unwrap()[0].mass_units, 0.75);
+        assert_eq!(world.column(1, 3).unwrap()[0].block_id, "dirt");
+        assert_eq!(
+            world
+                .columns
+                .values()
+                .flatten()
+                .map(|item| item.mass_units)
+                .sum::<f64>(),
+            4.5
+        );
+    }
+
+    #[test]
+    fn rectangular_fill_rejects_unbounded_or_invalid_requests() {
+        let parcel = BlockParcel {
+            block_id: "stone".to_owned(),
+            mass_units: 0.25,
+        };
+        let mut world = BlockWorld::default();
+
+        assert!(world.fill_rectangle((1, 0), (0, 0), &parcel).is_err());
+        assert!(world
+            .fill_rectangle((0, 0), (300, 300), &parcel)
+            .unwrap_err()
+            .contains("safety limit"));
+        assert!(world.fill_rectangle((0, 0), (0, 0), &BlockParcel {
+            block_id: "stone".to_owned(),
+            mass_units: f64::NAN,
+        }).is_err());
+        assert_eq!(world.revision(), 0);
+        assert_eq!(world.dirty_columns().count(), 0);
     }
 
     #[test]
