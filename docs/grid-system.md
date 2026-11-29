@@ -18,6 +18,7 @@ Omitting the section (or either individual field) uses the 0.25-unit cell size a
 ## Coordinate semantics
 
 - GridCoord is a signed 64-bit integer triple identifying a logical cell. It is not a floating-point position, terrain voxel address, chunk coordinate, or ECS entity ID.
+- GridRegionCoord is a separate signed 64-bit address for a coarse spatial region. GridSpec::world_to_region uses the configured absolute grid origin and an explicit region width; region coordinates do not reuse base-cell units.
 - world_to_cell applies floor((absolute_position - grid_origin) / cell_size) independently to each axis. The minimum boundary is inclusive and the upper boundary is exclusive: an exact boundary belongs to the cell on its positive side. A position immediately below zero maps to -1.
 - cell_min_corner returns the absolute minimum corner of the cell.
 - cell_center returns the cell center.
@@ -35,6 +36,6 @@ Rebasing subtracts the shift from local transforms and adds the same shift to Wo
 
 ## Runtime integration and scope
 
-GridPlugin installs one immutable GridSpec resource from validated engine settings. It adds no per-frame systems and creates no entities for empty cells.
+GridPlugin installs one GridSpec resource from validated engine settings and refreshes it only when RuntimeConfig changes. It creates no entities for empty cells. LOD uses GridRegionCoord for region adjacency while retaining continuous world-space distance and projected-error calculations; it does not snap camera positions or quantize visual LOD thresholds to the 0.25-unit base grid.
 
 This subsystem does not create blocks, placement state, cell entities, terrain data, meshes, colliders, raycasts, or input systems. Existing terrain voxel sizing, chunk streaming, and physics configuration remain separate.
