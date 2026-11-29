@@ -1419,8 +1419,8 @@ mod tests {
     #[test]
     fn slope_excess_is_converted_to_a_fractional_conserved_mass() {
         let moved = mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 1.0);
-        let expected = f64::from(0.07_f32)
-            / (2.0 * f64::from(0.175_f32) / f64::from(0.25_f32));
+        let expected =
+            f64::from(0.07_f32) / (2.0 * f64::from(0.175_f32) / f64::from(0.25_f32));
         assert!((moved - expected).abs() < 1.0e-12);
         assert!(moved < 0.25);
         assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
