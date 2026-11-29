@@ -32,7 +32,7 @@ One-shot triggers are optional and data-driven through the top-level `action_bin
       "track_camera_aim": true
     }
 
-The referenced clip must exist beneath `actions/` and must not be one of the configured locomotion clips. Action keys accept letters, digits, Space, Enter, Tab, Escape, and F1-F12; keys cannot collide with movement/run bindings or another action trigger. No one-shot action or binding is shipped by default because the current authored action set contains only idle, walk, and run.
+The referenced clip must exist beneath `actions/` and must not be one of the configured locomotion clips. Action keys accept letters, digits, Space, Enter, Tab, Escape, and F1-F12; keys cannot collide with movement/run bindings or another action trigger. The default `nod` action is bound to N. It holds the authored idle body pose while the Head track performs a short pitch gesture; camera aim is disabled during the gesture so it does not overwrite the nod.
 
 A triggered action takes full-body animation control and temporarily holds directional locomotion and body turning. Its phase is clamped at the clip endpoint. The final pose is rendered before a `Completed` event is published and the controller cross-fades back to the current input-selected idle, walk, or run clip. An active action can be interrupted only when it is marked `interruptible` and the requested action has strictly higher priority. Simultaneous requests resolve by descending priority, then lexicographically by action name. Requests that cannot interrupt are ignored rather than queued.
 

@@ -8,6 +8,7 @@ on:
       - "assets/models/entities/human/human.blend"
       - "scripts/export_human_glb.py"
       - "data/entity_data/human/controller.json"
+      - "data/entity_data/human/actions/**"
       - ".github/workflows/export-human-model.yml"
       - "Cargo.toml"
       - "Cargo.lock"
