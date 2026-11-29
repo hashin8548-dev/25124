@@ -549,6 +549,7 @@ mod tests {
             block_id: "dirt".to_owned(),
             mass_units: 0.25,
         });
+        state.block_inventory.insert("dirt".to_owned(), 0.125);
         state.bodies.insert(
             "body-a".to_owned(),
             PersistedBodyState {
@@ -597,6 +598,7 @@ mod tests {
         assert_eq!(loaded.block_cells[0].coordinate_xz, [-8, 17]);
         assert_eq!(loaded.block_cells[0].block_id, "dirt");
         assert_eq!(loaded.block_cells[0].mass_units, 0.25);
+        assert_eq!(loaded.block_inventory["dirt"], 0.125);
 
         cleanup_save_files(&path);
     }
