@@ -3,7 +3,7 @@
   "player": {
     "spawn_position_m": [
       0,
-      0,
+      2.5,
       0
     ],
     "capsule_radius_m": 0.32,
@@ -38,7 +38,10 @@
     "backward": "s",
     "left": "a",
     "right": "d",
-    "run": "shift"
+    "run": "shift",
+    "jump": "space",
+    "sneak": "control",
+    "fly": "f"
   },
   "locomotion": {
     "idle_clip": "idle",
@@ -196,6 +199,50 @@
         "face_opposite_travel": false,
         "track_camera_aim": true
       }
+    },
+    "sneak_idle_clip": "kneel",
+    "sneak_clip": "sneak",
+    "sneak_sectors": {
+      "forward": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "forward_right": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "right": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "backward_right": {
+        "reverse_playback": true,
+        "face_opposite_travel": true,
+        "track_camera_aim": true
+      },
+      "backward": {
+        "reverse_playback": true,
+        "face_opposite_travel": true,
+        "track_camera_aim": true
+      },
+      "backward_left": {
+        "reverse_playback": true,
+        "face_opposite_travel": true,
+        "track_camera_aim": true
+      },
+      "left": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      },
+      "forward_left": {
+        "reverse_playback": false,
+        "face_opposite_travel": false,
+        "track_camera_aim": true
+      }
     }
   },
   "action_bindings": [
@@ -234,7 +281,8 @@
     },
     "infer_for_clips": [
       "walk",
-      "run"
+      "run",
+      "sneak"
     ],
     "forward_axis": [
       0,
@@ -622,5 +670,20 @@
         1
       ]
     }
-  ]
+  ],
+  "air_movement": {
+    "jump_clip": "jump",
+    "fall_clip": "fall",
+    "landing_clip": "landing",
+    "fly_idle_clip": "fly",
+    "fly_forward_clip": "creative_fly_forward",
+    "fly_backward_clip": "creative_fly_backward",
+    "fall_start_delay_s": 1,
+    "landing_min_fall_animation_s": 1,
+    "jump_impulse_m_s": 6.5,
+    "fly_horizontal_speed_m_s": 6,
+    "fly_vertical_speed_m_s": 4,
+    "ground_probe_distance_m": 0.08,
+    "ground_max_angle_degrees": 48
+  }
 }

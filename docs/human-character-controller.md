@@ -1,6 +1,6 @@
 # Human character controller
 
-The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. Filename stems must be globally unique across the recursive directory, and each action may contain only one track per bone; ambiguous clips/tracks are rejected instead of silently replacing HashMap entries. The configured idle, walk and run clip names must resolve during player spawn.
+The controller and its rig policy are loaded from **data/entity_data/human/controller.json**. Action JSON files are discovered recursively beneath **data/entity_data/human/actions/**; each clip is keyed by its filename without the .json suffix. Filename stems must be globally unique across the recursive directory, and each action may contain only one track per bone; ambiguous clips/tracks are rejected instead of silently replacing HashMap entries. The configured idle, walk, run, crouch-idle, sneak, jump, fall, landing, and flight clip names must resolve during player spawn.
 
 ## Controls and camera
 
@@ -8,15 +8,31 @@ The controller and its rig policy are loaded from **data/entity_data/human/contr
 | --- | --- |
 | W / A / S / D | Walk relative to camera yaw |
 | Shift + W / A / S / D | Run relative to camera yaw |
+| Hold Ctrl + W / A / S / D | Crouch-walk using the sneak gait |
+| Hold Ctrl without movement | Crouched idle pose (`kneel.json`) |
+| Space | Jump; while flying, ascend |
+| F | Toggle flight on or off |
+| Hold Ctrl while flying | Descend |
+| N | Nod |
 | Mouse | Rotate camera aim in yaw and pitch |
 
 Simulation has no camera-translation controls. Mouse look is independent from travel direction. The camera follows behind and slightly to the right of the character; a small white crosshair is rendered at screen center.
 
 ## Direction policy
 
-locomotion.sectors defines the angular sectors used to classify the normalized input vector. Every sector name must have entries in both walk_sectors and run_sectors.
+locomotion.sectors defines the angular sectors used to classify the normalized input vector. Every sector name must have entries in walk_sectors, run_sectors, and sneak_sectors. Sneaking uses `kneel` for the idle crouch and `sneak` for its moving gait. The sneak policy follows camera head aim in all eight sectors, reverses the sneak cycle while moving backward (including diagonals), and faces opposite travel on those reverse sectors.
 
 The locomotion.transition_duration_s setting controls a smoothstep cross-fade between idle, walk and run poses. A value of 0 disables cross-fading; positive values are bounded to one second. The transition source clip continues advancing during a normal fade. If input changes again before a fade completes, the currently blended bone pose and root-motion velocity are captured as the new source so the transition does not snap back to an earlier clip. Root displacement is blended separately from the rendered bone pose and continues through the existing collider movement path.
+
+## Jumping, flight, falling, and landing
+
+The `air_movement` object maps the jump, fall, landing, hover, forward-flight, and backward-flight clips and their physical tuning. Space starts the authored `jump` one-shot only while grounded and not sneaking. Flight is toggled with F; WASD moves relative to camera yaw, Space ascends, and Ctrl descends. The configured flight clips are in-place visual cycles, so horizontal travel is supplied by the flight controller rather than extracted from animation root motion.
+
+Ground contact is measured each movement frame with a downward capsule shape cast against the collision world. The spawn position is the character's feet position in world coordinates; the flat procedural platform has its top surface at Y=1, so the default controller now starts at Y=2.5 rather than inside its base slab.
+
+A descending character first enters a movement-locked fall state: WASD, run, crouch, jump, and manual action triggers are ignored, while F remains available to enter flight. The `fall` clip starts only after the character has been descending for strictly more than `fall_start_delay_s` (default 1.0 second). It is sampled as a non-looping clip and holds its final pose while the character continues falling. The `landing` one-shot starts on ground contact only when the fall clip itself has been active for strictly more than `landing_min_fall_animation_s` (default 1.0 second). A shorter fall returns directly to grounded locomotion without playing the landing clip. Starting flight, becoming grounded before the fall threshold, or moving upward resets the fall timers.
+
+Jump and landing are internal controller actions; they do not require keyboard entries in `action_bindings`. User-defined actions remain disabled during descent. Air movement speeds, jump impulse, ground probe distance, and walkable slope angle are data-driven in `controller.json`.
 
 ## One-shot actions
 
