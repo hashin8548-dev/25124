@@ -587,6 +587,33 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_sampling_borrows_biomes_and_worker_snapshots_own_them() {
+        let source = params();
+        let generation = WorldGeneration::NaturalTerrain {
+            seed: source.seed,
+            biomes: source.biomes.to_vec(),
+            chunk_size_cells: 128,
+            base_height_m: source.base_height_m,
+            height_amplitude_m: source.height_amplitude_m,
+            cliff_strength: source.cliff_strength,
+            erosion_strength: source.erosion_strength,
+        };
+        let borrowed = TerrainParameters::from_generation(&generation).unwrap();
+        let WorldGeneration::NaturalTerrain { biomes, .. } = &generation else {
+            unreachable!();
+        };
+        assert!(matches!(borrowed.biomes, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(borrowed.biomes.as_ptr(), biomes.as_ptr()));
+
+        let worker_snapshot = borrowed.owned_clone();
+        assert!(matches!(worker_snapshot.biomes, Cow::Owned(_)));
+        assert_eq!(
+            terrain_height(&borrowed, -1234.5, 6789.25),
+            terrain_height(&worker_snapshot, -1234.5, 6789.25)
+        );
+    }
+
+    #[test]
     fn terrain_height_is_seeded_and_repeatable() {
         let p = params();
         let a = terrain_height(&p, -138.25, 71.5);
