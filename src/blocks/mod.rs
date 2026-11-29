@@ -1246,6 +1246,26 @@ mod tests {
     }
 
     #[test]
+    fn removed_material_is_persisted_and_reused_on_placement() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let dirt = catalog.blocks["dirt"].clone();
+        let mut world = BlockWorld::default();
+
+        world.deposit((0, 0), &dirt, "dirt");
+        let removed = world.remove_top((0, 0)).unwrap();
+        world.add_to_inventory(removed);
+
+        assert!(world.column(0, 0).is_none());
+        assert_eq!(world.inventory.get("dirt"), Some(&0.25));
+        assert_eq!(world.to_persisted_inventory().get("dirt"), Some(&0.25));
+
+        world.deposit((1, 0), &dirt, "dirt");
+        assert_eq!(world.inventory.get("dirt"), None);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn fractional_transfers_merge_matching_top_materials() {
         let mut world = BlockWorld::default();
         world.push_parcel(
