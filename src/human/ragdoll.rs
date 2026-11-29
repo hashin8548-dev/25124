@@ -14,8 +14,9 @@ use bevy::{gltf::prelude::GltfAssetLabel, math::Isometry3d, prelude::*};
 use serde::Deserialize;
 
 use crate::{
+    config::RuntimeConfig,
     physics::{PhysicalEntityPart, PhysicalEntityPosture, PhysicalEntityStats},
-    world::WorldOrigin,
+    world::{WorldOrigin, human_spawn_surface_height_m},
 };
 
 use super::{HumanActionState, HumanMotionLibrary, HumanRig};
@@ -966,6 +967,7 @@ fn body_collision_layers(
 pub fn spawn_human_player(
     mut commands: Commands,
     origin: Res<WorldOrigin>,
+    config: Res<RuntimeConfig>,
     rig: Option<Res<HumanRig>>,
     motions: Option<Res<HumanMotionLibrary>>,
     settings: Option<Res<HumanPhysicsSettings>>,
@@ -983,6 +985,8 @@ pub fn spawn_human_player(
         warn!("Human ragdoll not spawned: no idle body-motion action");
         return;
     };
+
+    let spawn_offset = Vec3::Y * human_spawn_surface_height_m(config.world.generation.as_ref());
 
     let source_pose = match rig.sample_source_world_pose(idle, 0.0, false) {
         Ok(pose) => pose,
@@ -1029,8 +1033,8 @@ pub fn spawn_human_player(
             error!("Human body track '{name}' has no target pose");
             return;
         };
-        let translation =
-            (Vec3::from_array(pose.center_engine.to_array()).as_dvec3() - origin.0).as_vec3();
+        let translation = (pose.center_engine.as_dvec3() + spawn_offset.as_dvec3() - origin.0)
+            .as_vec3();
         let Some(mass_kg) = settings.body_mass_kg_for_frame(name, settings.stats.frame) else {
             error!("Human body '{name}' has no configured segment mass");
             return;
@@ -1163,7 +1167,7 @@ pub fn spawn_human_player(
             return;
         };
 
-        let anchor_engine = anchor_engine * settings.stats.frame;
+        let anchor_engine = anchor_engine * settings.stats.frame + spawn_offset;
         let parent_pose = &target_pose[parent_name];
         let child_pose = &target_pose[child_name];
         let parent_anchor_local =
@@ -1255,7 +1259,8 @@ pub fn spawn_human_player(
     // world zero while parenting it to the dynamic Root body at its physical center.
     let root_pose = &target_pose["Root"];
     let root_rotation_inverse = root_pose.rotation_engine.inverse();
-    let root_center_relative = (root_pose.center_engine.as_dvec3() - origin.0).as_vec3();
+    let root_center_relative =
+        (root_pose.center_engine.as_dvec3() + spawn_offset.as_dvec3() - origin.0).as_vec3();
     let visual_local_translation = root_rotation_inverse * -root_center_relative;
     let scene = asset_server.load(GltfAssetLabel::Scene(0).from_asset("human/Character_Rig.glb"));
     commands.entity(bodies["Root"]).with_children(|children| {
