@@ -67,7 +67,7 @@ pub struct PersistedFragmentState {
 impl WorldStateFile {
     pub fn new(world_id: String) -> Self {
         Self {
-            format_version: 4,
+            format_version: 5,
             world_id,
             origin_m: [0.0; 3],
             bodies: BTreeMap::new(),
@@ -135,7 +135,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         .with_context(|| format!("invalid save file '{}'", path.display()))?;
 
     ensure!(
-        (1..=4).contains(&state.format_version),
+        (1..=5).contains(&state.format_version),
         "unsupported save format version {} in '{}'",
         state.format_version,
         path.display()
@@ -206,7 +206,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
             "save contains invalid progressive damage for bond '{id}'"
         );
     }
-    state.format_version = 4;
+    state.format_version = 5;
     for (id, fragment) in &mut state.fragments {
         ensure!(!id.trim().is_empty(), "save contains an empty fragment id");
         ensure!(
@@ -604,6 +604,22 @@ mod tests {
     }
 
     #[test]
+    fn version_four_save_defaults_missing_material_inventory() {
+        let path = unique_save_path("version-four-inventory-migration");
+        let mut legacy = serde_json::to_value(sample_state()).unwrap();
+        legacy["format_version"] = serde_json::json!(4);
+        legacy.as_object_mut().unwrap().remove("block_inventory");
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("version-four save should load with an empty material inventory");
+        assert_eq!(loaded.format_version, 5);
+        assert!(loaded.block_inventory.is_empty());
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
     fn version_one_save_migrates_to_current_format_without_losing_legacy_state() {
         let path = unique_save_path("version-one-migration");
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
@@ -613,7 +629,7 @@ mod tests {
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 4);
+        assert_eq!(loaded.format_version, 5);
         assert!(loaded.damaged_bonds.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
 
