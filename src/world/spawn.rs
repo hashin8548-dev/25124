@@ -384,11 +384,14 @@ pub(super) fn spawn_chunk(
         dimensions.map(|dimension| dimension as f64 * f64::from(chunk.voxel_size_m) * 0.5),
     );
     let lod_center_absolute = chunk_origin_absolute + lod_half_extents;
-    let chunk_extent_absolute_m = dimensions.iter().copied().max().unwrap_or(0) as f64
-        * f64::from(chunk.voxel_size_m);
-    let lod_near_distance_m = f64::from(lod_settings.lod_near_distance_chunks) * chunk_extent_absolute_m;
-    let lod_mid_distance_m = f64::from(lod_settings.lod_mid_distance_chunks) * chunk_extent_absolute_m;
-    let lod_far_distance_m = f64::from(lod_settings.lod_far_distance_chunks) * chunk_extent_absolute_m;
+    let chunk_extent_absolute_m =
+        dimensions.iter().copied().max().unwrap_or(0) as f64 * f64::from(chunk.voxel_size_m);
+    let lod_near_distance_m =
+        f64::from(lod_settings.lod_near_distance_chunks) * chunk_extent_absolute_m;
+    let lod_mid_distance_m =
+        f64::from(lod_settings.lod_mid_distance_chunks) * chunk_extent_absolute_m;
+    let lod_far_distance_m =
+        f64::from(lod_settings.lod_far_distance_chunks) * chunk_extent_absolute_m;
     let lod_unload_distance_m =
         f64::from(lod_settings.lod_visibility_distance_chunks) * chunk_extent_absolute_m;
     // Surface LOD is adaptive and does not require dimensions to be divisible by a voxel
