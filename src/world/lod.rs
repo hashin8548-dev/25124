@@ -39,7 +39,7 @@ pub(crate) struct ChunkLodVisual {
 }
 
 #[derive(SystemParam)]
-struct ChunkLodSystemParam<'w, 's> {
+pub(super) struct ChunkLodSystemParam<'w, 's> {
     mode: Res<'w, State<AppMode>>,
     config: Res<'w, RuntimeConfig>,
     grid: Res<'w, GridSpec>,
