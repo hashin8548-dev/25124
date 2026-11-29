@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: human-model-export-entity-foundation-diagnostics
+  group: human-model-export-clippy-final-a903
   cancel-in-progress: false
 
 jobs:
