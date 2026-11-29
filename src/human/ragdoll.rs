@@ -966,6 +966,7 @@ fn body_collision_layers(
     Ok(layers)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_human_player(
     mut commands: Commands,
     origin: Res<WorldOrigin>,
