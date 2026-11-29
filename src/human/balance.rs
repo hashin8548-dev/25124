@@ -5,7 +5,6 @@ use bevy::prelude::*;
 
 use super::motion::HumanBalanceMode;
 use super::rig::RigBone;
-use super::safety::{HumanControlMode, HumanControlRuntime};
 use super::{
     HumanActionState, HumanBalanceSettings, HumanBodyPart, HumanMotionLibrary,
     HumanPhysicsSettings, HumanPlayer, HumanRig,
@@ -123,7 +122,6 @@ pub(super) fn apply_human_balance(
     spatial_query: SpatialQuery,
     gravity: Res<Gravity>,
     action_state: Option<ResMut<HumanActionState>>,
-    runtime: Option<Res<HumanControlRuntime>>,
     motions: Option<Res<HumanMotionLibrary>>,
     rig: Option<Res<HumanRig>>,
     settings: Option<Res<HumanPhysicsSettings>>,
@@ -132,7 +130,6 @@ pub(super) fn apply_human_balance(
 ) {
     let (
         Some(mut action_state),
-        Some(runtime),
         Some(motions),
         Some(rig),
         Some(settings),
@@ -141,13 +138,15 @@ pub(super) fn apply_human_balance(
     else {
         return;
     };
-    if !settings.balance.enabled || runtime.mode == HumanControlMode::Ragdoll {
+    if !settings.balance.enabled {
         return;
     }
-    let Some(action) = motions.action(&action_state.action_name) else {
+    let action_balance_mode = motions
+        .action(&action_state.action_name)
+        .map(|action| action.balance_mode);
+    if action_balance_mode.is_none() {
         action_state.grounded = false;
-        return;
-    };
+    }
 
     let frame = settings.stats.frame;
     let filter = SpatialQueryFilter::from_excluded_entities(player.bodies.values().copied());
@@ -188,11 +187,32 @@ pub(super) fn apply_human_balance(
     }
 
     action_state.grounded = !supports.is_empty();
-    if action.balance_mode != HumanBalanceMode::Grounded || total_mass <= 0.0 {
-        return;
+
+    // Upright stabilization is a persistent posture controller, not an action-specific
+    // ground reaction. Keep it active during jumps, falls, climbing and safety fallback.
+    let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
+    if let Some(root_rotation) = root_rotation {
+        let yaw = if action_state.heading_yaw_radians.is_finite() {
+            action_state.heading_yaw_radians
+        } else {
+            0.0
+        };
+        let torque = upright_pd_torque(
+            root_rotation,
+            root_angular_velocity,
+            yaw,
+            settings.balance.upright_stiffness_nm_per_rad * strength,
+            settings.balance.upright_damping_nm_s_per_rad * strength,
+            settings.balance.max_upright_torque_nm * strength,
+        );
+        if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
+            root_forces.apply_torque(torque);
+        }
     }
 
-    let strength = settings.stats.strength_multiplier().clamp(0.0, 2.0);
+    if action_balance_mode != Some(HumanBalanceMode::Grounded) || total_mass <= 0.0 {
+        return;
+    }
     if settings.balance.com_correction_enabled && !supports.is_empty() {
         let center_of_mass = weighted_com / total_mass;
         let center_of_mass_velocity = weighted_velocity / total_mass;
@@ -229,26 +249,6 @@ pub(super) fn apply_human_balance(
         }
     }
 
-    // Grounded actions retain upright control through brief support loss. Airborne and
-    // climbing actions are deliberately excluded so the balance layer does not fight them.
-    if let Some(root_rotation) = root_rotation {
-        let yaw = if action_state.heading_yaw_radians.is_finite() {
-            action_state.heading_yaw_radians
-        } else {
-            0.0
-        };
-        let torque = upright_pd_torque(
-            root_rotation,
-            root_angular_velocity,
-            yaw,
-            settings.balance.upright_stiffness_nm_per_rad * strength,
-            settings.balance.upright_damping_nm_s_per_rad * strength,
-            settings.balance.max_upright_torque_nm * strength,
-        );
-        if let Ok((_, _, _, mut root_forces)) = bodies.get_mut(player.root) {
-            root_forces.apply_torque(torque);
-        }
-    }
 }
 
 #[cfg(test)]
