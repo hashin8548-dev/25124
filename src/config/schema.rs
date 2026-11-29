@@ -385,6 +385,13 @@ pub struct BlockTextureDefinition {
     pub texture_scale_m: f32,
     pub parallax_depth_scale: f32,
     pub parallax_layers: f32,
+    /// Binary-search refinements used by Relief parallax mapping.
+    #[serde(default = "default_parallax_relief_steps")]
+    pub parallax_relief_steps: u32,
+}
+
+fn default_parallax_relief_steps() -> u32 {
+    12
 }
 
 /// Climate and landform profile selected by absolute-world temperature and moisture fields.
