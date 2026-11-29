@@ -1,6 +1,7 @@
 mod blocks;
 mod camera;
 mod config;
+mod console;
 mod engine;
 pub(crate) mod environment;
 pub mod grid;
