@@ -355,7 +355,7 @@ impl Default for AirMovementSettings {
             fall_clip: "fall".to_owned(),
             landing_clip: "landing".to_owned(),
             fly_idle_clip: "creative_idle".to_owned(),
-            fly_forward_clip: "fly".to_owned(),
+            fly_forward_clip: "creative_fly_forward".to_owned(),
             fly_backward_clip: "creative_fly_backward".to_owned(),
             fall_start_delay_s: 1.0,
             landing_min_fall_animation_s: 1.0,
