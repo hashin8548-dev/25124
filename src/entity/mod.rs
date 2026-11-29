@@ -1906,6 +1906,43 @@ mod tests {
     }
 
     #[test]
+    fn supplied_gaits_build_confident_foot_contact_curves() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let animations = AnimationLibrary::load(&human_directory.join("actions"), &config)
+            .expect("the checked-in human action directory must load");
+
+        let forward = Vec3::from_array(config.root_motion.forward_axis).normalize();
+        for clip_name in [&config.locomotion.walk_clip, &config.locomotion.run_clip] {
+            let clip = animations.clips.get(clip_name)
+                .unwrap_or_else(|| panic!("required gait '{clip_name}' must load"));
+            assert_eq!(
+                clip.root_motion.source,
+                RootMotionSource::FootContacts,
+                "in-place gait '{clip_name}' must pass the configured contact-confidence checks"
+            );
+            assert!(
+                clip.root_motion.cycle_delta.dot(forward)
+                    >= config.root_motion.min_stride_distance_m,
+                "in-place gait '{clip_name}' must produce a positive, plausible stride"
+            );
+        }
+
+        let idle = animations.clips.get(&config.locomotion.idle_clip)
+            .expect("the configured idle action must load");
+        assert_eq!(
+            idle.root_motion.source,
+            RootMotionSource::Stationary,
+            "idle must never receive synthesized locomotion"
+        );
+        assert_eq!(idle.root_motion.cycle_delta, Vec3::ZERO);
+    }
+
+    #[test]
     fn action_matrices_are_read_as_row_major_transforms() {
         let matrix = [
             1.0, 0.0, 0.0, 2.0,
