@@ -62,6 +62,8 @@
       0.25,
       0.05
     ],
+    "lod_max_screen_error_px": 2.0,
+    "lod_region_size_world_units": 32.0,
     "lod_quality": 1,
     "max_far_lod_chunks": 1024
   },
