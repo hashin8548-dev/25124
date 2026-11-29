@@ -2246,10 +2246,7 @@ fn run_human_smoke_test(
                 - config.player.capsule_radius_m
                 + HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M)
                 .min(state.walk_distance_m * 0.5);
-            if distance < 0.05
-                || distance > maximum_allowed_distance
-                || travel_alignment < 0.80
-            {
+            if distance < 0.05 || distance > maximum_allowed_distance || travel_alignment < 0.80 {
                 report_human_smoke_failure(
                     &format!(
                         "animation root motion was not constrained by the static barrier (distance={distance:.3}, maximum={maximum_allowed_distance:.3}, alignment={travel_alignment:.3})"
