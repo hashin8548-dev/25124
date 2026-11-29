@@ -2398,10 +2398,11 @@ fn apply_human_smoke_case_input(keys: &mut ButtonInput<KeyCode>, movement: Human
 fn begin_human_smoke_movement(
     state: &mut HumanSmokeTest,
     keys: &mut ButtonInput<KeyCode>,
-    player_position: Vec3,
 ) {
     let movement = HUMAN_SMOKE_MOVEMENT_CASES[state.movement_case_index];
-    state.movement_start = Some(player_position);
+    // Movement input can be prepared while the spawn body is still descending, but
+    // the measured interval begins only after the physics probe confirms support.
+    state.movement_start = None;
     state.stage = HumanSmokeStage::Movement;
     state.stage_elapsed = 0.0;
     apply_human_smoke_case_input(keys, movement);
@@ -2511,9 +2512,33 @@ fn run_human_smoke_test(
                 mesh_count,
                 HUMAN_SMOKE_MOVEMENT_CASES.len()
             );
-            begin_human_smoke_movement(&mut state, &mut keys, player_transform.translation);
+            begin_human_smoke_movement(&mut state, &mut keys);
         }
         HumanSmokeStage::Movement => {
+            // Do not include the spawn fall or any later airborne interval in a
+            // grounded root-motion measurement. Once timing starts, loss of support
+            // is a gameplay failure rather than horizontal movement to be ignored.
+            if state.movement_start.is_none() {
+                if !motion.grounded {
+                    state.stage_elapsed = 0.0;
+                    return;
+                }
+                state.movement_start = Some(player_transform.translation);
+                state.stage_elapsed = 0.0;
+                return;
+            }
+            if !motion.grounded {
+                let movement = HUMAN_SMOKE_MOVEMENT_CASES[state.movement_case_index];
+                report_human_smoke_failure(
+                    &format!(
+                        "{} lost ground support during its root-motion interval (vertical_speed={:.3} m/s)",
+                        movement.name, motion.vertical_speed
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
             let Some(movement) = HUMAN_SMOKE_MOVEMENT_CASES
                 .get(state.movement_case_index)
                 .copied()
@@ -2647,7 +2672,7 @@ fn run_human_smoke_test(
 
             state.movement_case_index += 1;
             if state.movement_case_index < HUMAN_SMOKE_MOVEMENT_CASES.len() {
-                begin_human_smoke_movement(&mut state, &mut keys, player_transform.translation);
+                begin_human_smoke_movement(&mut state, &mut keys);
             } else {
                 apply_human_smoke_case_input(
                     &mut keys,
