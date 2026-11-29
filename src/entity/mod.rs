@@ -4048,7 +4048,9 @@ fn update_player_controller(
             }
 
             let fly_rule = if moving {
-                config.locomotion.fly_sectors
+                config
+                    .locomotion
+                    .fly_sectors
                     .get(sector.unwrap_or("forward"))
                     .copied()
                     .unwrap_or_default()
@@ -4066,7 +4068,10 @@ fn update_player_controller(
             } else {
                 config.air_movement.fly_forward_clip.as_str()
             };
-            if clock.clip != target_clip || clock.reverse != fly_rule.reverse_playback || !clock.looping {
+            if clock.clip != target_clip
+                || clock.reverse != fly_rule.reverse_playback
+                || !clock.looping
+            {
                 begin_animation_transition(player_entity, &mut clock, &config, &motion, &bones);
                 clock.clip = target_clip.to_owned();
                 clock.phase = 0.0;
@@ -4102,7 +4107,10 @@ fn update_player_controller(
                 }
                 let turn_alpha = 1.0 - (-config.player.turn_smoothing * dt).exp();
                 let target_rotation = Quat::from_rotation_y(target_yaw);
-                transform.rotation = transform.rotation.slerp(target_rotation, turn_alpha).normalize();
+                transform.rotation = transform
+                    .rotation
+                    .slerp(target_rotation, turn_alpha)
+                    .normalize();
             }
             clock.body_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
 
@@ -4250,7 +4258,9 @@ fn update_player_controller(
 
         // Complete only after the final sample has been rendered by the previous frame.
         if let Some(completed_action) = clock.active_action.as_ref().and_then(|active| {
-            animations.clips.get(&active.clip)
+            animations
+                .clips
+                .get(&active.clip)
                 .filter(|clip| one_shot_is_finished(clock.phase, clip.duration))
                 .map(|_| active.clone())
         }) {
@@ -4267,20 +4277,27 @@ fn update_player_controller(
             });
             if completed_jump_in_air {
                 clock.clip = config.air_movement.jump_clip.clone();
-                clock.phase = animations.clips.get(&clock.clip).map_or(0.0, |clip| clip.duration);
+                clock.phase = animations
+                    .clips
+                    .get(&clock.clip)
+                    .map_or(0.0, |clip| clip.duration);
                 clock.looping = false;
                 clock.reverse = false;
                 clock.track_camera_aim = true;
                 clock.last_root_velocity_local = Vec3::ZERO;
             } else {
                 clock.looping = true;
-                let locomotion_clip = animations.clips.get(selected_clip)
+                let locomotion_clip = animations
+                    .clips
+                    .get(selected_clip)
                     .expect("configured human movement clips are validated before player spawn");
                 clock.clip = selected_clip.to_owned();
                 clock.reverse = rule.reverse_playback;
                 clock.phase = if rule.reverse_playback {
                     locomotion_clip.duration - 0.0001_f32.min(locomotion_clip.duration * 0.001)
-                } else { 0.0 };
+                } else {
+                    0.0
+                };
             }
         }
 
@@ -4307,7 +4324,8 @@ fn update_player_controller(
                         status: AnimationActionEventStatus::Interrupted,
                     });
                 }
-                motion.air_horizontal_velocity = transform.rotation * clock.last_root_velocity_local;
+                motion.air_horizontal_velocity =
+                    transform.rotation * clock.last_root_velocity_local;
                 motion.jump_active = true;
                 motion.vertical_speed = config.air_movement.jump_impulse_m_s;
                 motion.grounded = false;
