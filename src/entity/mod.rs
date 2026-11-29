@@ -2582,6 +2582,37 @@ fn run_human_smoke_test(
             }
             if !motion.grounded {
                 let movement = HUMAN_SMOKE_MOVEMENT_CASES[state.movement_case_index];
+                let probe_distance = config.air_movement.ground_probe_distance_m.real();
+                let probe = ShapeCastConfig {
+                    max_distance: probe_distance,
+                    target_distance: probe_distance * 0.5,
+                    compute_contact_on_penetration: true,
+                    ..default()
+                };
+                let filter = SpatialQueryFilter::from_excluded_entities([player_entity]);
+                let hit = spatial_query.cast_shape(
+                    collider,
+                    player_transform.translation,
+                    player_transform.rotation,
+                    Dir3::NEG_Y,
+                    &probe,
+                    &filter,
+                );
+                let hit_state = hit.map(|hit| {
+                    (
+                        hit.entity,
+                        hit.distance,
+                        hit.normal1.dot(Vec3::Y),
+                        hit.normal2.dot(Vec3::Y),
+                    )
+                });
+                info!(
+                    "HUMAN_SMOKE_GROUND_LOST player_y={:.3} vertical_velocity={:.4} movement_start_y={:.3} probe_distance_m={:.3} probe_hit={hit_state:?}",
+                    player_transform.translation.y,
+                    linear_velocity.y,
+                    state.movement_start.unwrap_or_default().y,
+                    probe_distance,
+                );
                 report_human_smoke_failure(
                     &format!(
                         "{} lost ground support during its root-motion interval (vertical_speed={:.3} m/s)",
