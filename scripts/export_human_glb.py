@@ -99,6 +99,15 @@ def export():
     if not meshes:
         raise RuntimeError("No mesh object is bound to the selected human armature")
 
+    # Blender's glTF exporter requires the skin armature to be the mesh parent.
+    # Parent the skinned meshes in-memory and retain their evaluated world transforms;
+    # this export-only change does not write back to the source .blend file.
+    for obj in meshes:
+        world_matrix = obj.matrix_world.copy()
+        obj.parent = armature
+        obj.matrix_parent_inverse = armature.matrix_world.inverted()
+        obj.matrix_world = world_matrix
+
     active_object = bpy.context.object
     if active_object and active_object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")

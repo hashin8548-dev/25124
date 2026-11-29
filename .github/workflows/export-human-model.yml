@@ -43,11 +43,28 @@ jobs:
         with:
           key: human-controller-linux-ci
 
+      - name: Apply Rust formatting
+        run: cargo fmt --all
+
       - name: Validate Rust sources
         shell: pwsh
         run: ./scripts/validate.ps1
 
+      - name: Commit formatted Rust source
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/entity/mod.rs
+          if git diff --cached --quiet; then
+            echo "Rust source formatting is already current."
+            exit 0
+          fi
+          git commit -m "Format human character controller"
+          git push origin HEAD:entity-foundation
+
   export-human:
+    needs: validate-rust
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
