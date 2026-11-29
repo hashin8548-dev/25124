@@ -115,6 +115,36 @@ enum FallAnimationTransition {
 #[derive(Component)]
 struct PlayerPhysicsController;
 
+type PlayerControllerQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Transform,
+        &'static mut AnimationClock,
+        &'static mut RootMotionIntent,
+        &'static mut PlayerMotion,
+        Forces,
+        &'static ComputedMass,
+        &'static mut GravityScale,
+    ),
+    With<PlayerCharacter>,
+>;
+
+type PlayerMovementQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Collider,
+        &'static mut Transform,
+        &'static mut RootMotionIntent,
+        &'static mut PlayerMotion,
+        &'static mut LinearVelocity,
+    ),
+    With<PlayerPhysicsController>,
+>;
+
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AnimationActionEvent {
     pub(crate) player: Entity,
@@ -4012,19 +4042,7 @@ fn update_player_controller(
     animations: Res<AnimationLibrary>,
     cameras: Query<&FreeFlyCamera>,
     mut action_events: MessageWriter<AnimationActionEvent>,
-    mut players: Query<
-        (
-            Entity,
-            &mut Transform,
-            &mut AnimationClock,
-            &mut RootMotionIntent,
-            &mut PlayerMotion,
-            Forces,
-            &ComputedMass,
-            &mut GravityScale,
-        ),
-        With<PlayerCharacter>,
-    >,
+    mut players: PlayerControllerQuery<'_, '_>,
     bones: Query<(&RigBone, &Transform), Without<PlayerCharacter>>,
 ) {
     let Some(camera) = cameras.iter().next() else {
@@ -4634,17 +4652,7 @@ fn update_player_controller(
 }
 
 fn move_player_with_root_motion(
-    mut players: Query<
-        (
-            Entity,
-            &Collider,
-            &mut Transform,
-            &mut RootMotionIntent,
-            &mut PlayerMotion,
-            &mut LinearVelocity,
-        ),
-        With<PlayerPhysicsController>,
-    >,
+    mut players: PlayerMovementQuery<'_, '_>,
     move_and_slide: MoveAndSlide,
     time: Res<Time>,
     config: Res<ControllerConfig>,
