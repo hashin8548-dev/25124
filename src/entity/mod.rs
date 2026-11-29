@@ -2395,10 +2395,7 @@ fn apply_human_smoke_case_input(keys: &mut ButtonInput<KeyCode>, movement: Human
     }
 }
 
-fn begin_human_smoke_movement(
-    state: &mut HumanSmokeTest,
-    keys: &mut ButtonInput<KeyCode>,
-) {
+fn begin_human_smoke_movement(state: &mut HumanSmokeTest, keys: &mut ButtonInput<KeyCode>) {
     let movement = HUMAN_SMOKE_MOVEMENT_CASES[state.movement_case_index];
     // Movement input can be prepared while the spawn body is still descending, but
     // the measured interval begins only after the physics probe confirms support.
