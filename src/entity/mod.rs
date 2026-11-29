@@ -4356,7 +4356,10 @@ fn update_player_controller(
         }
 
         if motion.grounded
-            && clock.active_action.as_ref().is_some_and(|active| active.name == "jump")
+            && clock
+                .active_action
+                .as_ref()
+                .is_some_and(|active| active.name == "jump")
         {
             if let Some(completed_jump) = clock.active_action.take() {
                 action_events.write(AnimationActionEvent {
@@ -4381,7 +4384,9 @@ fn update_player_controller(
             clock.phase = advance_one_shot_phase(clock.phase, dt, clip.duration);
             let target_root_delta = if active_action.apply_root_motion && !falling {
                 clip.root_motion.delta_once(previous_phase, clock.phase)
-            } else { Vec3::ZERO };
+            } else {
+                Vec3::ZERO
+            };
             if falling {
                 clock.transition_from_root_motion_enabled = false;
                 clock.transition_from_root_velocity_local = Vec3::ZERO;
@@ -5830,7 +5835,9 @@ mod tests {
     #[test]
     fn jump_root_track_has_no_visual_vertical_displacement() {
         let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("data").join("entity_data").join("human");
+            .join("data")
+            .join("entity_data")
+            .join("human");
         let config = ControllerConfig::load(&human_directory).unwrap();
         let animations = AnimationLibrary::load(&human_directory.join("actions"), &config).unwrap();
         let jump = animations.clips.get("jump").unwrap();
@@ -5872,7 +5879,10 @@ mod tests {
             advance_fall_animation_state(&mut motion, 0.011, 1.0, 1.0),
             FallAnimationTransition::Started
         );
-        assert!(!motion.jump_active, "delayed fall animation replaces jump pose");
+        assert!(
+            !motion.jump_active,
+            "delayed fall animation replaces jump pose"
+        );
     }
 
     #[test]
@@ -5881,12 +5891,12 @@ mod tests {
             .join("data").join("entity_data").join("human");
         let config = ControllerConfig::load(&human_directory).unwrap();
         assert_eq!(config.air_movement.fly_idle_clip, "creative_idle");
+        assert_eq!(config.air_movement.fly_forward_clip, "creative_fly_forward",
+            "the checked-in 'fly.json' is currently a static pose, so use the authored animated forward-flight cycle");
         assert_eq!(
-            config.air_movement.fly_forward_clip,
-            "creative_fly_forward",
-            "the checked-in 'fly.json' is currently a static pose, so use the authored animated forward-flight cycle"
+            config.air_movement.fly_backward_clip,
+            "creative_fly_backward"
         );
-        assert_eq!(config.air_movement.fly_backward_clip, "creative_fly_backward");
         for sector in &config.locomotion.sectors {
             assert!(
                 config.locomotion.fly_sectors.contains_key(&sector.name),
