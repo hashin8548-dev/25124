@@ -501,13 +501,19 @@ pub fn validate_all(
                 "natural terrain biome ids must be non-empty and unique"
             );
             ensure!(
-                biome.temperature_range.iter().all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                biome
+                    .temperature_range
+                    .iter()
+                    .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
                     && biome.temperature_range[0] <= biome.temperature_range[1],
                 "biome '{}' temperature_range must be an ordered interval in [-1, 1]",
                 biome.id
             );
             ensure!(
-                biome.moisture_range.iter().all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                biome
+                    .moisture_range
+                    .iter()
+                    .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
                     && biome.moisture_range[0] <= biome.moisture_range[1],
                 "biome '{}' moisture_range must be an ordered interval in [-1, 1]",
                 biome.id
