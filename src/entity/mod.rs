@@ -9,9 +9,9 @@ use avian3d::{
     dynamics::rigid_body::forces::{ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, Forces, GravityScale, LinearDamping, LinearVelocity,
-        LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
-        ShapeCastConfig, SpatialQueryFilter,
+        Collider, ComputedMass, CustomPositionIntegration, Forces, GravityScale, LinearDamping,
+        LinearVelocity, LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse,
+        RigidBody, ShapeCastConfig, SpatialQueryFilter,
     },
 };
 use bevy::{
@@ -3308,7 +3308,6 @@ fn spawn_player(
             LockedAxes::ROTATION_LOCKED,
             LinearDamping(0.0),
             GravityScale(1.0),
-            LinearVelocity::default(),
             // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
             // cylindrical segment height excluding the two hemispherical caps.
             Collider::capsule(
@@ -3801,19 +3800,17 @@ fn hold_jump_pose_at_endpoint(clock: &mut AnimationClock, clip: &str, duration: 
     clock.last_root_velocity_local = Vec3::ZERO;
 }
 
-fn impulse_for_velocity_change(inverse_mass: f32, delta_velocity: Vec3) -> Vec3 {
-    if inverse_mass.is_finite() && inverse_mass > 0.0 && delta_velocity.is_finite() {
-        delta_velocity / inverse_mass
+fn jump_launch_impulse(body_mass: f32, current_vertical_speed: f32, target_speed: f32) -> Vec3 {
+    let delta_velocity = target_speed - current_vertical_speed;
+    if body_mass.is_finite()
+        && body_mass > 0.0
+        && current_vertical_speed.is_finite()
+        && target_speed.is_finite()
+    {
+        Vec3::Y * (body_mass * delta_velocity)
     } else {
         Vec3::ZERO
     }
-}
-
-fn jump_launch_impulse(inverse_mass: f32, current_vertical_speed: f32, target_speed: f32) -> Vec3 {
-    impulse_for_velocity_change(
-        inverse_mass,
-        Vec3::Y * (target_speed - current_vertical_speed),
-    )
 }
 
 fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) -> bool {
@@ -4023,6 +4020,7 @@ fn update_player_controller(
             &mut RootMotionIntent,
             &mut PlayerMotion,
             Forces,
+            &ComputedMass,
             &mut GravityScale,
         ),
         With<PlayerCharacter>,
@@ -4046,6 +4044,7 @@ fn update_player_controller(
         mut intent,
         mut motion,
         mut forces,
+        computed_mass,
         mut gravity_scale,
     ) in &mut players
     {
@@ -4411,7 +4410,7 @@ fn update_player_controller(
                     transform.rotation * clock.last_root_velocity_local;
                 let launch_speed = config.air_movement.jump_launch_speed_m_s;
                 let launch_impulse = jump_launch_impulse(
-                    forces.inverse_mass(),
+                    computed_mass.value(),
                     forces.linear_velocity().y,
                     launch_speed,
                 );
@@ -5831,23 +5830,23 @@ mod tests {
 
     #[test]
     fn jump_impulse_is_applied_once_and_scales_with_body_mass() {
-        let inverse_mass = 1.0 / 75.0;
+        let body_mass = 75.0;
         let launch_speed = 6.5;
-        let impulse = jump_launch_impulse(inverse_mass, 0.0, launch_speed);
-        let resulting_velocity_change = impulse * inverse_mass;
+        let impulse = jump_launch_impulse(body_mass, 0.0, launch_speed);
+        let resulting_velocity_change = impulse / body_mass;
         assert_eq!(impulse.x, 0.0);
         assert_eq!(impulse.z, 0.0);
-        assert!((impulse.y - 75.0 * launch_speed).abs() < 1.0e-4);
+        assert!((impulse.y - body_mass * launch_speed).abs() < 1.0e-4);
         assert!((resulting_velocity_change.y - launch_speed).abs() < 1.0e-5);
     }
 
     #[test]
     fn jump_impulse_replaces_existing_vertical_speed_instead_of_stacking() {
-        let inverse_mass = 1.0 / 75.0;
+        let body_mass = 75.0;
         let current_speed = -3.0;
         let launch_speed = 6.5;
-        let impulse = jump_launch_impulse(inverse_mass, current_speed, launch_speed);
-        assert!(((impulse * inverse_mass).y - (launch_speed - current_speed)).abs() < 1.0e-5);
+        let impulse = jump_launch_impulse(body_mass, current_speed, launch_speed);
+        assert!(((impulse / body_mass).y - (launch_speed - current_speed)).abs() < 1.0e-5);
     }
 
     #[test]
