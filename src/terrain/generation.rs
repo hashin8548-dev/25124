@@ -255,9 +255,28 @@ fn terrain_height(parameters: &TerrainParameters<'_>, x: f64, z: f64) -> f32 {
         ],
     );
 
-    let large_relief = continental * 0.72 + hills * 0.28;
-    let preliminary_height =
-        parameters.base_height_m + large_relief * parameters.height_amplitude_m * 0.52;
+    // The continental fields shape broad regions, but by themselves they vary too slowly
+    // inside the initial streaming radius. Add independent meso-scale hills and ridges so a
+    // newly-created world has visible relief before the player travels hundreds of metres.
+    let local_hills = octave_noise(
+        seed ^ 0xE915_B3E6_A127_A9D1,
+        wx,
+        wz,
+        &[256.0, 128.0, 64.0, 32.0, 16.0, 8.0],
+        &[0.5, 0.4, 0.3, 0.2, 0.1, 0.05],
+    );
+    let ridge_field = octave_noise(
+        seed ^ 0x4CF5_AD43_2745_937F,
+        wx * 0.9,
+        wz * 0.9,
+        &[512.0, 256.0, 128.0, 64.0, 32.0, 16.0],
+        &[0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625],
+    );
+    let broad_relief = continental * 0.25 + hills * 0.75;
+    let ridge_relief = 1.0 - ridge_field.abs() - 0.68;
+    let preliminary_height = parameters.base_height_m
+        + (broad_relief * 0.45 + local_hills * 0.95 + ridge_relief * 0.20)
+            * parameters.height_amplitude_m;
     // Blend climate profiles for continuous geometry. Surface material selection remains
     // categorical per face, but biome boundaries must not introduce height discontinuities.
     let climate = climate_fields(parameters, x, z, preliminary_height);
@@ -622,6 +641,31 @@ mod tests {
         let mut other_seed = p.clone();
         other_seed.seed += 1;
         assert_ne!(a, terrain_height(&other_seed, -138.25, 71.5));
+    }
+
+    #[test]
+    fn initial_chunk_has_visible_elevation_relief_for_multiple_seeds() {
+        for seed in [25_124_u64, 1_000, 1_764_412_345_678_901] {
+            let mut parameters = params();
+            parameters.seed = seed;
+            let mut minimum = f32::INFINITY;
+            let mut maximum = f32::NEG_INFINITY;
+
+            // A 1 m probe grid covers the first 32 m chunk seen by a new player.
+            for z in 0..=32 {
+                for x in 0..=32 {
+                    let height = terrain_height(&parameters, f64::from(x), f64::from(z));
+                    minimum = minimum.min(height);
+                    maximum = maximum.max(height);
+                }
+            }
+
+            assert!(
+                maximum - minimum >= 7.0,
+                "seed {seed} produced only {:.2} m of relief in the initial chunk",
+                maximum - minimum
+            );
+        }
     }
 
     #[test]
