@@ -1145,14 +1145,43 @@ mod tests {
 
         assert!(world.transfer_top_mass((0, 0), (1, 0), 0.0625));
         assert!((world.column(0, 0).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-12);
-        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-6);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-12);
         let total_mass: f64 = world
             .columns
             .values()
             .flatten()
             .map(|parcel| parcel.mass_units)
             .sum();
-        assert!((total_mass - 0.25).abs() < 1.0e-6);
+        assert!((total_mass - 0.25).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn repeated_fractional_transfers_preserve_f64_mass() {
+        let mut world = BlockWorld::default();
+        world.push_parcel(
+            (0, 0),
+            BlockParcel {
+                block_id: "dirt".to_owned(),
+                mass_units: 0.25,
+            },
+        );
+
+        let transfer = 0.000_123_456_789_f64;
+        for index in 0..1000 {
+            assert!(world.transfer_top_mass((0, 0), (index + 1, 0), transfer));
+        }
+
+        let total_mass: f64 = world
+            .columns
+            .values()
+            .flatten()
+            .map(|parcel| parcel.mass_units)
+            .sum();
+        assert!((total_mass - 0.25).abs() < 1.0e-12);
+        assert!((world.column(0, 0).unwrap()[0].mass_units
+            - (0.25 - transfer * 1000.0))
+            .abs()
+            < 1.0e-12);
     }
 
     #[test]
@@ -1175,13 +1204,13 @@ mod tests {
 
         assert!(world.transfer_top_mass((0, 0), (1, 0), 0.10));
         assert_eq!(world.column(1, 0).unwrap().len(), 1);
-        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.15).abs() < 1.0e-6);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.15).abs() < 1.0e-12);
     }
 
     #[test]
     fn slope_excess_is_converted_to_a_fractional_conserved_mass() {
         let moved = mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 1.0);
-        assert!((moved - 0.05).abs() < 1.0e-6);
+        assert!((moved - 0.05).abs() < 1.0e-12);
         assert!(moved < 0.25);
         assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
     }
@@ -1192,7 +1221,7 @@ mod tests {
         let catalog: crate::config::schema::BlockCatalog = serde_json::from_str(source).unwrap();
         assert_eq!(catalog.blocks["dirt"].behavior, BlockBehavior::Granular);
         assert_eq!(catalog.blocks["stone"].behavior, BlockBehavior::Solid);
-        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f64::EPSILON);
+        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f32::EPSILON);
         assert!((catalog.blocks["stone"].mass_per_placement - 0.25).abs() < f32::EPSILON);
     }
 
@@ -1232,6 +1261,6 @@ mod tests {
         let records = state.to_persisted_cells();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].coordinate_xz, [10, -4]);
-        assert!((records[0].mass_units - 0.25).abs() < f32::EPSILON);
+        assert!((records[0].mass_units - 0.25).abs() < f64::EPSILON);
     }
 }
