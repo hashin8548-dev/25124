@@ -211,17 +211,49 @@ impl BlockWorld {
         *self.inventory.entry(parcel.block_id).or_default() += parcel.mass_units;
     }
 
-    fn remove_top(&mut self, coordinate: (i64, i64)) -> Option<BlockParcel> {
-        let parcels = self.columns.get_mut(&coordinate)?;
-        let removed = parcels.pop();
-        if parcels.is_empty() {
+    fn remove_top(
+        &mut self,
+        coordinate: (i64, i64),
+        catalog: &RuntimeConfig,
+    ) -> Option<BlockParcel> {
+        const MASS_EPSILON: f64 = 1.0e-12;
+
+        let (removed, column_is_empty) = {
+            let parcels = self.columns.get_mut(&coordinate)?;
+            let top = parcels.last_mut()?;
+            let mass_per_placement = catalog
+                .blocks
+                .blocks
+                .get(&top.block_id)
+                .map_or(top.mass_units, |definition| {
+                    f64::from(definition.mass_per_placement)
+                });
+            let removed_mass = mass_per_placement.min(top.mass_units);
+            let block_id = top.block_id.clone();
+            top.mass_units -= removed_mass;
+            let mut removed_mass = removed_mass;
+
+            if top.mass_units <= MASS_EPSILON {
+                // Fold the sub-epsilon remainder into the removed parcel so it is not lost.
+                removed_mass += top.mass_units;
+                parcels.pop();
+            }
+
+            (
+                BlockParcel {
+                    block_id,
+                    mass_units: removed_mass,
+                },
+                parcels.is_empty(),
+            )
+        };
+
+        if column_is_empty {
             self.columns.remove(&coordinate);
         }
-        if removed.is_some() {
-            self.dirty_columns.insert(coordinate);
-            self.revision = self.revision.wrapping_add(1);
-        }
-        removed
+        self.dirty_columns.insert(coordinate);
+        self.revision = self.revision.wrapping_add(1);
+        Some(removed)
     }
 }
 
@@ -598,7 +630,7 @@ fn interact_with_terrain(
         let active_block_id = world.active_block_id.clone();
         world.deposit(coordinate, &definition, &active_block_id);
     } else if removing {
-        if let Some(removed) = world.remove_top(coordinate) {
+        if let Some(removed) = world.remove_top(coordinate, &config) {
             let block_id = removed.block_id.clone();
             let mass_units = removed.mass_units;
             world.add_to_inventory(removed);
@@ -1253,15 +1285,33 @@ mod tests {
         let mut world = BlockWorld::default();
 
         world.deposit((0, 0), &dirt, "dirt");
-        let removed = world.remove_top((0, 0)).unwrap();
+        world.deposit((0, 0), &dirt, "dirt");
+        let total_before = world
+            .columns
+            .values()
+            .flatten()
+            .map(|parcel| parcel.mass_units)
+            .sum::<f64>()
+            + world.inventory.values().sum::<f64>();
+
+        let removed = world.remove_top((0, 0), &RuntimeConfig::default()).unwrap();
+        assert!((removed.mass_units - 0.25).abs() < 1.0e-12);
         world.add_to_inventory(removed);
 
-        assert!(world.column(0, 0).is_none());
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
         assert_eq!(world.inventory.get("dirt"), Some(&0.25));
         assert_eq!(world.to_persisted_inventory().get("dirt"), Some(&0.25));
 
         world.deposit((1, 0), &dirt, "dirt");
         assert_eq!(world.inventory.get("dirt"), None);
+        let total_after = world
+            .columns
+            .values()
+            .flatten()
+            .map(|parcel| parcel.mass_units)
+            .sum::<f64>()
+            + world.inventory.values().sum::<f64>();
+        assert!((total_after - total_before).abs() < 1.0e-12);
         assert!((world.column(1, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
     }
 
