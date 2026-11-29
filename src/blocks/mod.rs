@@ -826,7 +826,7 @@ fn settle_granular_blocks(
 
     // Read one immutable snapshot to make transfer proposals independent of iteration order.
     // The borrow ends before the live block map is mutated; no full BTreeMap clone is needed.
-    let mut proposals = {
+    let proposals = {
         let snapshot = &world.columns;
         let mut proposals = Vec::new();
 
