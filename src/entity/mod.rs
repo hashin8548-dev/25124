@@ -145,6 +145,20 @@ type PlayerMovementQuery<'w, 's> = Query<
     With<PlayerPhysicsController>,
 >;
 
+type HumanSmokePlayerQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Transform,
+        &'static AnimationClock,
+        &'static PlayerMotion,
+        &'static Collider,
+        &'static LinearVelocity,
+    ),
+    With<PlayerCharacter>,
+>;
+
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AnimationActionEvent {
     pub(crate) player: Entity,
@@ -2425,17 +2439,7 @@ fn run_human_smoke_test(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
     spatial_query: SpatialQuery,
-    players: Query<
-        (
-            Entity,
-            &Transform,
-            &AnimationClock,
-            &PlayerMotion,
-            &Collider,
-            &LinearVelocity,
-        ),
-        With<PlayerCharacter>,
-    >,
+    players: HumanSmokePlayerQuery<'_, '_>,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
     bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
