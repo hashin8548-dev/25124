@@ -58,7 +58,6 @@ fn mark_authored_model_instance_ready(
     }
 }
 
-
 #[derive(Component)]
 struct RigBone {
     player: Entity,
