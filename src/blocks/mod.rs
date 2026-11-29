@@ -546,8 +546,16 @@ fn complete_texture_loads(
             source_maps
         else {
             warn!(
-                "Block '{id}' normal/specular maps must load as CPU-readable linear RGBA8 images"
+                "Block '{id}' normal/specular maps are unavailable or unsupported; keeping the authored albedo and generating fallback normal/depth maps"
             );
+            let material = procedural_fallback_material_with_albedo(
+                id,
+                definition,
+                handles.albedo.clone(),
+                &mut image_assets,
+                &mut standard_materials,
+            );
+            output.materials.insert(id.clone(), material);
             continue;
         };
         if width == 0
@@ -557,7 +565,17 @@ fn complete_texture_loads(
             || normal_bytes.len() != width as usize * height as usize * 4
             || specular_bytes.len() != width as usize * height as usize * 4
         {
-            warn!("Block '{id}' normal and specular maps must be matching RGBA8 textures");
+            warn!(
+                "Block '{id}' normal and specular maps are not matching RGBA8 textures; keeping the authored albedo and generating fallback normal/depth maps"
+            );
+            let material = procedural_fallback_material_with_albedo(
+                id,
+                definition,
+                handles.albedo.clone(),
+                &mut image_assets,
+                &mut standard_materials,
+            );
+            output.materials.insert(id.clone(), material);
             continue;
         }
 
@@ -576,12 +594,24 @@ fn complete_texture_loads(
         let decoded = match definition.textures.pbr_format {
             PbrTextureFormat::OldPbr => decode_old_pbr_maps(&normal_bytes, &specular_bytes),
             PbrTextureFormat::LabPbr => {
-                warn!("Block '{id}' declares LabPBR, which is not yet supported by this decoder");
+                warn!(
+                    "Block '{id}' declares LabPBR, which is not yet supported; keeping the authored albedo and generating fallback normal/depth maps"
+                );
                 None
             }
         };
         let Some(decoded) = decoded else {
-            warn!("Block '{id}' PBR maps could not be decoded; using fallback PBR");
+            warn!(
+                "Block '{id}' PBR maps could not be decoded; keeping the authored albedo and generating fallback normal/depth maps"
+            );
+            let material = procedural_fallback_material_with_albedo(
+                id,
+                definition,
+                handles.albedo.clone(),
+                &mut image_assets,
+                &mut standard_materials,
+            );
+            output.materials.insert(id.clone(), material);
             continue;
         };
 
@@ -742,7 +772,28 @@ fn procedural_fallback_material(
     })
 }
 
+/// Preserve a successfully loaded authored albedo when companion OptiFine PBR maps are
+/// unavailable. Only the missing normal/height response is synthesized.
+fn procedural_fallback_material_with_albedo(
+    id: &str,
+    definition: &BlockDefinition,
+    authored_albedo: Handle<Image>,
+    image_assets: &mut Assets<Image>,
+    standard_materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let material =
+        procedural_fallback_material(id, definition, image_assets, standard_materials);
+    if let Some(material_asset) = standard_materials.get_mut(&material) {
+        material_asset.base_color_texture = Some(authored_albedo);
+    }
+    material
+}
+
 /// Generate seamless albedo, tangent-normal, and height maps from periodic value noise.
+fn bevy_depth_from_height(height: f32) -> u8 {
+    ((1.0 - height.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
 fn generate_procedural_block_maps(
     id: &str,
     base_color_srgba: [f32; 4],
@@ -767,7 +818,8 @@ fn generate_procedural_block_maps(
             let height = (0.5 + broad * 0.20 + medium * 0.13 + fine * 0.07 + grain * 0.025)
                 .clamp(0.05, 0.95);
             heights[y * edge + x] = height;
-            depth.push((height * 255.0).round() as u8);
+            // Bevy's depth map convention is white = bottom, black = top.
+            depth.push(bevy_depth_from_height(height));
 
             let pigment =
                 (0.88 + broad * 0.17 + medium * 0.13 + fine * 0.085 + grain * 0.05).clamp(0.5, 1.3);
@@ -1916,6 +1968,15 @@ mod tests {
                 .iter()
                 .any(|pixel| pixel[0] != 128 || pixel[2] != 128)
         );
+    }
+
+    #[test]
+    fn procedural_height_is_converted_to_bevys_white_bottom_depth_convention() {
+        assert_eq!(bevy_depth_from_height(0.0), 255);
+        assert_eq!(bevy_depth_from_height(0.5), 128);
+        assert_eq!(bevy_depth_from_height(1.0), 0);
+        assert_eq!(bevy_depth_from_height(-1.0), 255);
+        assert_eq!(bevy_depth_from_height(2.0), 0);
     }
 
     #[test]
