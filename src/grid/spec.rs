@@ -5,7 +5,7 @@ use bevy::{
     prelude::Resource,
 };
 
-use super::{GridCoord, GridCoordinateOverflow};
+use super::{GridCoord, GridCoordinateOverflow, GridRegionCoord};
 
 const I64_MIN_AS_F64: f64 = -9_223_372_036_854_775_808.0;
 const I64_MAX_EXCLUSIVE_AS_F64: f64 = 9_223_372_036_854_775_808.0;
@@ -31,6 +31,7 @@ pub struct GridCellBounds {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GridError {
     InvalidCellSize,
+    InvalidRegionSize,
     NonFiniteGridOrigin,
     NonFiniteWorldPosition,
     CoordinateOutOfRange { axis: usize },
@@ -44,6 +45,9 @@ impl fmt::Display for GridError {
         match self {
             Self::InvalidCellSize => {
                 formatter.write_str("grid cell size must be positive and finite")
+            }
+            Self::InvalidRegionSize => {
+                formatter.write_str("grid region size must be positive and finite")
             }
             Self::NonFiniteGridOrigin => formatter.write_str("absolute grid origin must be finite"),
             Self::NonFiniteWorldPosition => formatter.write_str("world position must be finite"),
@@ -125,6 +129,36 @@ impl GridSpec {
         }
 
         Ok(GridCoord::from_array(coordinates))
+    }
+
+    /// Finds the coarse absolute-world region containing a position.
+    ///
+    /// Region coordinates use the configured absolute grid origin and an independent
+    /// positive region width. This supports spatial hierarchies without conflating their
+    /// scale with the base cell size.
+    pub fn world_to_region(
+        self,
+        absolute_world_position: DVec3,
+        region_size_world_units: f64,
+    ) -> Result<GridRegionCoord, GridError> {
+        if !region_size_world_units.is_finite() || region_size_world_units <= 0.0 {
+            return Err(GridError::InvalidRegionSize);
+        }
+        if !absolute_world_position.is_finite() {
+            return Err(GridError::NonFiniteWorldPosition);
+        }
+
+        let relative = absolute_world_position - self.origin_absolute_world_units;
+        let mut coordinates = [0_i64; 3];
+        for (axis, coordinate) in coordinates.iter_mut().enumerate() {
+            let scaled = relative[axis] / region_size_world_units;
+            if !scaled.is_finite() {
+                return Err(GridError::CoordinateOutOfRange { axis });
+            }
+            *coordinate = checked_floor_to_i64(scaled, axis)?;
+        }
+
+        Ok(GridRegionCoord::new(coordinates[0], coordinates[1], coordinates[2]))
     }
 
     /// Converts a rebased local simulation position into an absolute grid coordinate.
@@ -249,7 +283,7 @@ mod tests {
     use bevy::math::{DVec3, Vec3};
 
     use super::{GridCellBounds, GridError, GridSpec};
-    use crate::grid::GridCoord;
+    use crate::grid::{GridCoord, GridRegionCoord};
 
     fn grid() -> GridSpec {
         GridSpec::new(0.25, DVec3::ZERO).unwrap()
@@ -265,6 +299,31 @@ mod tests {
                 actual[axis]
             );
         }
+    }
+
+    #[test]
+    fn world_regions_use_signed_absolute_coordinates_and_independent_scale() {
+        let spec = GridSpec::new(0.25, DVec3::new(10.0, -2.0, 4.0)).unwrap();
+        assert_eq!(
+            spec.world_to_region(DVec3::new(9.9, 30.0, 3.9), 32.0).unwrap(),
+            GridRegionCoord::new(-1, 1, -1)
+        );
+        assert_eq!(
+            spec.world_to_region(DVec3::new(42.0, -2.0, 36.0), 32.0).unwrap(),
+            GridRegionCoord::new(1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn world_region_lookup_rejects_invalid_sizes_and_positions() {
+        let spec = grid();
+        for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(spec.world_to_region(DVec3::ZERO, size).unwrap_err(), GridError::InvalidRegionSize);
+        }
+        assert_eq!(
+            spec.world_to_region(DVec3::splat(f64::NAN), 32.0).unwrap_err(),
+            GridError::NonFiniteWorldPosition
+        );
     }
 
     #[test]
