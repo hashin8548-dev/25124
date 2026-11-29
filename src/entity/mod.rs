@@ -4104,13 +4104,7 @@ mod tests {
         );
         let visible_pose = Transform::from_rotation(base_rotation * yaw * pitch);
 
-        let snapshot = remove_head_aim_from_pose(
-            &config,
-            &clock,
-            &motion,
-            "Head",
-            visible_pose,
-        );
+        let snapshot = remove_head_aim_from_pose(&config, &clock, &motion, "Head", visible_pose);
         assert!(
             snapshot.rotation.dot(base_rotation).abs() > 0.9999,
             "the captured source pose must not contain head aim twice during a cross-fade"
