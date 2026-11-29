@@ -17,7 +17,7 @@ impl Plugin for GridPlugin {
         )
         .expect("grid settings are validated before the engine plugin is installed");
 
-        app.insert_resource(grid).add_systems(Update, sync_grid_spec);
+        app.insert_resource(grid).add_systems(PreUpdate, sync_grid_spec);
     }
 }
 
