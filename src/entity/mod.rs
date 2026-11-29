@@ -4457,7 +4457,9 @@ fn update_player_controller(
             } else {
                 clock.phase += dt;
             }
-            intent.0 = Vec3::ZERO;
+            // Input is locked during a fall, but horizontal inertia is not.
+            // Preserve the last takeoff/edge velocity until collision confirms landing.
+            intent.0 = motion.air_horizontal_velocity * dt;
             clock.last_root_velocity_local = Vec3::ZERO;
             clock.track_camera_aim = true;
             advance_stationary_transition(&mut clock, dt, config.locomotion.transition_duration_s);
@@ -4555,6 +4557,7 @@ fn move_player_with_root_motion(
     let up = Dir3::Y;
 
     for (entity, collider, mut transform, mut intent, mut motion) in &mut players {
+        let was_grounded = motion.grounded;
         if !motion.fly_enabled {
             if motion.grounded && motion.vertical_speed < 0.0 {
                 motion.vertical_speed = 0.0;
@@ -4595,6 +4598,11 @@ fn move_player_with_root_motion(
             motion.air_horizontal_velocity = Vec3::ZERO;
         } else {
             motion.vertical_speed = output.projected_velocity.y;
+            if was_grounded && !grounded {
+                // Walking/running off an edge transfers the final grounded gait
+                // velocity into the airborne state instead of stopping abruptly.
+                motion.air_horizontal_velocity = requested_root_velocity;
+            }
         }
         intent.0 = Vec3::ZERO;
     }
