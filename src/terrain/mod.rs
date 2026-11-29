@@ -472,10 +472,8 @@ fn build_terrain_meshes(
         let mut uvs = Vec::with_capacity(129 * 129);
         let absolute_origin = grid.origin_absolute_world_units();
         let cell_size = grid.cell_size_world_units();
-        let chunk_origin_x =
-            absolute_origin.x + data.start_cell[0] as f64 * cell_size;
-        let chunk_origin_z =
-            absolute_origin.z + data.start_cell[1] as f64 * cell_size;
+        let chunk_origin_x = absolute_origin.x + data.start_cell[0] as f64 * cell_size;
+        let chunk_origin_z = absolute_origin.z + data.start_cell[1] as f64 * cell_size;
         for z in 0..=128 {
             for x in 0..=128 {
                 uvs.push(world_aligned_uv(
@@ -581,12 +579,10 @@ mod tests {
         let raw = world_aligned_uv(32.0, -17.25, 0.5, 0.25, scale);
         let shader_uv = [raw[0] / scale, raw[1] / scale];
         let expected = [
-            ((32.0_f64.rem_euclid(f64::from(scale)) + 0.5)
-                / f64::from(scale))
-                .rem_euclid(1.0) as f32,
-            ((-17.25_f64.rem_euclid(f64::from(scale)) + 0.25)
-                / f64::from(scale))
-                .rem_euclid(1.0) as f32,
+            ((32.0_f64.rem_euclid(f64::from(scale)) + 0.5) / f64::from(scale)).rem_euclid(1.0)
+                as f32,
+            ((-17.25_f64.rem_euclid(f64::from(scale)) + 0.25) / f64::from(scale)).rem_euclid(1.0)
+                as f32,
         ];
         assert!((shader_uv[0].rem_euclid(1.0) - expected[0]).abs() < 1.0e-6);
         assert!((shader_uv[1].rem_euclid(1.0) - expected[1]).abs() < 1.0e-6);
