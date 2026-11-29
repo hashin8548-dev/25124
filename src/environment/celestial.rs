@@ -49,10 +49,7 @@ pub(super) fn update_celestial_light(
     config: Res<RuntimeConfig>,
     mut lights: Query<
         (&mut DirectionalLight, &mut Transform, &mut SunDisk),
-        (
-            With<CelestialKeyLight>,
-            Without<MoonVisual>,
-        ),
+        (With<CelestialKeyLight>, Without<MoonVisual>),
     >,
     cameras: Query<
         &Transform,
