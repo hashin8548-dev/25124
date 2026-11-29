@@ -3128,8 +3128,7 @@ fn update_player_controller(
         if clock.clip != selected_clip || clock.reverse != rule.reverse_playback {
             let transition_duration = config.locomotion.transition_duration_s;
             if transition_duration > 0.0 {
-                let was_transitioning =
-                    animation_transition_is_active(&clock, transition_duration);
+                let was_transitioning = animation_transition_is_active(&clock, transition_duration);
                 if was_transitioning {
                     let mut snapshot = HashMap::new();
                     for (bone, bone_transform) in &bones {
@@ -3431,17 +3430,10 @@ fn animate_bones(
             continue;
         };
 
-        let target_pose = sample_animation_bone_pose(
-            &config,
-            clip,
-            &bone.name,
-            bone.rest_transform,
-            clock.phase,
-        );
-        let pose = if animation_transition_is_active(
-            clock,
-            config.locomotion.transition_duration_s,
-        ) {
+        let target_pose =
+            sample_animation_bone_pose(&config, clip, &bone.name, bone.rest_transform, clock.phase);
+        let pose = if animation_transition_is_active(clock, config.locomotion.transition_duration_s)
+        {
             let source_pose = clock
                 .transition_from_pose
                 .get(&bone.name)
