@@ -190,7 +190,7 @@ impl BlockWorld {
         let placement_mass = f64::from(definition.mass_per_placement);
         let available_mass = self.inventory.get(block_id).copied().unwrap_or(0.0);
         let remaining_inventory = (available_mass - placement_mass).max(0.0);
-        if remaining_inventory <= 1.0e-12 {
+        if remaining_inventory <= 0.0 {
             self.inventory.remove(block_id);
         } else if available_mass > 0.0 {
             self.inventory
