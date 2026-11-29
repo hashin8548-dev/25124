@@ -222,7 +222,6 @@ pub fn drive_human_action_pose(
     // and its moment arm (L). Damping follows a separate L⁴ estimate.
     let torque_scale = frame.powi(3);
     let damping_scale = frame.powi(4);
-    let rotational_assist = &settings.temporary_assists.rotational_assistance;
     let jump_assist = &settings.temporary_assists.jump_launch;
     let is_jump = action_state.action_name == settings.controls.jump;
     let jump_leg_scale = if is_jump && jump_assist.enabled {
@@ -306,24 +305,21 @@ pub fn drive_human_action_pose(
             (heading * root_target.rotation_engine.inverse() * child_target.rotation_engine)
                 .normalize();
 
-        let leg_assist = rotational_assist.enabled
-            && matches!(
-                child_name.as_str(),
-                "Thigh_L" | "Thigh_R" | "Leg_L" | "Leg_R"
-            );
-        let assist_scale = if leg_assist {
-            rotational_assist.strength * jump_leg_scale
+        let is_leg_joint = matches!(
+            child_name.as_str(),
+            "Thigh_L" | "Thigh_R" | "Leg_L" | "Leg_R"
+        );
+        // Jump launch remains an action-specific leg extension boost. No extra
+        // rotational assistance is applied to limbs during idle, walk, or other poses.
+        let jump_leg_assist = is_jump && jump_assist.enabled && is_leg_joint;
+        let assist_scale = if jump_leg_assist {
+            jump_leg_scale
         } else {
             1.0
         };
         let stiffness = settings.pose_stiffness_nm_per_rad * assist_scale * torque_scale;
         let damping = settings.pose_damping_nm_s_per_rad * assist_scale * damping_scale;
-        let max_torque = (if leg_assist {
-            rotational_assist.max_torque_nm
-        } else {
-            settings.max_pose_torque_nm
-        }) * strength_scale
-            * torque_scale;
+        let max_torque = settings.max_pose_torque_nm * assist_scale * strength_scale * torque_scale;
 
         let desired_relative =
             (desired_parent_rotation.inverse() * desired_child_rotation).normalize();
