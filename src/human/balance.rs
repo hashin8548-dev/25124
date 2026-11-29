@@ -119,7 +119,7 @@ pub(super) fn root_pose_pd_torque(
 /// Applies action-aware virtual foot reactions, center-of-mass correction and root orientation.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_human_balance(
-    spatial_query: SpatialQuery,
+    spatial_query: Option<SpatialQuery>,
     gravity: Res<Gravity>,
     action_state: Option<ResMut<HumanActionState>>,
     motions: Option<Res<HumanMotionLibrary>>,
@@ -178,10 +178,11 @@ pub(super) fn apply_human_balance(
             root_rotation = Some(transform.rotation);
             root_angular_velocity = forces.angular_velocity();
         }
-        if (part.bone_name == "Leg_L" || part.bone_name == "Leg_R")
+        if let Some(spatial_query) = spatial_query.as_ref()
+            && (part.bone_name == "Leg_L" || part.bone_name == "Leg_R")
             && let Some(bone) = rig.bone(&part.bone_name)
             && let Some(support) = probe_foot_support(
-                &spatial_query,
+                spatial_query,
                 &filter,
                 transform,
                 bone,
