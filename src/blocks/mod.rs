@@ -194,11 +194,11 @@ impl BlockWorld {
         // a full 0.25-unit placement from the player's external supply.
         if available_mass >= placement_mass {
             let remaining_inventory = available_mass - placement_mass;
-            if remaining_inventory <= 1.0e-12 {
-                self.inventory.remove(block_id);
-            } else {
+            if remaining_inventory > 0.0 {
                 self.inventory
                     .insert(block_id.to_owned(), remaining_inventory);
+            } else {
+                self.inventory.remove(block_id);
             }
         }
         self.push_parcel(
@@ -1409,6 +1409,27 @@ mod tests {
             + world.inventory.values().sum::<f64>();
         assert!((total_after - total_before).abs() < 1.0e-12);
         assert!((world.column(1, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn deposit_preserves_sub_epsilon_inventory_remainder() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let dirt = catalog.blocks["dirt"].clone();
+        let remainder = 5.0e-13_f64;
+        let placement_mass = f64::from(dirt.mass_per_placement);
+        let mut world = BlockWorld::default();
+        world
+            .inventory
+            .insert("dirt".to_owned(), placement_mass + remainder);
+        let total_before = world.inventory["dirt"];
+
+        world.deposit((0, 0), &dirt, "dirt");
+
+        assert!((world.inventory["dirt"] - remainder).abs() < 1.0e-16);
+        let total_after = world.column(0, 0).unwrap()[0].mass_units
+            + world.inventory.values().sum::<f64>();
+        assert!((total_after - total_before).abs() < 1.0e-16);
     }
 
     #[test]
