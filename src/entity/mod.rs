@@ -17,7 +17,7 @@ use bevy::{
     gltf::prelude::GltfAssetLabel,
     math::{DVec3, Mat4},
     prelude::*,
-    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance},
+    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady},
 };
 use serde::Deserialize;
 
@@ -39,6 +39,7 @@ struct PlayerCameraCrosshair;
 struct ModelRigRoot {
     player: Entity,
     handle: Handle<WorldAsset>,
+    instance_ready: bool,
     resolved: bool,
 }
 
@@ -46,6 +47,17 @@ struct ModelRigRoot {
 struct ProceduralRigRoot {
     player: Entity,
 }
+
+fn mark_authored_model_instance_ready(
+    ready: On<WorldInstanceReady>,
+    mut models: Query<&mut ModelRigRoot>,
+) {
+    if let Ok(mut model) = models.get_mut(ready.entity) {
+        model.instance_ready = true;
+        info!("Authored human GLB world instance is ready for skeleton binding.");
+    }
+}
+
 
 #[derive(Component)]
 struct RigBone {
@@ -1557,6 +1569,7 @@ fn spawn_human_smoke_floor(mut commands: Commands) {
         RigidBody::Static,
         Collider::cuboid(100.0, 1.0, 100.0),
         Transform::from_xyz(0.0, -0.5, 0.0),
+        GlobalTransform::default(),
     ));
 }
 
@@ -1847,7 +1860,8 @@ impl Plugin for EntityPlugin {
             }
         };
 
-        app.insert_resource(controller)
+        app.add_observer(mark_authored_model_instance_ready)
+            .insert_resource(controller)
             .insert_resource(animations)
             .add_systems(Startup, spawn_crosshair)
             .add_systems(OnEnter(AppMode::Simulation), spawn_player)
@@ -1924,6 +1938,7 @@ fn spawn_player(
                 rotation: Quat::from_rotation_y(initial_yaw),
                 ..default()
             },
+            GlobalTransform::default(),
             RootMotionIntent::default(),
             PlayerMotion::default(),
             AnimationClock {
@@ -1946,6 +1961,7 @@ fn spawn_player(
                 rotation: rig_space_rotation(&config),
                 ..default()
             },
+            GlobalTransform::default(),
             ChildOf(player),
         ))
         .id();
@@ -1955,6 +1971,7 @@ fn spawn_player(
             Name::new("Human Procedural Rig"),
             ProceduralRigRoot { player },
             Transform::IDENTITY,
+            GlobalTransform::default(),
             if config.model.use_procedural_fallback {
                 Visibility::Visible
             } else {
@@ -1973,10 +1990,12 @@ fn spawn_player(
             ModelRigRoot {
                 player,
                 handle: model_handle.clone(),
+                instance_ready: false,
                 resolved: false,
             },
             WorldAssetRoot(model_handle),
             Transform::IDENTITY,
+            GlobalTransform::default(),
             Visibility::Hidden,
             ChildOf(rig_space),
         ));
@@ -2009,6 +2028,7 @@ fn spawn_player(
                     rest_transform: Transform::IDENTITY,
                 },
                 Transform::IDENTITY,
+                GlobalTransform::default(),
                 ChildOf(parent),
             ))
             .id();
@@ -2042,6 +2062,7 @@ fn spawn_player(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(material)),
             Transform::from_translation(Vec3::from_array(part.offset_m)),
+            GlobalTransform::default(),
             ChildOf(bone_entity),
         ));
     }
@@ -2340,7 +2361,9 @@ fn bind_authored_model(
             );
             continue;
         }
-        if instance.is_none() {
+        // WorldInstance exists while its hierarchy may still be queued. Only bind after
+        // Bevy emits WorldInstanceReady for the root, which guarantees its child entities exist.
+        if instance.is_none() || !model.instance_ready {
             continue;
         }
 
