@@ -27,6 +27,8 @@ This identification is an evidence-based inference from the image channels, not 
 
 The Y orientation of the supplied tangent-space normal maps is not declared by the archive. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted.
 
+oldPBR does not define a dedicated ambient-occlusion channel. The block texture schema therefore supports an optional separate linear-space RGBA8 `occlusion` map for sources that actually provide one; the runtime uploads it as Bevy's `occlusion_texture` with a linear mip chain. The inspected MIEJOJO set has no separate AO file, so its current Dirt and Stone definitions leave this option unset rather than guessing at an unused alpha channel. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted.
+
 ## Parallax limitations
 
 Bevy 0.20.1's `StandardMaterial` depth map enables perspective-dependent parallax mapping without adding geometry. The configured relief method uses the tangent-space view direction and displaced UVs in Bevy's material shader. Keep depth scales conservative: extreme height discontinuities and intersecting surfaces can still show parallax artifacts, and the actual mesh silhouette is not displaced.
