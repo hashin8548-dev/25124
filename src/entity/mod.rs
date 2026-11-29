@@ -8,9 +8,9 @@ use anyhow::{Result, ensure};
 use avian3d::{
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, GravityScale, LinearDamping,
-        LinearVelocity, LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse,
-        RigidBody, ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
+        Collider, CustomPositionIntegration, GravityScale, LinearDamping, LinearVelocity,
+        LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
+        ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
     },
 };
 use bevy::{
@@ -308,7 +308,8 @@ impl Default for InputSettings {
             left: "a".to_owned(),
             right: "d".to_owned(),
             run: "shift".to_owned(),
-            ascend: "space".to_owned(),            sneak: "control".to_owned(),
+            ascend: "space".to_owned(),
+            sneak: "control".to_owned(),
             fly: "f".to_owned(),
         }
     }
@@ -3882,7 +3883,7 @@ fn advance_fall_animation_state(
     } else {
         motion.fall_elapsed_s += dt.max(0.0);
         if motion.fall_elapsed_s > fall_start_delay_s {
-                motion.fall_animation_started = true;
+            motion.fall_animation_started = true;
             motion.fall_animation_elapsed_s = 0.0;
             FallAnimationTransition::Started
         } else {
@@ -4110,7 +4111,7 @@ fn update_player_controller(
                     .entity(player_entity)
                     .insert(CustomPositionIntegration);
                 gravity_scale.0 = 0.0;
-                                linear_velocity.y = 0.0;
+                linear_velocity.y = 0.0;
                 motion.vertical_speed = 0.0;
                 if let Some(interrupted) = clock.active_action.take() {
                     action_events.write(AnimationActionEvent {
@@ -4654,7 +4655,7 @@ fn move_player_with_root_motion(
         motion.vertical_speed = linear_velocity.y;
 
         if grounded {
-                    if linear_velocity.y <= 0.0 {
+            if linear_velocity.y <= 0.0 {
                 motion.vertical_speed = 0.0;
             }
         }
