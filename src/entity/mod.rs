@@ -1551,12 +1551,8 @@ struct HumanSmokeTest {
     camera_behind_distance_m: f32,
     camera_shoulder_offset_m: f32,
     camera_height_offset_m: f32,
-}
-
-#[derive(Resource, Default)]
-struct HumanSmokeCameraInputGuard {
-    expected_translation: Option<Vec3>,
-    actual_translation_delta_m: Option<f32>,
+    camera_translation_expected: Option<Vec3>,
+    camera_translation_delta_m: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1746,7 +1742,6 @@ const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
     app.insert_resource(HumanSmokeTest::default())
-        .insert_resource(HumanSmokeCameraInputGuard::default())
         .add_systems(Startup, spawn_human_smoke_floor)
         .add_systems(
             Update,
@@ -1774,17 +1769,17 @@ fn spawn_human_smoke_floor(mut commands: Commands) {
 }
 
 fn verify_human_smoke_camera_translation(
-    mut guard: ResMut<HumanSmokeCameraInputGuard>,
+    mut state: ResMut<HumanSmokeTest>,
     cameras: Query<&Transform, With<FreeFlyCamera>>,
 ) {
-    let Some(expected_translation) = guard.expected_translation.take() else {
+    let Some(expected_translation) = state.camera_translation_expected.take() else {
         return;
     };
     let Some(actual) = cameras.iter().next() else {
-        guard.actual_translation_delta_m = Some(f32::INFINITY);
+        state.camera_translation_delta_m = Some(f32::INFINITY);
         return;
     };
-    guard.actual_translation_delta_m = Some(actual.translation.distance(expected_translation));
+    state.camera_translation_delta_m = Some(actual.translation.distance(expected_translation));
 }
 
 fn report_human_smoke_failure(reason: &str, exit: &mut MessageWriter<AppExit>) {
@@ -1850,7 +1845,6 @@ fn run_human_smoke_test(
     mesh_nodes: Query<(), With<Mesh3d>>,
     cameras: Query<(&Transform, &FreeFlyCamera, &Projection)>,
     crosshairs: Query<(&Visibility, &Node, &BackgroundColor), With<PlayerCameraCrosshair>>,
-    mut camera_input_guard: ResMut<HumanSmokeCameraInputGuard>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if menu.visible {
@@ -2090,7 +2084,7 @@ fn run_human_smoke_test(
                         track_camera_aim: false,
                     },
                 );
-                let Some((camera_transform, camera, _)) = cameras.iter().next() else {
+                let Some((_, camera, _)) = cameras.iter().next() else {
                     report_human_smoke_failure(
                         "third-person camera was not present before mouse-look verification",
                         &mut exit,
@@ -2209,16 +2203,14 @@ fn run_human_smoke_test(
                 aim_error.to_degrees()
             );
 
-            camera_input_guard.expected_translation = Some(camera_transform.translation);
-            camera_input_guard.actual_translation_delta_m = None;
+            state.camera_translation_expected = Some(camera_transform.translation);
+            state.camera_translation_delta_m = None;
             keys.press(KeyCode::Space);
             state.stage = HumanSmokeStage::CameraTranslation;
             state.stage_elapsed = 0.0;
         }
         HumanSmokeStage::CameraTranslation => {
-            let Some(camera_translation_delta_m) =
-                camera_input_guard.actual_translation_delta_m.take()
-            else {
+            let Some(camera_translation_delta_m) = state.camera_translation_delta_m.take() else {
                 if state.stage_elapsed > 1.0 {
                     report_human_smoke_failure(
                         "Simulation camera translation guard did not execute",
@@ -2227,7 +2219,7 @@ fn run_human_smoke_test(
                 }
                 return;
             };
-            camera_input_guard.expected_translation = None;
+            state.camera_translation_expected = None;
             if camera_translation_delta_m > 0.001 {
                 report_human_smoke_failure(
                     &format!(
