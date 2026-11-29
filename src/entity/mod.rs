@@ -1775,6 +1775,8 @@ struct HumanSmokeTest {
     action_start_head_rotation: Option<Quat>,
     action_started: bool,
     action_completed: bool,
+    action_interrupted: bool,
+    action_event_invalid: bool,
     action_head_motion_verified: bool,
     action_head_delta_rad: f32,
 }
@@ -2021,6 +2023,13 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
         )
         .add_systems(
             Update,
+            capture_human_smoke_action_events
+                .after(update_player_controller)
+                .before(sync_crosshair)
+                .run_if(in_state(AppMode::Simulation)),
+        )
+        .add_systems(
+            Update,
             verify_human_smoke_camera_translation
                 .after(CameraUpdateSet)
                 .before(update_player_controller)
@@ -2089,6 +2098,26 @@ fn prepare_human_smoke_action_input(
     println!("HUMAN_SMOKE_STAGE=nod_trigger key=N");
 }
 
+fn capture_human_smoke_action_events(
+    mut action_events: MessageReader<AnimationActionEvent>,
+    mut state: ResMut<HumanSmokeTest>,
+) {
+    for event in action_events.read() {
+        if event.action != "nod" {
+            continue;
+        }
+        if event.clip != "nod" {
+            state.action_event_invalid = true;
+            continue;
+        }
+        match event.status {
+            AnimationActionEventStatus::Started => state.action_started = true,
+            AnimationActionEventStatus::Completed => state.action_completed = true,
+            AnimationActionEventStatus::Interrupted => state.action_interrupted = true,
+        }
+    }
+}
+
 fn apply_human_smoke_case_input(keys: &mut ButtonInput<KeyCode>, movement: HumanSmokeMovementCase) {
     for key in [
         KeyCode::KeyW,
@@ -2140,11 +2169,9 @@ fn run_human_smoke_test(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
-    mut action_events: MessageReader<AnimationActionEvent>,
     players: Query<(Entity, &Transform, &AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
     models: Query<(Entity, &ModelRigRoot, &Visibility)>,
-    bones: Query<&RigBone>,
-    bone_poses: Query<(&RigBone, &Transform)>,
+    bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
     mesh_nodes: Query<(), With<Mesh3d>>,
     cameras: Query<(&Transform, &FreeFlyCamera, &Projection)>,
@@ -2195,7 +2222,7 @@ fn run_human_smoke_test(
             }
 
             let mut bone_counts = HashMap::<&str, usize>::new();
-            for bone in &bones {
+            for (bone, _) in &bones {
                 if bone.player == player_entity {
                     *bone_counts.entry(bone.name.as_str()).or_default() += 1;
                 }
@@ -2777,7 +2804,7 @@ fn run_human_smoke_test(
                 state.mouse_pitch_delta_rad.to_degrees()
             );
 
-            let Some((_, head_transform)) = bone_poses
+            let Some((_, head_transform)) = bones
                 .iter()
                 .find(|(bone, _)| bone.player == player_entity && bone.name == "Head")
             else {
@@ -2791,6 +2818,8 @@ fn run_human_smoke_test(
             state.action_start_head_rotation = Some(head_transform.rotation);
             state.action_started = false;
             state.action_completed = false;
+            state.action_interrupted = false;
+            state.action_event_invalid = false;
             state.action_head_motion_verified = false;
             state.action_head_delta_rad = 0.0;
             state.stage = HumanSmokeStage::ActionTrigger;
@@ -2798,31 +2827,19 @@ fn run_human_smoke_test(
         }
         HumanSmokeStage::ActionTrigger => {}
         HumanSmokeStage::ActionPlayback => {
-            for event in action_events.read() {
-                if event.player != player_entity || event.action != "nod" {
-                    continue;
-                }
-                if event.clip != "nod" {
-                    report_human_smoke_failure(
-                        &format!(
-                            "nod action emitted an event for unexpected clip '{}'",
-                            event.clip
-                        ),
-                        &mut exit,
-                    );
-                    return;
-                }
-                match event.status {
-                    AnimationActionEventStatus::Started => state.action_started = true,
-                    AnimationActionEventStatus::Completed => state.action_completed = true,
-                    AnimationActionEventStatus::Interrupted => {
-                        report_human_smoke_failure(
-                            "nod action was interrupted during its uninterrupted playback test",
-                            &mut exit,
-                        );
-                        return;
-                    }
-                }
+            if state.action_event_invalid {
+                report_human_smoke_failure(
+                    "nod action emitted an event for an unexpected animation clip",
+                    &mut exit,
+                );
+                return;
+            }
+            if state.action_interrupted {
+                report_human_smoke_failure(
+                    "nod action was interrupted during its uninterrupted playback test",
+                    &mut exit,
+                );
+                return;
             }
 
             let Some(binding) = config
@@ -2896,7 +2913,7 @@ fn run_human_smoke_test(
                     return;
                 }
 
-                let Some((_, head_transform)) = bone_poses
+                let Some((_, head_transform)) = bones
                     .iter()
                     .find(|(bone, _)| bone.player == player_entity && bone.name == "Head")
                 else {
