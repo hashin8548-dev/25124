@@ -5151,6 +5151,7 @@ fn sync_crosshair(
 
 #[cfg(test)]
 mod tests {
+    use avian3d::prelude::{ColliderDensity, Mass};
     use super::*;
 
     #[test]
@@ -6260,6 +6261,35 @@ mod tests {
         assert!(
             !action.apply_root_motion,
             "jump animation must not drive collider motion"
+        );
+    }
+
+    #[test]
+    fn checked_in_jump_impulse_has_a_natural_ballistic_flight_envelope() {
+        let human_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("entity_data")
+            .join("human");
+        let config = ControllerConfig::load(&human_directory)
+            .expect("the checked-in human controller config must be valid");
+        let radius = config.player.capsule_radius_m;
+        let segment_length = config.player.capsule_height_m - 2.0 * radius;
+        let collider = Collider::capsule(radius, segment_length);
+        let mass_kg = Mass::from_shape(&collider, ColliderDensity::default().0).0;
+
+        assert!(mass_kg.is_finite() && mass_kg > 0.0);
+        let takeoff_speed_m_s = config.jump.impulse_n_s / mass_kg;
+        let gravity_m_s2 = 9.81;
+        let apex_height_m = takeoff_speed_m_s.powi(2) / (2.0 * gravity_m_s2);
+        let flight_time_s = 2.0 * takeoff_speed_m_s / gravity_m_s2;
+
+        assert!(
+            (0.55..=0.65).contains(&apex_height_m),
+            "the checked-in impulse should produce a ~0.60 m ballistic apex, got {apex_height_m:.3} m"
+        );
+        assert!(
+            (0.68..=0.72).contains(&flight_time_s),
+            "the checked-in impulse should produce a ~0.70 s ballistic flight, got {flight_time_s:.3} s"
         );
     }
 
