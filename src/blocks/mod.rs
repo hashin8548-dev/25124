@@ -767,8 +767,7 @@ fn procedural_fallback_material(
 
     info!(
         "Block '{id}' generated {FALLBACK_TEXTURE_EDGE}x{FALLBACK_TEXTURE_EDGE} procedural fallback PBR maps; Relief parallax depth={:.3}, steps={}",
-        definition.textures.parallax_depth_scale,
-        definition.textures.parallax_relief_steps
+        definition.textures.parallax_depth_scale, definition.textures.parallax_relief_steps
     );
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
