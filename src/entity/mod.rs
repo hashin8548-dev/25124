@@ -3020,7 +3020,7 @@ fn run_human_smoke_test(
             );
             let mut barrier_translation =
                 player_transform.translation + barrier_forward * barrier_offset;
-            barrier_translation.y = HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M;
+            barrier_translation.y = player_transform.translation.y;
             commands.spawn((
                 Name::new("Human smoke-test collision barrier"),
                 RigidBody::Static,
