@@ -3,7 +3,7 @@
 //! These tests use Avian's real physics schedule and the engine's fixed-step/substep settings.
 //! The probes deliberately have no aerodynamic or externally applied forces.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use avian3d::prelude::{
     Collider, Gravity, GravityScale, LinearVelocity, Mass, PhysicsPlugins, Position, RigidBody,
@@ -20,7 +20,7 @@ struct FreeFallState {
     velocity: Vec3,
 }
 
-fn free_fall_app() -> App {
+fn free_fall_app(gravity: Vec3) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -34,7 +34,7 @@ fn free_fall_app() -> App {
     )))
     .insert_resource(Time::<Fixed>::from_hz(120.0))
     .insert_resource(SubstepCount(16))
-    .insert_resource(Gravity(Vec3::new(0.0, -9.81, 0.0)))
+    .insert_resource(Gravity(gravity))
     .add_systems(Startup, spawn_free_fall_probes);
 
     app.finish();
@@ -84,8 +84,15 @@ fn simulate(app: &mut App, steps: usize) {
 }
 
 #[test]
-fn earth_gravity_produces_mass_independent_free_fall() {
-    let mut app = free_fall_app();
+fn configured_gravity_produces_mass_independent_free_fall() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config = crate::config::RuntimeConfig::load_library_bootstrap(
+        root.join("data"),
+        root.join("assets"),
+    )
+    .expect("checked-in engine physics settings must load");
+    let expected_acceleration_m_s2 = Vec3::from_array(config.effective_gravity_m_s2());
+    let mut app = free_fall_app(expected_acceleration_m_s2);
     app.update();
 
     let before = capture_free_fall_states(&mut app);
@@ -93,7 +100,6 @@ fn earth_gravity_produces_mass_independent_free_fall() {
     let after = capture_free_fall_states(&mut app);
 
     let elapsed_seconds = 1.0;
-    let expected_acceleration_m_s2 = Vec3::new(0.0, -9.81, 0.0);
     let expected_velocity_change = expected_acceleration_m_s2 * elapsed_seconds;
 
     for index in 0..before.len() {
@@ -101,7 +107,7 @@ fn earth_gravity_produces_mass_independent_free_fall() {
             (after[index].velocity - before[index].velocity) / elapsed_seconds;
         assert!(
             (measured_acceleration - expected_acceleration_m_s2).length() < 0.05,
-            "probe {index} did not accelerate at Earth gravity: measured={measured_acceleration:?}"
+            "probe {index} did not accelerate at configured gravity: measured={measured_acceleration:?}"
         );
 
         let expected_displacement = before[index].velocity * elapsed_seconds
