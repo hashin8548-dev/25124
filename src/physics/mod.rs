@@ -2,11 +2,11 @@ mod aerodynamics;
 mod bonds;
 #[cfg(test)]
 mod collision_validation;
-#[cfg(test)]
-mod gravity_validation;
 mod contacts;
 mod coupled_restitution;
 mod destructibility;
+#[cfg(test)]
+mod gravity_validation;
 mod rolling;
 mod structural;
 
