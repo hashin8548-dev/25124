@@ -471,6 +471,7 @@ struct TerrainMeshBuffers {
     tangents: Vec<[f32; 4]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    shared_vertex_indices: HashMap<u64, u32>,
 }
 
 impl TerrainMeshBuffers {
@@ -491,6 +492,40 @@ impl TerrainMeshBuffers {
             .extend(winding.indices().into_iter().map(|index| base + index));
     }
 
+    fn push_quad_shared(
+        &mut self,
+        positions: [[f32; 3]; 4],
+        normals: [[f32; 3]; 4],
+        tangents: [[f32; 4]; 4],
+        uvs: [[f32; 2]; 4],
+        vertex_keys: [u64; 4],
+        winding: QuadWinding,
+    ) {
+        let mut quad_indices = [0_u32; 4];
+        for index in 0..4 {
+            let vertex_index =
+                if let Some(&cached) = self.shared_vertex_indices.get(&vertex_keys[index]) {
+                    cached
+                } else {
+                    let vertex_index = self.positions.len() as u32;
+                    self.positions.push(positions[index]);
+                    self.normals.push(normals[index]);
+                    self.tangents.push(tangents[index]);
+                    self.uvs.push(uvs[index]);
+                    self.shared_vertex_indices
+                        .insert(vertex_keys[index], vertex_index);
+                    vertex_index
+                };
+            quad_indices[index] = vertex_index;
+        }
+        self.indices.extend(
+            winding
+                .indices()
+                .into_iter()
+                .map(|index| quad_indices[index as usize]),
+        );
+    }
+
     fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
@@ -500,6 +535,12 @@ impl TerrainMeshBuffers {
         mesh.insert_indices(Indices::U32(self.indices));
         mesh
     }
+}
+
+/// Stable collision-vertex key combining the regular terrain-grid vertex with its
+/// discrete vertical surface offset. UV seams do not affect collider vertex sharing.
+fn collision_vertex_key(vertex_index: usize, surface_offset: f32) -> u64 {
+    ((vertex_index as u64) << 32) | u64::from(surface_offset.to_bits())
 }
 
 fn append_collider_quad_shared(
@@ -606,17 +647,54 @@ fn build_terrain_meshes(
             let normals = frame_indices.map(|index| vertex_frames[index].0);
             let tangents = frame_indices.map(|index| vertex_frames[index].1);
             let vertex_keys =
-                frame_indices.map(|index| terrain_top_vertex_key(index, surface_offset));
-            // Every 0.25 m terrain cell receives a complete, independent texture tile.
-            // Per-cell UV resets require duplicated top-face vertices at shared grid edges.
-            let uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-            groups.entry(block_id.to_owned()).or_default().push_quad(
-                positions,
-                normals,
-                tangents,
-                uvs,
-                QuadWinding::Up,
-            );
+                frame_indices.map(|index| collision_vertex_key(index, surface_offset));
+            // Match top-face scale to the material's configured world-space texture period.
+            // The same world-aligned mapping is used for sidewalls, so parallax displacement
+            // has the intended physical scale and remains continuous across chunk boundaries.
+            let texture_scale = block_texture_scale(config, block_id);
+            let local_x_world = x as f64 * cell_size_world;
+            let local_z_world = z as f64 * cell_size_world;
+            let uvs = [
+                world_aligned_material_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    local_x_world,
+                    local_z_world,
+                    texture_scale,
+                ),
+                world_aligned_material_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    local_x_world,
+                    local_z_world + cell_size_world,
+                    texture_scale,
+                ),
+                world_aligned_material_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    local_x_world + cell_size_world,
+                    local_z_world,
+                    texture_scale,
+                ),
+                world_aligned_material_uv(
+                    chunk_origin_x,
+                    chunk_origin_z,
+                    local_x_world + cell_size_world,
+                    local_z_world + cell_size_world,
+                    texture_scale,
+                ),
+            ];
+            groups
+                .entry(block_id.to_owned())
+                .or_default()
+                .push_quad_shared(
+                    positions,
+                    normals,
+                    tangents,
+                    uvs,
+                    vertex_keys,
+                    QuadWinding::Up,
+                );
             // Physics geometry remains position-shared; it has no UV seam requirement.
             append_collider_quad_shared(
                 &mut collider_positions,
@@ -881,22 +959,22 @@ fn append_boundary_wall(
         let top_start_y = f64::from(base_start + top_offset);
         let top_end_y = f64::from(base_end + top_offset);
         let uvs = [
-            world_aligned_wall_uv(along_start, uv_origin_y, 0.0, 0.0, texture_scale),
-            world_aligned_wall_uv(
+            world_aligned_material_uv(along_start, uv_origin_y, 0.0, 0.0, texture_scale),
+            world_aligned_material_uv(
                 along_start,
                 uv_origin_y,
                 along_length,
                 bottom_end_y - uv_origin_y,
                 texture_scale,
             ),
-            world_aligned_wall_uv(
+            world_aligned_material_uv(
                 along_start,
                 uv_origin_y,
                 0.0,
                 top_start_y - uv_origin_y,
                 texture_scale,
             ),
-            world_aligned_wall_uv(
+            world_aligned_material_uv(
                 along_start,
                 uv_origin_y,
                 along_length,
@@ -1014,7 +1092,7 @@ fn geological_sidewall_segments(
     segments
 }
 
-fn world_aligned_wall_uv(
+fn world_aligned_material_uv(
     origin_along_world: f64,
     origin_world_y: f64,
     local_along_world: f64,
@@ -1105,9 +1183,11 @@ mod tests {
     }
 
     #[test]
-    fn each_terrain_cell_maps_the_complete_texture_independently() {
+    fn top_faces_use_configured_world_texture_scale_and_share_uv_edges() {
         let normals = [[0.0, 1.0, 0.0]; 4];
         let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
+        let texture_scale = 0.8_f32;
+        let cell_size = 0.25_f64;
         let left_positions = [
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.25],
@@ -1120,23 +1200,124 @@ mod tests {
             [0.5, 0.0, 0.0],
             [0.5, 0.0, 0.25],
         ];
-        let cell_uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+        let left_uvs = [
+            world_aligned_material_uv(0.0, 0.0, 0.0, 0.0, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, 0.0, cell_size, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, cell_size, 0.0, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, cell_size, cell_size, texture_scale),
+        ];
+        let right_uvs = [
+            world_aligned_material_uv(0.0, 0.0, cell_size, 0.0, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, cell_size, cell_size, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, 2.0 * cell_size, 0.0, texture_scale),
+            world_aligned_material_uv(0.0, 0.0, 2.0 * cell_size, cell_size, texture_scale),
+        ];
+        let left_keys = [0, 129, 1, 130].map(|index| collision_vertex_key(index, 0.0));
+        let right_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.0));
         let mut buffers = TerrainMeshBuffers::default();
-        buffers.push_quad(left_positions, normals, tangents, cell_uvs, QuadWinding::Up);
-        buffers.push_quad(
+        buffers.push_quad_shared(
+            left_positions,
+            normals,
+            tangents,
+            left_uvs,
+            left_keys,
+            QuadWinding::Up,
+        );
+        buffers.push_quad_shared(
             right_positions,
             normals,
             tangents,
-            cell_uvs,
+            right_uvs,
+            right_keys,
             QuadWinding::Up,
         );
 
-        // The shared geometric edge has duplicated vertices so its UV can reset from 1 to 0.
-        assert_eq!(buffers.positions.len(), 8);
-        assert_eq!(buffers.positions[2], buffers.positions[4]);
-        assert_eq!(buffers.uvs[2], [1.0, 0.0]);
-        assert_eq!(buffers.uvs[4], [0.0, 0.0]);
-        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
+        let expected_cell_uv_span = cell_size as f32 / texture_scale;
+        assert_eq!(buffers.positions.len(), 6);
+        assert_eq!(buffers.positions[2], right_positions[0]);
+        assert_eq!(buffers.uvs[1], [0.0, expected_cell_uv_span]);
+        assert_eq!(buffers.uvs[2], [expected_cell_uv_span, 0.0]);
+        assert_eq!(buffers.uvs[4], [2.0 * expected_cell_uv_span, 0.0]);
+        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+        assert!((left_uvs[2][0] - left_uvs[0][0] - expected_cell_uv_span).abs() < 1.0e-6);
+        assert!((right_uvs[2][0] - right_uvs[0][0] - expected_cell_uv_span).abs() < 1.0e-6);
+        assert!((left_uvs[1][1] - left_uvs[0][1] - expected_cell_uv_span).abs() < 1.0e-6);
+        assert!((right_uvs[1][1] - right_uvs[0][1] - expected_cell_uv_span).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn top_face_uv_phase_is_continuous_across_chunk_boundaries() {
+        let texture_scale = 0.7_f32;
+        let chunk_edge_world = 128.0 * 0.25;
+        let before = world_aligned_material_uv(0.0, 0.0, chunk_edge_world, 8.0, texture_scale);
+        let after = world_aligned_material_uv(chunk_edge_world, 0.0, 0.0, 8.0, texture_scale);
+
+        assert!((before[0].fract() - after[0].fract()).abs() < 1.0e-5);
+        assert!((before[1].fract() - after[1].fract()).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn uniform_chunk_top_faces_share_the_129_by_129_grid() {
+        const CELLS: usize = 128;
+        let mut buffers = TerrainMeshBuffers::default();
+        let normals = [[0.0, 1.0, 0.0]; 4];
+        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
+        let vertex_edge = CELLS + 1;
+
+        for z in 0..CELLS {
+            for x in 0..CELLS {
+                let vertex_indices = [
+                    z * vertex_edge + x,
+                    (z + 1) * vertex_edge + x,
+                    z * vertex_edge + x + 1,
+                    (z + 1) * vertex_edge + x + 1,
+                ];
+                let positions = [
+                    [x as f32 * 0.25, 0.0, z as f32 * 0.25],
+                    [x as f32 * 0.25, 0.0, (z + 1) as f32 * 0.25],
+                    [(x + 1) as f32 * 0.25, 0.0, z as f32 * 0.25],
+                    [(x + 1) as f32 * 0.25, 0.0, (z + 1) as f32 * 0.25],
+                ];
+                let cell_size = 0.25_f64;
+                let texture_scale = 0.8_f32;
+                let uvs = [
+                    world_aligned_material_uv(
+                        0.0,
+                        0.0,
+                        x as f64 * cell_size,
+                        z as f64 * cell_size,
+                        texture_scale,
+                    ),
+                    world_aligned_material_uv(
+                        0.0,
+                        0.0,
+                        x as f64 * cell_size,
+                        (z + 1) as f64 * cell_size,
+                        texture_scale,
+                    ),
+                    world_aligned_material_uv(
+                        0.0,
+                        0.0,
+                        (x + 1) as f64 * cell_size,
+                        z as f64 * cell_size,
+                        texture_scale,
+                    ),
+                    world_aligned_material_uv(
+                        0.0,
+                        0.0,
+                        (x + 1) as f64 * cell_size,
+                        (z + 1) as f64 * cell_size,
+                        texture_scale,
+                    ),
+                ];
+                let keys = vertex_indices.map(|index| collision_vertex_key(index, 0.0));
+                buffers.push_quad_shared(positions, normals, tangents, uvs, keys, QuadWinding::Up);
+            }
+        }
+
+        assert_eq!(buffers.positions.len(), vertex_edge * vertex_edge);
+        assert!((buffers.uvs.last().expect("last top UV")[0] - 40.0).abs() < 1.0e-5);
+        assert_eq!(buffers.indices.len(), CELLS * CELLS * 6);
     }
 
     #[test]
@@ -1153,9 +1334,9 @@ mod tests {
             [0.5, 0.0, 0.0],
             [0.5, 0.0, 0.25],
         ];
-        let left_keys = [0, 129, 1, 130].map(|index| terrain_top_vertex_key(index, 0.0));
-        let right_keys = [1, 130, 2, 131].map(|index| terrain_top_vertex_key(index, 0.0));
-        let elevated_keys = [1, 130, 2, 131].map(|index| terrain_top_vertex_key(index, 0.25));
+        let left_keys = [0, 129, 1, 130].map(|index| collision_vertex_key(index, 0.0));
+        let right_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.0));
+        let elevated_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.25));
 
         let mut collider_positions = Vec::new();
         let mut collider_indices = Vec::new();
@@ -1289,11 +1470,11 @@ mod tests {
         assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
     }
     #[test]
-    fn wall_uvs_remain_world_aligned_and_repeat_by_texture_period() {
+    fn material_uvs_remain_world_aligned_and_repeat_by_texture_period() {
         let scale = 0.8_f32;
-        let start = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.0, scale);
-        let end = world_aligned_wall_uv(0.75, -3.5, 0.25, 0.0, scale);
-        let upper = world_aligned_wall_uv(0.75, -3.5, 0.0, 0.2, scale);
+        let start = world_aligned_material_uv(0.75, -3.5, 0.0, 0.0, scale);
+        let end = world_aligned_material_uv(0.75, -3.5, 0.25, 0.0, scale);
+        let upper = world_aligned_material_uv(0.75, -3.5, 0.0, 0.2, scale);
 
         assert!((end[0] - start[0] - 0.25 / scale).abs() < 1.0e-6);
         assert!((upper[1] - start[1] - 0.2 / scale).abs() < 1.0e-6);

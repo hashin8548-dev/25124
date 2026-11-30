@@ -57,6 +57,8 @@ pub struct RuntimeConfig {
     pub paths: ProjectPaths,
     /// True when no explicit --world argument was supplied.
     pub start_in_library: bool,
+    /// Enables opt-in frame-time window telemetry for local performance measurements.
+    pub diagnostics_enabled: bool,
 }
 
 impl RuntimeConfig {
@@ -65,6 +67,7 @@ impl RuntimeConfig {
         let mut data_override = None;
         let mut assets_override = None;
         let mut world_override = None;
+        let mut diagnostics_enabled = false;
 
         let mut args = env::args().skip(1);
         while let Some(argument) = args.next() {
@@ -77,6 +80,7 @@ impl RuntimeConfig {
                 "--data" => data_override = Some(next_path(&mut args, "--data")?),
                 "--assets" => assets_override = Some(next_path(&mut args, "--assets")?),
                 "--world" => world_override = Some(next_path(&mut args, "--world")?),
+                "--diagnostics" => diagnostics_enabled = true,
                 unknown => bail!("unknown argument '{unknown}'. Run with --help for usage."),
             }
         }
@@ -132,6 +136,7 @@ impl RuntimeConfig {
 
         config.paths.project_root = root;
         config.start_in_library = start_in_library;
+        config.diagnostics_enabled = diagnostics_enabled;
         Ok(Some(config))
     }
 
@@ -179,6 +184,7 @@ impl RuntimeConfig {
                     .join(".library-bootstrap-state.json"),
             },
             start_in_library: true,
+            diagnostics_enabled: false,
         })
     }
 
@@ -227,6 +233,7 @@ impl RuntimeConfig {
                 world_state: world_state_path,
             },
             start_in_library: false,
+            diagnostics_enabled: false,
         })
     }
 }
@@ -460,8 +467,9 @@ fn detect_project_root() -> Result<PathBuf> {
 fn print_help() {
     println!(
         "Physics Sandbox\n\
-         Usage: physics_sandbox [--root PATH] [--data PATH] [--assets PATH] [--world PATH]\n\
-         Paths may be absolute or relative to --root.\n"
+         Usage: physics_sandbox [--root PATH] [--data PATH] [--assets PATH] [--world PATH] [--diagnostics]\n\
+         Paths may be absolute or relative to --root.\n\
+         --diagnostics logs five-second average frame time, p99 frame time, average FPS, and 1% low FPS.\n"
     );
 }
 

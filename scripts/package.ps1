@@ -63,6 +63,20 @@ try {
         Copy-Item -LiteralPath $Source -Destination (Join-Path $Dist $Directory) -Recurse -Force
     }
 
+    # Local texture-pack inputs and compiled derivatives are intentionally not redistributed.
+    # They may be copyright-restricted even when Git ignores them; package assembly must enforce
+    # this independently of source-control status.
+    $PackagedBlockTextures = Join-Path $Dist "assets/textures/block"
+    if (Test-Path -LiteralPath $PackagedBlockTextures -PathType Container) {
+        Get-ChildItem -LiteralPath $PackagedBlockTextures -File -Recurse |
+            Where-Object { $_.Extension -in @(".png", ".ktx2") -or $_.Name.EndsWith(".png.meta") } |
+            Remove-Item -Force
+    }
+    $PackagedCompiledTextures = Join-Path $Dist "assets/textures/compiled"
+    if (Test-Path -LiteralPath $PackagedCompiledTextures -PathType Container) {
+        Remove-Item -LiteralPath $PackagedCompiledTextures -Recurse -Force
+    }
+
     # Mods are an optional extension point. Always create the directory so
     # the portable layout remains stable even when no mods are installed.
     $ModsSource = Join-Path $Root "mods"

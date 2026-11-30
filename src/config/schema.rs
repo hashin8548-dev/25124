@@ -372,8 +372,12 @@ pub enum PbrTextureFormat {
 #[serde(deny_unknown_fields)]
 pub struct BlockTextureDefinition {
     pub albedo: String,
-    pub normal: String,
-    pub specular: String,
+    /// Optional oldPBR normal/height map. Missing maps do not disable other material inputs.
+    #[serde(default)]
+    pub normal: Option<String>,
+    /// Optional oldPBR specular map. Missing maps do not disable other material inputs.
+    #[serde(default)]
+    pub specular: Option<String>,
     /// Optional linear-space occlusion texture. OldPBR does not define an AO channel.
     #[serde(default)]
     pub occlusion: Option<String>,

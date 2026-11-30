@@ -183,8 +183,12 @@ pub fn validate_all(
             "block '{id}' fallback_color_srgba channels must be finite and in [0, 1]"
         );
         validate_asset_path(&block.textures.albedo)?;
-        validate_asset_path(&block.textures.normal)?;
-        validate_asset_path(&block.textures.specular)?;
+        if let Some(normal) = &block.textures.normal {
+            validate_asset_path(normal)?;
+        }
+        if let Some(specular) = &block.textures.specular {
+            validate_asset_path(specular)?;
+        }
         if let Some(occlusion) = &block.textures.occlusion {
             validate_asset_path(occlusion)?;
         }

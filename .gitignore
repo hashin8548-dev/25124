@@ -7,3 +7,8 @@ worlds/**/state.json.tmp
 worlds/**/state.json.bak
 .25124-preferences.json
 .25124-preferences.json.tmp
+/assets/textures/block/*.png
+/assets/textures/block/*.png.meta
+/assets/textures/block/*.ktx2
+/assets/textures/compiled/
+/imported_assets/

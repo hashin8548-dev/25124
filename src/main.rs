@@ -5,6 +5,7 @@ mod console;
 mod engine;
 pub(crate) mod environment;
 pub mod grid;
+mod performance;
 mod persistence;
 mod physics;
 mod rendering;
@@ -13,7 +14,11 @@ mod ui;
 mod world;
 
 use anyhow::Result;
-use bevy::{asset::AssetPlugin, math::DVec3, prelude::*};
+use bevy::{
+    asset::{AssetMode, AssetPlugin},
+    math::DVec3,
+    prelude::*,
+};
 
 use crate::{
     config::{BodyType, RuntimeConfig, WorldLibrary},
@@ -34,6 +39,7 @@ fn run() -> Result<()> {
         return Ok(());
     };
     let start_in_library = config.start_in_library;
+    let diagnostics_enabled = config.diagnostics_enabled;
     let world_state = if start_in_library {
         // The first valid world only bootstraps shared engine/content settings. Do not read its
         // save file until the user explicitly selects it in the library.
@@ -57,9 +63,16 @@ fn run() -> Result<()> {
         .insert_resource(world_origin)
         .add_plugins(DefaultPlugins.set(AssetPlugin {
             file_path: asset_root,
+            // Material KTX2 assets are compiled offline and loaded directly.
+            // Do not copy or recompress them through the runtime AssetProcessor.
+            mode: AssetMode::Unprocessed,
             ..default()
         }))
         .add_plugins(EnginePlugin);
+
+    if diagnostics_enabled {
+        app.add_plugins(performance::PerformanceDiagnosticsPlugin);
+    }
 
     if !start_in_library {
         app.insert_resource(NextState::Pending(AppMode::Simulation));

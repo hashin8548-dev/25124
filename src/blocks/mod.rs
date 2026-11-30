@@ -16,6 +16,12 @@ use crate::{
     world::WorldOrigin,
 };
 
+const PARALLAX_DEPTH_BOOST: f32 = 1.15;
+
+fn effective_parallax_depth_scale(configured: f32) -> f32 {
+    configured * PARALLAX_DEPTH_BOOST
+}
+
 /// One indivisible placement mass. The amount is persisted independently of its rendered height.
 #[derive(Clone, Debug)]
 pub(crate) struct BlockParcel {
@@ -378,14 +384,29 @@ impl BlockMaterials {
 #[derive(Clone)]
 struct SourceTextureHandles {
     albedo: Handle<Image>,
-    normal: Handle<Image>,
-    specular: Handle<Image>,
+    normal: Option<Handle<Image>>,
+    specular: Option<Handle<Image>>,
     occlusion: Option<Handle<Image>>,
+}
+
+#[derive(Clone)]
+struct CompiledTextureHandles {
+    albedo: Handle<Image>,
+    normal: Option<Handle<Image>>,
+    depth: Option<Handle<Image>>,
+    metallic_roughness: Option<Handle<Image>>,
+    emissive: Option<Handle<Image>>,
+}
+
+#[derive(Clone)]
+enum BlockTextureHandles {
+    Compiled(CompiledTextureHandles),
+    Source(SourceTextureHandles),
 }
 
 #[derive(Resource, Default)]
 struct PendingBlockTextures {
-    sources: BTreeMap<String, SourceTextureHandles>,
+    sources: BTreeMap<String, BlockTextureHandles>,
     started: bool,
     completed: bool,
 }
@@ -421,41 +442,72 @@ fn begin_texture_loads(
     mut pending: ResMut<PendingBlockTextures>,
 ) {
     for (id, definition) in &config.blocks.blocks {
-        let handles = SourceTextureHandles {
-            albedo: asset_server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = true;
-                    settings.asset_usage =
-                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                })
-                .load(definition.textures.albedo.clone()),
-            normal: asset_server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = false;
-                    settings.asset_usage =
-                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                })
-                .load(definition.textures.normal.clone()),
-            specular: asset_server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = false;
-                    settings.asset_usage =
-                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                })
-                .load(definition.textures.specular.clone()),
-            occlusion: definition.textures.occlusion.as_ref().map(|path| {
-                asset_server
+        let compiled_root = config
+            .paths
+            .assets_dir
+            .join("textures")
+            .join("compiled")
+            .join(id);
+        let compiled_albedo_path = compiled_root.join("albedo.ktx2");
+
+        let handles = if compiled_albedo_path.is_file() {
+            let asset_path = |filename: &str| format!("textures/compiled/{id}/{filename}");
+            let optional_map = |filename: &str| {
+                compiled_root
+                    .join(filename)
+                    .is_file()
+                    .then(|| asset_server.load(asset_path(filename)))
+            };
+
+            BlockTextureHandles::Compiled(CompiledTextureHandles {
+                albedo: asset_server.load(asset_path("albedo.ktx2")),
+                normal: optional_map("normal_rg.ktx2"),
+                depth: optional_map("depth.ktx2"),
+                metallic_roughness: optional_map("metallic_roughness_rg.ktx2"),
+                emissive: optional_map("emissive.ktx2"),
+            })
+        } else {
+            let handles = SourceTextureHandles {
+                albedo: asset_server
                     .load_builder()
                     .with_settings(|settings: &mut ImageLoaderSettings| {
-                        settings.is_srgb = false;
+                        settings.is_srgb = true;
                         settings.asset_usage =
                             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
                     })
-                    .load(path.clone())
-            }),
+                    .load(definition.textures.albedo.clone()),
+                normal: definition.textures.normal.as_ref().map(|path| {
+                    asset_server
+                        .load_builder()
+                        .with_settings(|settings: &mut ImageLoaderSettings| {
+                            settings.is_srgb = false;
+                            settings.asset_usage =
+                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                        })
+                        .load(path.clone())
+                }),
+                specular: definition.textures.specular.as_ref().map(|path| {
+                    asset_server
+                        .load_builder()
+                        .with_settings(|settings: &mut ImageLoaderSettings| {
+                            settings.is_srgb = false;
+                            settings.asset_usage =
+                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                        })
+                        .load(path.clone())
+                }),
+                occlusion: definition.textures.occlusion.as_ref().map(|path| {
+                    asset_server
+                        .load_builder()
+                        .with_settings(|settings: &mut ImageLoaderSettings| {
+                            settings.is_srgb = false;
+                            settings.asset_usage =
+                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+                        })
+                        .load(path.clone())
+                }),
+            };
+            BlockTextureHandles::Source(handles)
         };
         pending.sources.insert(id.clone(), handles);
     }
@@ -493,14 +545,41 @@ fn complete_texture_loads(
                 bevy::asset::LoadState::Failed(_)
             )
     };
-    if pending.sources.values().any(|handles| {
-        !is_resolved(handles.albedo.id())
-            || !is_resolved(handles.normal.id())
-            || !is_resolved(handles.specular.id())
-            || handles
-                .occlusion
-                .as_ref()
-                .is_some_and(|handle| !is_resolved(handle.id()))
+    if pending.sources.values().any(|handles| match handles {
+        BlockTextureHandles::Compiled(handles) => {
+            !is_resolved(handles.albedo.id())
+                || handles
+                    .normal
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+                || handles
+                    .depth
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+                || handles
+                    .metallic_roughness
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+                || handles
+                    .emissive
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+        }
+        BlockTextureHandles::Source(handles) => {
+            !is_resolved(handles.albedo.id())
+                || handles
+                    .normal
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+                || handles
+                    .specular
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+                || handles
+                    .occlusion
+                    .as_ref()
+                    .is_some_and(|handle| !is_resolved(handle.id()))
+        }
     }) {
         return;
     }
@@ -508,6 +587,31 @@ fn complete_texture_loads(
     for (id, definition) in &config.blocks.blocks {
         let Some(handles) = pending.sources.get(id) else {
             continue;
+        };
+        if let BlockTextureHandles::Compiled(handles) = handles {
+            let material = compiled_standard_material(
+                id,
+                definition,
+                handles,
+                &mut image_assets,
+                &mut standard_materials,
+            )
+            .unwrap_or_else(|| {
+                warn!(
+                    "Block '{id}' compiled texture set is incomplete; using procedural PBR fallback"
+                );
+                procedural_fallback_material(
+                    id,
+                    definition,
+                    &mut image_assets,
+                    &mut standard_materials,
+                )
+            });
+            output.materials.insert(id.clone(), material);
+            continue;
+        }
+        let BlockTextureHandles::Source(handles) = handles else {
+            unreachable!("compiled texture handles were handled above");
         };
         {
             let Some(mut albedo) = image_assets.get_mut(&handles.albedo) else {
@@ -526,93 +630,50 @@ fn complete_texture_loads(
             }
         }
 
-        let source_maps = image_assets.get(&handles.normal).and_then(|normal| {
-            let specular = image_assets.get(&handles.specular)?;
-            if normal.texture_descriptor.format != TextureFormat::Rgba8Unorm
-                || specular.texture_descriptor.format != TextureFormat::Rgba8Unorm
-            {
-                return None;
-            }
-            Some((
-                normal.texture_descriptor.size.width,
-                normal.texture_descriptor.size.height,
-                normal.data.clone()?,
-                specular.data.clone()?,
-                specular.texture_descriptor.size.width,
-                specular.texture_descriptor.size.height,
-            ))
-        });
-        let Some((width, height, normal_bytes, specular_bytes, specular_width, specular_height)) =
-            source_maps
+        let Some((width, height, albedo_mip_levels, albedo_format)) =
+            image_assets.get(&handles.albedo).map(|albedo| {
+                (
+                    albedo.texture_descriptor.size.width,
+                    albedo.texture_descriptor.size.height,
+                    albedo.texture_descriptor.mip_level_count,
+                    albedo.texture_descriptor.format,
+                )
+            })
         else {
-            warn!(
-                "Block '{id}' normal/specular maps are unavailable or unsupported; keeping the authored albedo and generating fallback normal/depth maps"
-            );
-            let material = procedural_fallback_material_with_albedo(
-                id,
-                definition,
-                handles.albedo.clone(),
-                &mut image_assets,
-                &mut standard_materials,
-            );
-            output.materials.insert(id.clone(), material);
+            warn!("Block '{id}' authored albedo disappeared during material setup");
             continue;
         };
-        if width == 0
-            || height == 0
-            || specular_width != width
-            || specular_height != height
-            || normal_bytes.len() != width as usize * height as usize * 4
-            || specular_bytes.len() != width as usize * height as usize * 4
-        {
-            warn!(
-                "Block '{id}' normal and specular maps are not matching RGBA8 textures; keeping the authored albedo and generating fallback normal/depth maps"
-            );
-            let material = procedural_fallback_material_with_albedo(
-                id,
-                definition,
-                handles.albedo.clone(),
-                &mut image_assets,
-                &mut standard_materials,
-            );
-            output.materials.insert(id.clone(), material);
-            continue;
-        }
+        let normal_source_info = loaded_texture_info(&image_assets, handles.normal.as_ref());
+        let specular_source_info = loaded_texture_info(&image_assets, handles.specular.as_ref());
+        let occlusion_source_info = loaded_texture_info(&image_assets, handles.occlusion.as_ref());
+        let normal_bytes = source_rgba8_map(
+            &image_assets,
+            handles.normal.as_ref(),
+            (width, height),
+            id,
+            "normal/height",
+        );
+        let specular_bytes = source_rgba8_map(
+            &image_assets,
+            handles.specular.as_ref(),
+            (width, height),
+            id,
+            "specular",
+        );
 
-        let occlusion_source = handles.occlusion.as_ref().and_then(|handle| {
-            let image = image_assets.get(handle)?;
-            if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
-                return None;
-            }
-            Some((
-                image.texture_descriptor.size.width,
-                image.texture_descriptor.size.height,
-                image.data.clone()?,
-            ))
-        });
-
-        let decoded = match definition.textures.pbr_format {
-            PbrTextureFormat::OldPbr => decode_old_pbr_maps(&normal_bytes, &specular_bytes),
+        let (decoded_normal, decoded_specular) = match definition.textures.pbr_format {
+            PbrTextureFormat::OldPbr => (
+                normal_bytes.as_deref().and_then(decode_old_pbr_normal_map),
+                specular_bytes
+                    .as_deref()
+                    .and_then(decode_old_pbr_specular_map),
+            ),
             PbrTextureFormat::LabPbr => {
                 warn!(
-                    "Block '{id}' declares LabPBR, which is not yet supported; keeping the authored albedo and generating fallback normal/depth maps"
+                    "Block '{id}' declares LabPBR, which is not yet supported; authored albedo is retained and unsupported PBR maps are omitted"
                 );
-                None
+                (None, None)
             }
-        };
-        let Some(decoded) = decoded else {
-            warn!(
-                "Block '{id}' PBR maps could not be decoded; keeping the authored albedo and generating fallback normal/depth maps"
-            );
-            let material = procedural_fallback_material_with_albedo(
-                id,
-                definition,
-                handles.albedo.clone(),
-                &mut image_assets,
-                &mut standard_materials,
-            );
-            output.materials.insert(id.clone(), material);
-            continue;
         };
 
         let extent = Extent3d {
@@ -621,89 +682,139 @@ fn complete_texture_loads(
             depth_or_array_layers: 1,
         };
         let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-        let normal_map = image_assets.add(image_with_rgba8_mip_chain(
-            extent,
-            decoded.normal,
-            TextureFormat::Rgba8Unorm,
-            MipSemantic::TangentNormal,
-            usage,
-        ));
-        let depth_map = image_assets.add(image_with_r8_mip_chain(extent, decoded.depth, usage));
-        let metallic_roughness_map = image_assets.add(image_with_rgba8_mip_chain(
-            extent,
-            decoded.metallic_roughness,
-            TextureFormat::Rgba8Unorm,
-            MipSemantic::Linear,
-            usage,
-        ));
-        let emissive_map = image_assets.add(image_with_rgba8_mip_chain(
-            extent,
-            decoded.emissive,
-            TextureFormat::Rgba8Unorm,
-            MipSemantic::Linear,
-            usage,
-        ));
+        let normal_map = decoded_normal.as_ref().map(|decoded| {
+            image_assets.add(image_with_rgba8_mip_chain(
+                extent,
+                decoded.normal.clone(),
+                TextureFormat::Rgba8Unorm,
+                MipSemantic::TangentNormal,
+                usage,
+            ))
+        });
+        let depth_map = decoded_normal.as_ref().map(|decoded| {
+            image_assets.add(image_with_r8_depth(extent, decoded.depth.clone(), usage))
+        });
+        let metallic_roughness_map = decoded_specular.as_ref().map(|decoded| {
+            image_assets.add(image_with_rgba8_mip_chain(
+                extent,
+                decoded.metallic_roughness.clone(),
+                TextureFormat::Rgba8Unorm,
+                MipSemantic::Linear,
+                usage,
+            ))
+        });
+        let emissive_map = decoded_specular.as_ref().and_then(|decoded| {
+            decoded
+                .emissive
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3].iter().any(|channel| *channel != 0))
+                .then(|| {
+                    image_assets.add(image_with_rgba8_mip_chain(
+                        extent,
+                        decoded.emissive.clone(),
+                        TextureFormat::Rgba8Unorm,
+                        MipSemantic::Linear,
+                        usage,
+                    ))
+                })
+        });
 
-        let occlusion_map = match occlusion_source {
-            Some((ao_width, ao_height, ao_bytes))
-                if ao_width == width
-                    && ao_height == height
-                    && ao_bytes.len() == width as usize * height as usize * 4 =>
+        let occlusion_map = handles.occlusion.as_ref().and_then(|handle| {
+            let image = image_assets.get(handle)?;
+            if image.texture_descriptor.format != TextureFormat::Rgba8Unorm
+                || image.texture_descriptor.size.width != width
+                || image.texture_descriptor.size.height != height
             {
-                Some(image_assets.add(image_with_rgba8_mip_chain(
-                    extent,
-                    ao_bytes,
-                    TextureFormat::Rgba8Unorm,
-                    MipSemantic::Linear,
-                    usage,
-                )))
-            }
-            Some(_) => {
                 warn!(
                     "Block '{id}' occlusion map must be a matching linear RGBA8 image; omitting AO"
                 );
-                None
+                return None;
             }
-            None if handles.occlusion.is_some() => {
-                warn!("Block '{id}' occlusion map could not be read as linear RGBA8; omitting AO");
-                None
+            let bytes = image.data.clone()?;
+            if bytes.len() != width as usize * height as usize * 4 {
+                warn!("Block '{id}' occlusion map has an invalid byte count; omitting AO");
+                return None;
             }
-            None => None,
-        };
+            Some(image_assets.add(image_with_rgba8_mip_chain(
+                extent,
+                bytes,
+                TextureFormat::Rgba8Unorm,
+                MipSemantic::Linear,
+                usage,
+            )))
+        });
 
+        let has_depth = depth_map.is_some();
+        let has_metallic_roughness = metallic_roughness_map.is_some();
+        let has_emissive = emissive_map.is_some();
+        let has_occlusion = occlusion_map.is_some();
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
-            normal_map_texture: Some(normal_map),
+            normal_map_texture: normal_map,
             flip_normal_map_y: definition.textures.normal_map_y_flip,
-            metallic_roughness_texture: Some(metallic_roughness_map),
-            emissive: bevy::color::LinearRgba::WHITE,
-            emissive_texture: Some(emissive_map),
+            metallic_roughness_texture: metallic_roughness_map,
+            emissive: if has_emissive {
+                bevy::color::LinearRgba::WHITE
+            } else {
+                bevy::color::LinearRgba::BLACK
+            },
+            emissive_texture: emissive_map,
             occlusion_texture: occlusion_map,
-            metallic: 1.0,
+            metallic: if has_metallic_roughness { 1.0 } else { 0.0 },
             perceptual_roughness: 1.0,
             reflectance: 0.5,
-            depth_map: Some(depth_map),
-            parallax_depth_scale: definition.textures.parallax_depth_scale,
-            parallax_mapping_method: ParallaxMappingMethod::Relief {
-                max_steps: definition.textures.parallax_relief_steps,
+            depth_map,
+            parallax_depth_scale: effective_parallax_depth_scale(
+                definition.textures.parallax_depth_scale,
+            ),
+            parallax_mapping_method: if has_depth {
+                ParallaxMappingMethod::Relief {
+                    max_steps: definition.textures.parallax_relief_steps,
+                }
+            } else {
+                ParallaxMappingMethod::default()
             },
             max_parallax_layer_count: definition.textures.parallax_layers,
             ..default()
         });
-        if let Some(albedo) = image_assets.get(&handles.albedo) {
-            let size = albedo.texture_descriptor.size;
-            info!(
-                "Block '{id}' loaded authored albedo {}x{} with {} mip levels and matching {}x{} normal/specular maps; Relief parallax depth={:.3}, steps={}",
-                size.width,
-                size.height,
-                albedo.texture_descriptor.mip_level_count,
-                width,
-                height,
-                definition.textures.parallax_depth_scale,
-                definition.textures.parallax_relief_steps
-            );
-        }
+
+        info!(
+            "Block '{id}' source albedo='{}' ({}x{}, {:?}, {} mip levels); normal/height='{}' loaded={} image={:?} flip_y={}; specular='{}' loaded={} image={:?}; emissive={}, occlusion='{}' loaded={} image={:?}; Relief parallax={} (depth={:.3}, steps={})",
+            definition.textures.albedo,
+            width,
+            height,
+            albedo_format,
+            albedo_mip_levels,
+            definition
+                .textures
+                .normal
+                .as_deref()
+                .unwrap_or("<not configured>"),
+            decoded_normal.is_some(),
+            normal_source_info,
+            definition.textures.normal_map_y_flip,
+            definition
+                .textures
+                .specular
+                .as_deref()
+                .unwrap_or("<not configured>"),
+            has_metallic_roughness,
+            specular_source_info,
+            has_emissive,
+            definition
+                .textures
+                .occlusion
+                .as_deref()
+                .unwrap_or("<not configured>"),
+            has_occlusion,
+            occlusion_source_info,
+            has_depth,
+            effective_parallax_depth_scale(definition.textures.parallax_depth_scale),
+            definition.textures.parallax_relief_steps
+        );
         output.materials.insert(id.clone(), material);
     }
 
@@ -723,12 +834,211 @@ fn complete_texture_loads(
         output.materials.insert(id.clone(), material);
     }
 
+    // Release source companion handles after their channel data has been converted. The
+    // StandardMaterial keeps only the derived GPU inputs; retaining the originals wastes CPU RAM.
+    pending.sources.clear();
     output.ready = true;
     pending.completed = true;
     info!(
         "Loaded {} terrain block PBR material sets",
         output.materials.len()
     );
+}
+
+fn source_rgba8_map(
+    image_assets: &Assets<Image>,
+    handle: Option<&Handle<Image>>,
+    expected_dimensions: (u32, u32),
+    block_id: &str,
+    map_name: &str,
+) -> Option<Vec<u8>> {
+    let Some(handle) = handle else {
+        warn!(
+            "Block '{block_id}' has no authored {map_name} map configured; that material input is omitted"
+        );
+        return None;
+    };
+    let Some(image) = image_assets.get(handle) else {
+        warn!(
+            "Block '{block_id}' authored {map_name} map could not be loaded; that material input is omitted"
+        );
+        return None;
+    };
+    if image.texture_descriptor.format != TextureFormat::Rgba8Unorm
+        || image.texture_descriptor.size.width != expected_dimensions.0
+        || image.texture_descriptor.size.height != expected_dimensions.1
+        || image.texture_descriptor.size.depth_or_array_layers != 1
+    {
+        warn!(
+            "Block '{block_id}' authored {map_name} map must be matching {}x{} linear RGBA8; that material input is omitted",
+            expected_dimensions.0, expected_dimensions.1
+        );
+        return None;
+    }
+    let expected_bytes = (expected_dimensions.0 as usize)
+        .checked_mul(expected_dimensions.1 as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    let Some(bytes) = image.data.as_ref() else {
+        warn!(
+            "Block '{block_id}' authored {map_name} map has no CPU-readable image data; that material input is omitted"
+        );
+        return None;
+    };
+    if expected_bytes != Some(bytes.len()) {
+        warn!(
+            "Block '{block_id}' authored {map_name} map has an invalid RGBA8 byte count; that material input is omitted"
+        );
+        return None;
+    }
+    Some(bytes.clone())
+}
+
+fn compiled_standard_material(
+    id: &str,
+    definition: &BlockDefinition,
+    handles: &CompiledTextureHandles,
+    image_assets: &mut Assets<Image>,
+    standard_materials: &mut Assets<StandardMaterial>,
+) -> Option<Handle<StandardMaterial>> {
+    let albedo = compiled_texture_handle(image_assets, Some(&handles.albedo), None, id, "albedo")?;
+    let (width, height, mip_levels, albedo_format) = image_assets.get(&albedo).map(|image| {
+        (
+            image.texture_descriptor.size.width,
+            image.texture_descriptor.size.height,
+            image.texture_descriptor.mip_level_count,
+            image.texture_descriptor.format,
+        )
+    })?;
+    let dimensions = (width, height);
+
+    // Companions are independent: one failed KTX2 load must not discard a valid compressed
+    // albedo or any of the other maps that did load successfully.
+    let normal = compiled_texture_handle(
+        image_assets,
+        handles.normal.as_ref(),
+        Some(dimensions),
+        id,
+        "normal",
+    );
+    let depth = compiled_texture_handle(
+        image_assets,
+        handles.depth.as_ref(),
+        Some(dimensions),
+        id,
+        "depth",
+    );
+    let metallic_roughness = compiled_texture_handle(
+        image_assets,
+        handles.metallic_roughness.as_ref(),
+        Some(dimensions),
+        id,
+        "metallic/roughness",
+    );
+    let emissive = compiled_texture_handle(
+        image_assets,
+        handles.emissive.as_ref(),
+        Some(dimensions),
+        id,
+        "emissive",
+    );
+
+    let normal_info = loaded_texture_info(image_assets, normal.as_ref());
+    let depth_info = loaded_texture_info(image_assets, depth.as_ref());
+    let metallic_roughness_info = loaded_texture_info(image_assets, metallic_roughness.as_ref());
+    let emissive_info = loaded_texture_info(image_assets, emissive.as_ref());
+    let has_metallic_roughness = metallic_roughness_info.is_some();
+    let has_emissive = emissive.is_some();
+    let has_depth = depth.is_some();
+    let material = standard_materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(albedo),
+        normal_map_texture: normal,
+        flip_normal_map_y: definition.textures.normal_map_y_flip,
+        metallic_roughness_texture: metallic_roughness,
+        emissive: if has_emissive {
+            bevy::color::LinearRgba::WHITE
+        } else {
+            bevy::color::LinearRgba::BLACK
+        },
+        emissive_texture: emissive,
+        metallic: if has_metallic_roughness { 1.0 } else { 0.0 },
+        perceptual_roughness: 1.0,
+        reflectance: 0.5,
+        depth_map: depth,
+        parallax_depth_scale: effective_parallax_depth_scale(
+            definition.textures.parallax_depth_scale,
+        ),
+        parallax_mapping_method: if has_depth {
+            ParallaxMappingMethod::Relief {
+                max_steps: definition.textures.parallax_relief_steps,
+            }
+        } else {
+            ParallaxMappingMethod::default()
+        },
+        max_parallax_layer_count: definition.textures.parallax_layers,
+        ..default()
+    });
+
+    info!(
+        "Block '{id}' loaded compiled albedo {}x{} GPU {:?}, {} mips; normal={:?}, flip_y={}, depth={:?}, metallic/roughness={:?}, emissive={:?}; Relief parallax={}, depth={:.3}, steps={}",
+        width,
+        height,
+        albedo_format,
+        mip_levels,
+        normal_info,
+        definition.textures.normal_map_y_flip,
+        depth_info,
+        metallic_roughness_info,
+        emissive_info,
+        has_depth,
+        effective_parallax_depth_scale(definition.textures.parallax_depth_scale),
+        definition.textures.parallax_relief_steps
+    );
+    Some(material)
+}
+
+fn loaded_texture_info(
+    image_assets: &Assets<Image>,
+    handle: Option<&Handle<Image>>,
+) -> Option<(u32, u32, TextureFormat, u32)> {
+    let image = image_assets.get(handle?.id())?;
+    let descriptor = &image.texture_descriptor;
+    Some((
+        descriptor.size.width,
+        descriptor.size.height,
+        descriptor.format,
+        descriptor.mip_level_count,
+    ))
+}
+
+fn compiled_texture_handle(
+    image_assets: &mut Assets<Image>,
+    handle: Option<&Handle<Image>>,
+    expected_dimensions: Option<(u32, u32)>,
+    block_id: &str,
+    map_name: &str,
+) -> Option<Handle<Image>> {
+    let handle = handle?.clone();
+    let Some(mut image) = image_assets.get_mut(&handle) else {
+        warn!(
+            "Block '{block_id}' compiled {map_name} map failed to load; omitting only this material input"
+        );
+        return None;
+    };
+    let size = image.texture_descriptor.size;
+    if size.width == 0
+        || size.height == 0
+        || size.depth_or_array_layers != 1
+        || expected_dimensions.is_some_and(|expected| (size.width, size.height) != expected)
+    {
+        warn!(
+            "Block '{block_id}' compiled {map_name} map has invalid dimensions {}x{}; omitting only this material input",
+            size.width, size.height
+        );
+        return None;
+    }
+    image.sampler = terrain_texture_sampler();
+    Some(handle)
 }
 
 const FALLBACK_TEXTURE_EDGE: usize = 128;
@@ -763,11 +1073,12 @@ fn procedural_fallback_material(
         MipSemantic::TangentNormal,
         usage,
     ));
-    let depth = image_assets.add(image_with_r8_mip_chain(extent, depth_bytes, usage));
+    let depth = image_assets.add(image_with_r8_depth(extent, depth_bytes, usage));
 
     info!(
         "Block '{id}' generated {FALLBACK_TEXTURE_EDGE}x{FALLBACK_TEXTURE_EDGE} procedural fallback PBR maps; Relief parallax depth={:.3}, steps={}",
-        definition.textures.parallax_depth_scale, definition.textures.parallax_relief_steps
+        effective_parallax_depth_scale(definition.textures.parallax_depth_scale),
+        definition.textures.parallax_relief_steps
     );
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
@@ -775,7 +1086,9 @@ fn procedural_fallback_material(
         normal_map_texture: Some(normal),
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         depth_map: Some(depth),
-        parallax_depth_scale: definition.textures.parallax_depth_scale,
+        parallax_depth_scale: effective_parallax_depth_scale(
+            definition.textures.parallax_depth_scale,
+        ),
         parallax_mapping_method: ParallaxMappingMethod::Relief {
             max_steps: definition.textures.parallax_relief_steps,
         },
@@ -785,22 +1098,6 @@ fn procedural_fallback_material(
         reflectance: 0.25,
         ..default()
     })
-}
-
-/// Preserve a successfully loaded authored albedo when companion OptiFine PBR maps are
-/// unavailable. Only the missing normal/height response is synthesized.
-fn procedural_fallback_material_with_albedo(
-    id: &str,
-    definition: &BlockDefinition,
-    authored_albedo: Handle<Image>,
-    image_assets: &mut Assets<Image>,
-    standard_materials: &mut Assets<StandardMaterial>,
-) -> Handle<StandardMaterial> {
-    let material = procedural_fallback_material(id, definition, image_assets, standard_materials);
-    if let Some(mut material_asset) = standard_materials.get_mut(&material) {
-        material_asset.base_color_texture = Some(authored_albedo);
-    }
-    material
 }
 
 /// Generate seamless albedo, tangent-normal, and height maps from periodic value noise.
@@ -1388,21 +1685,16 @@ fn image_with_rgba8_mip_chain(
     image
 }
 
-fn image_with_r8_mip_chain(
-    extent: Extent3d,
-    base_level: Vec<u8>,
-    usage: RenderAssetUsages,
-) -> Image {
-    let (data, mip_level_count) =
-        generate_r8_mip_chain(&base_level, extent.width, extent.height).unwrap_or((base_level, 1));
+fn image_with_r8_depth(extent: Extent3d, base_level: Vec<u8>, usage: RenderAssetUsages) -> Image {
+    // Bevy Relief Mapping samples depth at explicit LOD 0. Mip levels would never be read,
+    // so retain the full-resolution base level without allocating unused depth mip storage.
     let mut image = Image::new(
         extent,
         TextureDimension::D2,
-        data,
+        base_level,
         TextureFormat::R8Unorm,
         usage,
     );
-    image.texture_descriptor.mip_level_count = mip_level_count;
     image.sampler = terrain_texture_sampler();
     image
 }
@@ -1503,49 +1795,6 @@ fn generate_rgba8_mip_chain(
     Some((combined, mip_level_count))
 }
 
-fn generate_r8_mip_chain(base_level: &[u8], width: u32, height: u32) -> Option<(Vec<u8>, u32)> {
-    let expected_bytes = width.checked_mul(height)? as usize;
-    if width == 0 || height == 0 || base_level.len() != expected_bytes {
-        return None;
-    }
-
-    let mut current = base_level.to_vec();
-    let mut combined = current.clone();
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut mip_level_count = 1;
-
-    while current_width > 1 || current_height > 1 {
-        let next_width = (current_width / 2).max(1);
-        let next_height = (current_height / 2).max(1);
-        let mut next = Vec::with_capacity(next_width as usize * next_height as usize);
-        for y in 0..next_height {
-            for x in 0..next_width {
-                let x0 = (x * 2).min(current_width - 1);
-                let x1 = (x0 + 1).min(current_width - 1);
-                let y0 = (y * 2).min(current_height - 1);
-                let y1 = (y0 + 1).min(current_height - 1);
-                let values = [
-                    current[(y0 * current_width + x0) as usize],
-                    current[(y0 * current_width + x1) as usize],
-                    current[(y1 * current_width + x0) as usize],
-                    current[(y1 * current_width + x1) as usize],
-                ];
-                let average =
-                    values.iter().map(|value| u32::from(*value)).sum::<u32>() as f32 * 0.25;
-                next.push(average.round().clamp(0.0, 255.0) as u8);
-            }
-        }
-        combined.extend_from_slice(&next);
-        current = next;
-        current_width = next_width;
-        current_height = next_height;
-        mip_level_count += 1;
-    }
-
-    Some((combined, mip_level_count))
-}
-
 fn srgb_to_linear(value: u8) -> f32 {
     let value = f32::from(value) / 255.0;
     if value <= 0.04045 {
@@ -1566,57 +1815,71 @@ fn linear_to_srgb(value: f32) -> u8 {
 }
 
 #[derive(Debug)]
-struct DecodedOldPbrMaps {
+struct DecodedOldPbrNormal {
     normal: Vec<u8>,
     depth: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct DecodedOldPbrSpecular {
     metallic_roughness: Vec<u8>,
     emissive: Vec<u8>,
 }
 
-fn decode_old_pbr_maps(normal: &[u8], specular: &[u8]) -> Option<DecodedOldPbrMaps> {
-    if normal.is_empty() || normal.len() != specular.len() {
+fn decode_old_pbr_normal_map(normal: &[u8]) -> Option<DecodedOldPbrNormal> {
+    if normal.is_empty() {
         return None;
     }
-    let (normal_pixels, normal_remainder) = normal.as_chunks::<4>();
-    let (specular_pixels, specular_remainder) = specular.as_chunks::<4>();
-    if !normal_remainder.is_empty() || !specular_remainder.is_empty() {
+    let (source_pixels, remainder) = normal.as_chunks::<4>();
+    if !remainder.is_empty() {
         return None;
     }
 
-    let pixel_count = normal_pixels.len();
     let mut decoded_normal = vec![255_u8; normal.len()];
-    let mut depth = vec![255_u8; pixel_count];
-    let mut metallic_roughness = vec![255_u8; normal.len()];
-    let mut emissive = vec![255_u8; normal.len()];
-
-    for (index, (normal_pixel, specular_pixel)) in
-        normal_pixels.iter().zip(specular_pixels.iter()).enumerate()
-    {
+    let mut depth = vec![255_u8; source_pixels.len()];
+    for (index, source_pixel) in source_pixels.iter().enumerate() {
         let offset = index * 4;
-
-        // oldPBR stores the complete tangent-space normal in RGB and height in alpha.
-        decoded_normal[offset..offset + 3].copy_from_slice(&normal_pixel[..3]);
+        // oldPBR stores tangent-space normal RGB and height in alpha.
+        decoded_normal[offset..offset + 3].copy_from_slice(&source_pixel[..3]);
         decoded_normal[offset + 3] = 255;
         // Bevy relief mapping expects white at the bottom and black at the top.
-        depth[index] = 255_u8.saturating_sub(normal_pixel[3]);
+        depth[index] = 255_u8.saturating_sub(source_pixel[3]);
+    }
 
-        // Bevy reads perceptual roughness from G and metallic from B.
+    Some(DecodedOldPbrNormal {
+        normal: decoded_normal,
+        depth,
+    })
+}
+
+fn decode_old_pbr_specular_map(specular: &[u8]) -> Option<DecodedOldPbrSpecular> {
+    if specular.is_empty() {
+        return None;
+    }
+    let (source_pixels, remainder) = specular.as_chunks::<4>();
+    if !remainder.is_empty() {
+        return None;
+    }
+
+    let mut metallic_roughness = vec![255_u8; specular.len()];
+    let mut emissive = vec![255_u8; specular.len()];
+    for (index, source_pixel) in source_pixels.iter().enumerate() {
+        let offset = index * 4;
+        // Bevy's RG path reads roughness from R and metalness from G.
         metallic_roughness[offset] = 255;
-        metallic_roughness[offset + 1] = 255_u8.saturating_sub(specular_pixel[0]);
-        metallic_roughness[offset + 2] = specular_pixel[1];
+        metallic_roughness[offset + 1] = 255_u8.saturating_sub(source_pixel[0]);
+        metallic_roughness[offset + 2] = source_pixel[1];
         metallic_roughness[offset + 3] = 255;
 
-        // The oldPBR blue channel is emission; Bevy's emissive map is greyscale.
-        let emission = specular_pixel[2];
+        // oldPBR specular blue is emissive intensity.
+        let emission = source_pixel[2];
         emissive[offset] = emission;
         emissive[offset + 1] = emission;
         emissive[offset + 2] = emission;
         emissive[offset + 3] = 255;
     }
 
-    Some(DecodedOldPbrMaps {
-        normal: decoded_normal,
-        depth,
+    Some(DecodedOldPbrSpecular {
         metallic_roughness,
         emissive,
     })
@@ -1625,6 +1888,13 @@ fn decode_old_pbr_maps(normal: &[u8], specular: &[u8]) -> Option<DecodedOldPbrMa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallax_depth_is_boosted_uniformly_for_every_material() {
+        assert!((effective_parallax_depth_scale(0.08) - 0.092).abs() < 1.0e-6);
+        assert!((effective_parallax_depth_scale(0.07) - 0.0805).abs() < 1.0e-6);
+        assert_eq!(effective_parallax_depth_scale(0.0), 0.0);
+    }
 
     #[test]
     fn srgba_mipmaps_filter_in_linear_light() {
@@ -1649,29 +1919,40 @@ mod tests {
     }
 
     #[test]
-    fn single_channel_depth_mips_are_appended_and_averaged() {
-        let (mips, count) = generate_r8_mip_chain(&[0, 0, 0, 255], 2, 2).unwrap();
-        assert_eq!(count, 2);
-        assert_eq!(mips, [0, 0, 0, 255, 64]);
+    fn relief_depth_texture_keeps_full_resolution_without_unused_mip_levels() {
+        let image = image_with_r8_depth(
+            Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            vec![0, 0, 0, 255],
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 1);
+        assert_eq!(image.data.as_deref(), Some([0, 0, 0, 255].as_slice()));
     }
 
     #[test]
-    fn old_pbr_channels_map_to_bevy_material_inputs() {
-        let normal = [128, 64, 240, 200];
-        let specular = [32, 96, 48, 255];
-        let decoded = decode_old_pbr_maps(&normal, &specular).unwrap();
-
+    fn old_pbr_normal_and_height_decode_without_a_specular_companion() {
+        let decoded = decode_old_pbr_normal_map(&[128, 64, 240, 200]).unwrap();
         assert_eq!(decoded.normal, [128, 64, 240, 255]);
         assert_eq!(decoded.depth, [55]);
+    }
+
+    #[test]
+    fn old_pbr_specular_decodes_without_a_normal_companion() {
+        let decoded = decode_old_pbr_specular_map(&[32, 96, 48, 255]).unwrap();
         assert_eq!(decoded.metallic_roughness, [255, 223, 96, 255]);
         assert_eq!(decoded.emissive, [48, 48, 48, 255]);
     }
 
     #[test]
-    fn old_pbr_decoder_rejects_mismatched_and_empty_images() {
-        assert!(decode_old_pbr_maps(&[], &[]).is_none());
-        assert!(decode_old_pbr_maps(&[1, 2, 3], &[1, 2, 3]).is_none());
-        assert!(decode_old_pbr_maps(&[1, 2, 3, 4], &[1, 2, 3, 4, 5, 6, 7, 8]).is_none());
+    fn old_pbr_maps_reject_empty_or_incomplete_rgba_pixels_independently() {
+        assert!(decode_old_pbr_normal_map(&[]).is_none());
+        assert!(decode_old_pbr_normal_map(&[1, 2, 3]).is_none());
+        assert!(decode_old_pbr_specular_map(&[]).is_none());
+        assert!(decode_old_pbr_specular_map(&[1, 2, 3]).is_none());
     }
 
     #[test]
