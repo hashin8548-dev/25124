@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use avian3d::{
     dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use crate::{
     camera::{CameraUpdateSet, FreeFlyCamera},
-    config::RuntimeConfig,
+    config::{BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file},
     engine::AppMode,
     ui::MenuState,
     world::WorldOrigin,
@@ -3459,11 +3459,214 @@ impl Plugin for EntityPlugin {
     }
 }
 
+const PLAYER_SPAWN_CLEARANCE_M: f64 = 0.1;
+
+/// Returns true when the circular horizontal footprint overlaps an X/Z-aligned surface cell.
+fn circle_intersects_xz_bounds(
+    center: DVec3,
+    radius: f64,
+    min_x: f64,
+    max_x: f64,
+    min_z: f64,
+    max_z: f64,
+) -> bool {
+    let closest_x = center.x.clamp(min_x, max_x);
+    let closest_z = center.z.clamp(min_z, max_z);
+    let dx = center.x - closest_x;
+    let dz = center.z - closest_z;
+    dx * dx + dz * dz <= radius * radius
+}
+
+/// Samples the deterministic flat-platform generator without waiting for streamed colliders.
+fn generated_platform_surface_y_at_spawn(
+    center: DVec3,
+    radius: f64,
+    generation: &WorldGeneration,
+) -> Option<f64> {
+    let WorldGeneration::FlatPlatform {
+        size_units,
+        border_height_units,
+        border_thickness_units,
+    } = generation;
+    let size = i64::try_from(*size_units).ok()?;
+    let min_cell = -(size / 2);
+    let max_cell = min_cell + size;
+
+    if center.x + radius <= min_cell as f64
+        || center.x - radius >= max_cell as f64
+        || center.z + radius <= min_cell as f64
+        || center.z - radius >= max_cell as f64
+    {
+        return None;
+    }
+
+    let min_x = ((center.x - radius).floor() as i64).max(min_cell);
+    let max_x = ((center.x + radius).floor() as i64).min(max_cell - 1);
+    let min_z = ((center.z - radius).floor() as i64).max(min_cell);
+    let max_z = ((center.z + radius).floor() as i64).min(max_cell - 1);
+    let border_min = min_cell + i64::from(*border_thickness_units);
+    let border_max = max_cell - i64::from(*border_thickness_units);
+    let border_surface_y = f64::from(*border_height_units) + 1.0;
+    let interior_surface_y = 1.0;
+    let mut highest_surface_y: Option<f64> = None;
+
+    for z in min_z..=max_z {
+        for x in min_x..=max_x {
+            if !circle_intersects_xz_bounds(
+                center,
+                radius,
+                x as f64,
+                (x + 1) as f64,
+                z as f64,
+                (z + 1) as f64,
+            ) {
+                continue;
+            }
+
+            let is_border =
+                x < border_min || x >= border_max || z < border_min || z >= border_max;
+            let surface_y = if is_border {
+                border_surface_y
+            } else {
+                interior_surface_y
+            };
+            highest_surface_y =
+                Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
+        }
+    }
+
+    highest_surface_y
+}
+
+/// Finds the highest static voxel top intersecting the player's capsule footprint.
+fn highest_static_chunk_surface_y(
+    chunk: &ChunkFile,
+    components: &ComponentCatalog,
+    center: DVec3,
+    radius: f64,
+) -> Result<Option<f64>> {
+    let voxel_size = f64::from(chunk.voxel_size_m);
+    let chunk_origin = DVec3::new(
+        f64::from(chunk.coordinate[0]) * f64::from(chunk.dimensions[0]) * voxel_size,
+        f64::from(chunk.coordinate[1]) * f64::from(chunk.dimensions[1]) * voxel_size,
+        f64::from(chunk.coordinate[2]) * f64::from(chunk.dimensions[2]) * voxel_size,
+    );
+    let mut highest_surface_y: Option<f64> = None;
+
+    for layer in &chunk.layers {
+        let surface_y = chunk_origin.y + (f64::from(layer.y) + 1.0) * voxel_size;
+        for (z, row) in layer.rows.iter().enumerate() {
+            for (x, character) in row.chars().enumerate() {
+                let palette_index = character.to_digit(16).ok_or_else(|| {
+                    anyhow::anyhow!("chunk '{}' contains an invalid palette cell", chunk.id)
+                })? as usize;
+                if palette_index == 0 {
+                    continue;
+                }
+                let definition_id = chunk.palette.get(palette_index).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "chunk '{}' references missing palette index {palette_index}",
+                        chunk.id
+                    )
+                })?;
+                let definition = components.definitions.get(definition_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "chunk '{}' references missing component '{definition_id}'",
+                        chunk.id
+                    )
+                })?;
+                if definition.body_type != BodyType::Static {
+                    continue;
+                }
+
+                let min_x = chunk_origin.x + x as f64 * voxel_size;
+                let min_z = chunk_origin.z + z as f64 * voxel_size;
+                if !circle_intersects_xz_bounds(
+                    center,
+                    radius,
+                    min_x,
+                    min_x + voxel_size,
+                    min_z,
+                    min_z + voxel_size,
+                ) {
+                    continue;
+                }
+
+                highest_surface_y =
+                    Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
+            }
+        }
+    }
+
+    Ok(highest_surface_y)
+}
+
+fn safe_spawn_feet_y(requested_feet_y: f64, highest_surface_y: Option<f64>) -> f64 {
+    highest_surface_y.map_or(requested_feet_y, |surface_y| {
+        requested_feet_y.max(surface_y + PLAYER_SPAWN_CLEARANCE_M)
+    })
+}
+
+/// Resolves the configured absolute spawn point against all static terrain sources.
+///
+/// Authored chunk payloads are loaded and validated synchronously for the small spawn footprint.
+/// Generated platforms are sampled from their deterministic recipe, so spawn safety does not
+/// depend on the chunk-streaming queue or physics broad-phase timing.
+fn resolve_player_spawn_position(
+    runtime: &RuntimeConfig,
+    requested_position_m: [f32; 3],
+    capsule_radius_m: f32,
+) -> Result<DVec3> {
+    ensure!(
+        requested_position_m.iter().all(|value| value.is_finite())
+            && capsule_radius_m.is_finite()
+            && capsule_radius_m > 0.0,
+        "player spawn position and capsule radius must be finite, with a positive radius"
+    );
+
+    let requested = DVec3::from_array(requested_position_m.map(f64::from));
+    let radius = f64::from(capsule_radius_m);
+    let mut highest_surface_y = runtime.world.generation.as_ref().and_then(|generation| {
+        generated_platform_surface_y_at_spawn(requested, radius, generation)
+    });
+
+    for source in runtime.chunks.iter().filter(|source| !source.generated) {
+        let voxel_size = f64::from(source.voxel_size_m);
+        let min_x =
+            f64::from(source.coordinate[0]) * f64::from(source.dimensions[0]) * voxel_size;
+        let min_z =
+            f64::from(source.coordinate[2]) * f64::from(source.dimensions[2]) * voxel_size;
+        let max_x = min_x + f64::from(source.dimensions[0]) * voxel_size;
+        let max_z = min_z + f64::from(source.dimensions[2]) * voxel_size;
+        if !circle_intersects_xz_bounds(requested, radius, min_x, max_x, min_z, max_z) {
+            continue;
+        }
+
+        let contents = fs::read_to_string(&source.path)
+            .with_context(|| format!("could not read terrain chunk '{}'", source.id))?;
+        let chunk: ChunkFile = serde_json::from_str(&contents)
+            .with_context(|| format!("terrain chunk '{}' contains invalid JSON", source.id))?;
+        validate_chunk_file(&chunk, source, &runtime.components)
+            .with_context(|| format!("terrain chunk '{}' failed validation", source.id))?;
+
+        if let Some(surface_y) =
+            highest_static_chunk_surface_y(&chunk, &runtime.components, requested, radius)?
+        {
+            highest_surface_y =
+                Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
+        }
+    }
+
+    let safe_feet_y = safe_spawn_feet_y(requested.y, highest_surface_y);
+    Ok(DVec3::new(requested.x, safe_feet_y, requested.z))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_player(
     mut commands: Commands,
     config: Res<ControllerConfig>,
     animations: Res<AnimationLibrary>,
+    runtime: Res<RuntimeConfig>,
     cameras: Query<&FreeFlyCamera>,
     origin: Res<WorldOrigin>,
     asset_server: Res<AssetServer>,
@@ -3488,8 +3691,24 @@ fn spawn_player(
         .map(|camera| camera.yaw_radians)
         .unwrap_or(0.0);
     let half_height = config.player.capsule_height_m * 0.5;
-    let spawn_feet =
-        (DVec3::from_array(config.player.spawn_position_m.map(f64::from)) - origin.0).as_vec3();
+    let spawn_absolute = match resolve_player_spawn_position(
+        &runtime,
+        config.player.spawn_position_m,
+        config.player.capsule_radius_m,
+    ) {
+        Ok(position) => position,
+        Err(error) => {
+            error!("Cannot spawn the human player because terrain-safe placement failed: {error:#}");
+            return;
+        }
+    };
+    if spawn_absolute.y > f64::from(config.player.spawn_position_m[1]) {
+        info!(
+            "Adjusted human spawn height from {:.3} m to {:.3} m to clear known terrain.",
+            config.player.spawn_position_m[1], spawn_absolute.y
+        );
+    }
+    let spawn_feet = (spawn_absolute - origin.0).as_vec3();
     let player = commands
         .spawn((
             Name::new("Human Player"),
@@ -6363,5 +6582,128 @@ mod tests {
         ];
         let transform = transform_from_matrix(&matrix);
         assert_eq!(transform.translation, Vec3::new(2.0, 3.0, 4.0));
+    }
+}
+
+
+#[cfg(test)]
+mod spawn_safety_tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use bevy::math::DVec3;
+
+    use super::{
+        PLAYER_SPAWN_CLEARANCE_M, generated_platform_surface_y_at_spawn,
+        resolve_player_spawn_position, safe_spawn_feet_y,
+    };
+    use crate::config::{RuntimeConfig, WorldGeneration};
+
+    fn flat_platform_runtime() -> (RuntimeConfig, PathBuf) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock must be after the Unix epoch")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("physics-sandbox-spawn-safety-{nonce}"));
+        fs::create_dir_all(&directory).expect("temporary world directory must be created");
+        let manifest_path = directory.join("world.json");
+        fs::write(
+            &manifest_path,
+            r#"{
+                "schema_version": 1,
+                "id": "spawn-safety-platform",
+                "name": "Spawn Safety Platform",
+                "gravity_m_s2": null,
+                "generation": {
+                    "kind": "flat_platform",
+                    "size_units": 256,
+                    "border_height_units": 4,
+                    "border_thickness_units": 2
+                },
+                "regions": [],
+                "objects": []
+            }"#,
+        )
+        .expect("temporary world manifest must be written");
+        let runtime = RuntimeConfig::load(
+            root.join("data"),
+            root.join("assets"),
+            manifest_path,
+        )
+        .expect("flat platform test world must load");
+        (runtime, directory)
+    }
+
+    #[test]
+    fn generated_platform_spawn_is_raised_above_interior_and_perimeter() {
+        let (runtime, directory) = flat_platform_runtime();
+        let interior = resolve_player_spawn_position(&runtime, [0.0, -10.0, 0.0], 0.32)
+            .expect("interior spawn position must resolve");
+        let perimeter = resolve_player_spawn_position(&runtime, [-127.5, -10.0, 0.0], 0.32)
+            .expect("perimeter spawn position must resolve");
+        let outside = resolve_player_spawn_position(&runtime, [200.0, -10.0, 0.0], 0.32)
+            .expect("out-of-platform spawn position must resolve");
+
+        assert!((interior.y - (1.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9);
+        assert!((perimeter.y - (5.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9);
+        assert_eq!(outside.y, -10.0);
+
+        fs::remove_dir_all(directory).expect("temporary world directory must be removed");
+    }
+
+    #[test]
+    fn generated_surface_sampling_respects_capsule_footprint() {
+        let generation = WorldGeneration::FlatPlatform {
+            size_units: 256,
+            border_height_units: 4,
+            border_thickness_units: 2,
+        };
+        let interior = generated_platform_surface_y_at_spawn(
+            DVec3::new(0.0, 0.0, 0.0),
+            0.32,
+            &generation,
+        );
+        let border = generated_platform_surface_y_at_spawn(
+            DVec3::new(-127.5, 0.0, 0.0),
+            0.32,
+            &generation,
+        );
+
+        assert_eq!(interior, Some(1.0));
+        assert_eq!(border, Some(5.0));
+    }
+
+    #[test]
+    fn requested_spawn_above_terrain_is_never_moved_down() {
+        assert_eq!(safe_spawn_feet_y(12.0, Some(5.0)), 12.0);
+        assert_eq!(safe_spawn_feet_y(-3.0, None), -3.0);
+        assert_eq!(
+            safe_spawn_feet_y(-3.0, Some(5.0)),
+            5.0 + PLAYER_SPAWN_CLEARANCE_M
+        );
+    }
+
+    #[test]
+    fn authored_static_voxel_column_lifts_spawn_above_its_actual_top() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let runtime = RuntimeConfig::load(
+            root.join("data"),
+            root.join("assets"),
+            root.join("tests/fixtures/sandbox/world.json"),
+        )
+        .expect("authored terrain fixture must load");
+        let resolved = resolve_player_spawn_position(&runtime, [7.5, -10.0, 7.5], 0.32)
+            .expect("authored terrain spawn position must resolve");
+
+        assert!(
+            (resolved.y - (1.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9,
+            "spawn must clear the top of the static voxel terrain surface, got {}",
+            resolved.y
+        );
     }
 }
