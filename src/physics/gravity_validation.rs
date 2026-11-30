@@ -86,9 +86,10 @@ fn simulate(app: &mut App, steps: usize) {
 #[test]
 fn configured_gravity_produces_mass_independent_free_fall() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let config = crate::config::RuntimeConfig::load_library_bootstrap(
+    let config = crate::config::RuntimeConfig::load(
         root.join("data"),
         root.join("assets"),
+        root.join("tests/fixtures/sandbox/world.json"),
     )
     .expect("checked-in engine physics settings must load");
     let expected_acceleration_m_s2 = Vec3::from_array(config.effective_gravity_m_s2());
