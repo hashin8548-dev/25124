@@ -7,7 +7,7 @@ mod weather;
 use bevy::{prelude::*, transform::TransformSystems};
 
 pub(crate) use clock::EnvironmentClock;
-pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings, sample_cloud_density};
+pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings};
 pub(crate) use weather::WeatherState;
 
 /// Owns the deterministic environment simulation shared by rendering and gameplay.
