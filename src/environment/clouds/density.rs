@@ -14,8 +14,7 @@ const CLOUD_WORLD_PERIOD_M: f64 = std::f64::consts::TAU / CLOUD_SPATIAL_FREQUENC
 /// absolute altitude, and the procedural density remains fixed in world space. This mirrors
 /// assets/shaders/environment/cloud_volume.wesl.
 pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> f32 {
-    if !world_position_m.is_finite() || !weather.cloud_coverage.is_finite()
-    {
+    if !world_position_m.is_finite() || !weather.cloud_coverage.is_finite() {
         return 0.0;
     }
 
