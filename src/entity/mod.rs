@@ -3014,10 +3014,8 @@ fn run_human_smoke_test(
             };
             let barrier_rotation = Quat::from_rotation_y(camera.yaw_radians);
             let barrier_forward = barrier_rotation * Vec3::NEG_Z;
-            let barrier_offset = human_smoke_barrier_offset_m(
-                config.player.capsule_radius_m,
-                state.walk_distance_m,
-            );
+            let barrier_offset =
+                human_smoke_barrier_offset_m(config.player.capsule_radius_m, state.walk_distance_m);
             let mut barrier_translation =
                 player_transform.translation + barrier_forward * barrier_offset;
             barrier_translation.y = player_transform.translation.y;
@@ -6701,7 +6699,10 @@ mod spawn_safety_tests {
         let clearance_m = offset_m - HUMAN_SMOKE_BARRIER_HALF_DEPTH_M - capsule_radius_m;
         let maximum_distance_m = human_smoke_barrier_max_distance_m(baseline_walk_distance_m);
 
-        assert!(clearance_m > 0.0, "barrier must not overlap the idle capsule");
+        assert!(
+            clearance_m > 0.0,
+            "barrier must not overlap the idle capsule"
+        );
         assert!(
             clearance_m <= maximum_distance_m,
             "barrier must be reachable inside the measured walk window"
