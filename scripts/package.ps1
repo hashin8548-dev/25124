@@ -97,7 +97,22 @@ Commit:  $Commit
 QUICK START
 1. Extract the entire ZIP to a folder you can write to.
 2. Run "Physics Sandbox.cmd".
-3. Keep the data, assets, mods, and worlds folders beside the executable.
+3. At the main menu, choose NEW WORLD to create a flat platform and enter
+   the simulation. Choose WORLDS to open an existing saved world.
+4. Keep the data, assets, mods, and worlds folders beside the executable.
+
+CONTROLS
+W / A / S / D      Walk relative to the camera
+SHIFT + W / A / S / D  Run
+CTRL + W / A / S / D   Crouch-walk
+SPACE              Jump while grounded; ascend while flying
+F                  Toggle creative flight
+CTRL while flying  Descend
+N                  Nod
+MOUSE              Aim the camera
+TAB                Open the menu
+ESC                Resume the simulation
+F5                 Save the active world
 
 This is a self-contained application bundle; no installer is used.
 The package includes the Windows MSVC C runtime statically. Windows,
