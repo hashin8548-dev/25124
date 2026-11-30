@@ -91,7 +91,6 @@ fn sync_physics_settings(
     };
 }
 
-
 const STANDARD_EARTH_GRAVITY_M_S2: f64 = 9.81;
 const LOW_GRAVITY_WARNING_THRESHOLD_M_S2: f64 = STANDARD_EARTH_GRAVITY_M_S2 * 0.9;
 
@@ -114,19 +113,12 @@ fn log_effective_gravity(config: &RuntimeConfig) {
     if magnitude_m_s2 < LOW_GRAVITY_WARNING_THRESHOLD_M_S2 {
         warn!(
             "World '{}' uses low effective gravity: {:.3} m/s^2 (vector {:?}, source: {}). Standard Earth gravity is approximately {:.2} m/s^2; this lower value slows the fall of every unsupported body.",
-            config.world.name,
-            magnitude_m_s2,
-            gravity,
-            source,
-            STANDARD_EARTH_GRAVITY_M_S2
+            config.world.name, magnitude_m_s2, gravity, source, STANDARD_EARTH_GRAVITY_M_S2
         );
     } else {
         info!(
             "World '{}' effective gravity: {:.3} m/s^2 (vector {:?}, source: {}).",
-            config.world.name,
-            magnitude_m_s2,
-            gravity,
-            source
+            config.world.name, magnitude_m_s2, gravity, source
         );
     }
 }
