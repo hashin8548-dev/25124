@@ -76,8 +76,6 @@ pub(super) fn evolve_weather(
     weather.temperature_c = 17.0 + diurnal * 5.0 - weather.cloud_coverage * 2.0;
 
     wind.mean_speed_m_s = 3.0 + weather.storm_activity * 12.0;
-    wind.gust_amplitude_m_s = 1.5 + weather.storm_activity * 8.0;
-    wind.vertical_draft_amplitude_m_s = 0.5 + weather.storm_activity * 3.0;
 
     weather.advance_cloud_advection(&wind, time.delta_secs_f64());
 }

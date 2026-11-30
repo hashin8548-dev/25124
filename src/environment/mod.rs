@@ -10,7 +10,7 @@ use bevy::{prelude::*, transform::TransformSystems};
 pub(crate) use clock::EnvironmentClock;
 pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings, sample_cloud_density};
 pub(crate) use weather::WeatherState;
-pub(crate) use wind::{WindField, aerodynamic_drag_force};
+pub(crate) use wind::WindField;
 
 /// Owns the deterministic environment simulation shared by rendering and gameplay.
 pub struct EnvironmentPlugin;

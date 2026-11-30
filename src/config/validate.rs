@@ -320,22 +320,6 @@ pub fn validate_all(
                 "component definition '{id}' swept CCD threshold must be finite and in [0, 1]"
             );
         }
-        if let Some(aerodynamics) = &definition.aerodynamics {
-            ensure!(
-                matches!(definition.body_type, BodyType::Dynamic),
-                "static component definition '{id}' cannot configure aerodynamics"
-            );
-            ensure!(
-                aerodynamics.drag_coefficient.is_finite()
-                    && (0.01..=5.0).contains(&aerodynamics.drag_coefficient),
-                "component '{id}' aerodynamic drag_coefficient must be finite and in [0.01, 5]"
-            );
-            ensure!(
-                aerodynamics.maximum_force_n.is_finite()
-                    && (1.0..=1_000_000.0).contains(&aerodynamics.maximum_force_n),
-                "component '{id}' aerodynamic maximum_force_n must be finite and in [1, 1000000]"
-            );
-        }
         if let Some(bond_strength) = &definition.bond_strength {
             ensure!(
                 matches!(&definition.collider, ColliderShape::Cuboid { .. }),
