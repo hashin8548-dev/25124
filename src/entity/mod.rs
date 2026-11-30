@@ -6304,9 +6304,10 @@ mod tests {
         let mass_kg = config.player.mass_kg;
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let engine_config = crate::config::RuntimeConfig::load_library_bootstrap(
+        let engine_config = crate::config::RuntimeConfig::load(
             root.join("data"),
             root.join("assets"),
+            root.join("tests/fixtures/sandbox/world.json"),
         )
         .expect("the checked-in engine physics settings must be valid");
         let gravity = engine_config.effective_gravity_m_s2();
