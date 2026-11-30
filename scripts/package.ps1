@@ -9,6 +9,32 @@ $PackageName = "physics-sandbox-windows-x64"
 $Dist = Join-Path $DistRoot $PackageName
 $Archive = Join-Path $DistRoot "$PackageName.zip"
 
+function Test-FileSignature {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [byte[]]$Signature
+    )
+
+    $Stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $Header = New-Object byte[] $Signature.Length
+        $Read = $Stream.Read($Header, 0, $Header.Length)
+        if ($Read -ne $Signature.Length) {
+            return $false
+        }
+        for ($Index = 0; $Index -lt $Signature.Length; $Index++) {
+            if ($Header[$Index] -ne $Signature[$Index]) {
+                return $false
+            }
+        }
+        return $true
+    }
+    finally {
+        $Stream.Dispose()
+    }
+}
 Push-Location $Root
 try {
     if ($Configuration -ne "Release") {
@@ -146,6 +172,18 @@ exit /b %ERRORLEVEL%
     $CompiledTextureFiles = @(Get-ChildItem -LiteralPath $PackagedCompiledTextures -Filter "*.ktx2" -File -Recurse -ErrorAction SilentlyContinue)
     if ($CompiledTextureFiles.Count -eq 0) {
         throw "Portable package is missing compiled terrain KTX2 textures."
+    }
+    $PngSignature = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    foreach ($Texture in $SourceTextureFiles) {
+        if (-not (Test-FileSignature -Path $Texture.FullName -Signature $PngSignature)) {
+            throw "Terrain source texture is not a decoded PNG (possible unmaterialized Git LFS pointer): $($Texture.FullName)"
+        }
+    }
+    $Ktx2Signature = [byte[]](0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A)
+    foreach ($Texture in $CompiledTextureFiles) {
+        if (-not (Test-FileSignature -Path $Texture.FullName -Signature $Ktx2Signature)) {
+            throw "Compiled terrain texture is not a decoded KTX2 file (possible unmaterialized Git LFS pointer): $($Texture.FullName)"
+        }
     }
     foreach ($Directory in @("data", "assets", "mods", "worlds")) {
         if (-not (Test-Path -LiteralPath (Join-Path $Dist $Directory) -PathType Container)) {
