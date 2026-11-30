@@ -339,7 +339,7 @@ impl Default for JumpSettings {
     fn default() -> Self {
         Self {
             clip: "jump".to_owned(),
-            impulse_n_s: 240.0,
+            impulse_n_s: 840.0,
         }
     }
 }
@@ -6300,26 +6300,35 @@ mod tests {
             .expect("the checked-in human controller config must be valid");
         let defaults = ControllerConfig::default();
         assert_eq!(defaults.player.mass_kg, 70.0);
-        assert_eq!(defaults.jump.impulse_n_s, 240.0);
+        assert_eq!(defaults.jump.impulse_n_s, 840.0);
         let mass_kg = config.player.mass_kg;
 
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let engine_config = crate::config::RuntimeConfig::load_library_bootstrap(
+            root.join("data"),
+            root.join("assets"),
+        )
+        .expect("the checked-in engine physics settings must be valid");
+        let gravity = engine_config.effective_gravity_m_s2();
+        assert!(gravity[0].abs() < 1.0e-5 && gravity[2].abs() < 1.0e-5);
+        let gravity_m_s2 = f64::from(gravity[1].abs());
+
         assert!(mass_kg.is_finite() && (1.0..=1_000.0).contains(&mass_kg));
+        let takeoff_speed_m_s = f64::from(config.jump.impulse_n_s / mass_kg);
         assert!(
-            (config.jump.impulse_n_s / mass_kg - 3.43).abs() < 0.02,
-            "the configured impulse must produce the intended takeoff speed for the configured player mass"
+            (takeoff_speed_m_s - 12.0).abs() < 0.02,
+            "the configured impulse must produce a 12 m/s takeoff speed, got {takeoff_speed_m_s:.3} m/s"
         );
-        let takeoff_speed_m_s = config.jump.impulse_n_s / mass_kg;
-        let gravity_m_s2 = 9.81;
         let apex_height_m = takeoff_speed_m_s.powi(2) / (2.0 * gravity_m_s2);
         let flight_time_s = 2.0 * takeoff_speed_m_s / gravity_m_s2;
 
         assert!(
-            (0.55..=0.65).contains(&apex_height_m),
-            "the checked-in impulse should produce a ~0.60 m ballistic apex, got {apex_height_m:.3} m"
+            (1.15..=1.30).contains(&apex_height_m),
+            "the checked-in impulse should produce a ~1.22 m ballistic apex, got {apex_height_m:.3} m"
         );
         assert!(
-            (0.68..=0.72).contains(&flight_time_s),
-            "the checked-in impulse should produce a ~0.70 s ballistic flight, got {flight_time_s:.3} s"
+            (0.38..=0.44).contains(&flight_time_s),
+            "the checked-in impulse should produce a ~0.41 s ballistic flight, got {flight_time_s:.3} s"
         );
     }
 
