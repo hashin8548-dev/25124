@@ -1676,11 +1676,15 @@ fn image_with_rgba8_mip_chain(
     semantic: MipSemantic,
     usage: RenderAssetUsages,
 ) -> Image {
-    let (data, mip_level_count) =
-        generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic)
-            .unwrap_or((base_level, 1));
-    let mut image = Image::new(extent, TextureDimension::D2, data, format, usage);
-    image.texture_descriptor.mip_level_count = mip_level_count;
+    // Image::new validates its initial pixel buffer against a one-level texture. Install
+    // the concatenated mip chain only after that valid base-level image has been created.
+    let mip_chain =
+        generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic);
+    let mut image = Image::new(extent, TextureDimension::D2, base_level, format, usage);
+    if let Some((mip_data, mip_level_count)) = mip_chain {
+        image.data = Some(mip_data);
+        image.texture_descriptor.mip_level_count = mip_level_count;
+    }
     image.sampler = terrain_texture_sampler();
     image
 }
@@ -1894,6 +1898,33 @@ mod tests {
         assert!((effective_parallax_depth_scale(0.08) - 0.092).abs() < 1.0e-6);
         assert!((effective_parallax_depth_scale(0.07) - 0.0805).abs() < 1.0e-6);
         assert_eq!(effective_parallax_depth_scale(0.0), 0.0);
+    }
+
+    #[test]
+    fn rgba8_image_installs_the_full_mip_chain_after_base_level_creation() {
+        let extent = Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        };
+        let base_level = vec![
+            0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let image = image_with_rgba8_mip_chain(
+            extent,
+            base_level.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            MipSemantic::SrgbColor,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+
+        let image_data = image
+            .data
+            .as_deref()
+            .expect("generated mip-chain image must retain CPU-readable data");
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(image_data.len(), 20);
+        assert_eq!(&image_data[..base_level.len()], base_level.as_slice());
     }
 
     #[test]
