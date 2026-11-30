@@ -1678,8 +1678,7 @@ fn image_with_rgba8_mip_chain(
 ) -> Image {
     // Image::new validates its initial pixel buffer against a one-level texture. Install
     // the concatenated mip chain only after that valid base-level image has been created.
-    let mip_chain =
-        generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic);
+    let mip_chain = generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic);
     let mut image = Image::new(extent, TextureDimension::D2, base_level, format, usage);
     if let Some((mip_data, mip_level_count)) = mip_chain {
         image.data = Some(mip_data);
