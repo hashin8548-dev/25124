@@ -61,9 +61,11 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     /// Returns the acceleration applied to the active world, preferring its explicit override.
     pub fn effective_gravity_m_s2(&self) -> [f32; 3] {
-        self.world
+        let configured_gravity = self
+            .world
             .gravity_m_s2
-            .unwrap_or(self.engine.physics.gravity_m_s2)
+            .unwrap_or(self.engine.physics.gravity_m_s2);
+        configured_gravity.map(|component| component * self.engine.physics.gravity_multiplier)
     }
 
     /// Whether the active world's manifest supplies gravity instead of inheriting engine defaults.
@@ -486,7 +488,11 @@ mod tests {
             .expect("shared project configuration should validate");
 
         assert_eq!(config.world.id, "__world_library__");
-        assert_eq!(config.effective_gravity_m_s2(), [0.0, -9.81, 0.0]);
+        assert_eq!(config.engine.physics.gravity_multiplier, 6.0);
+        let gravity = config.effective_gravity_m_s2();
+        assert_eq!(gravity[0], 0.0);
+        assert!((gravity[1] + 58.86).abs() < 1.0e-4);
+        assert_eq!(gravity[2], 0.0);
         assert!(!config.uses_world_gravity_override());
         assert!(config.world.objects.is_empty());
         assert!(config.chunks.is_empty());
@@ -501,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_world_gravity_overrides_engine_defaults() {
+    fn world_gravity_overrides_are_scaled_by_the_shared_multiplier() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut config =
             RuntimeConfig::load_library_bootstrap(root.join("data"), root.join("assets"))
@@ -509,7 +515,10 @@ mod tests {
 
         config.world.gravity_m_s2 = Some([1.0, -3.71, 2.0]);
 
-        assert_eq!(config.effective_gravity_m_s2(), [1.0, -3.71, 2.0]);
+        let gravity = config.effective_gravity_m_s2();
+        for (actual, expected) in gravity.into_iter().zip([6.0, -22.26, 12.0]) {
+            assert!((actual - expected).abs() < 1.0e-4);
+        }
         assert!(config.uses_world_gravity_override());
     }
 
