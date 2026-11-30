@@ -117,6 +117,11 @@ pub fn validate_all(
         "gravity_m_s2 must contain only finite values"
     );
     ensure!(
+        physics.gravity_multiplier.is_finite()
+            && (0.0..=100.0).contains(&physics.gravity_multiplier),
+        "physics.gravity_multiplier must be finite and between 0 and 100"
+    );
+    ensure!(
         physics.fixed_hz.is_finite() && (30.0..=480.0).contains(&physics.fixed_hz),
         "physics.fixed_hz must be between 30 and 480 Hz"
     );
@@ -391,6 +396,13 @@ pub fn validate_all(
 
     ensure!(!world.id.trim().is_empty(), "world id cannot be empty");
     ensure!(!world.name.trim().is_empty(), "world name cannot be empty");
+    let base_gravity = world.gravity_m_s2.unwrap_or(physics.gravity_m_s2);
+    ensure!(
+        base_gravity
+            .iter()
+            .all(|value| (value * physics.gravity_multiplier).is_finite()),
+        "effective gravity must remain finite after applying physics.gravity_multiplier"
+    );
     if let Some(gravity) = world.gravity_m_s2 {
         ensure!(
             gravity.iter().all(|value| value.is_finite()),
