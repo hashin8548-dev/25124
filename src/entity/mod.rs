@@ -5,7 +5,6 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use bevy::ecs::system::SystemParam;
 use avian3d::{
     dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
@@ -15,6 +14,7 @@ use avian3d::{
         ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
     },
 };
+use bevy::ecs::system::SystemParam;
 use bevy::{
     asset::{AssetPath, LoadState},
     gltf::prelude::GltfAssetLabel,
