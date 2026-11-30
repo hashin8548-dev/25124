@@ -336,7 +336,7 @@ impl Default for JumpSettings {
     fn default() -> Self {
         Self {
             clip: "jump".to_owned(),
-            impulse_n_s: 3.16,
+            impulse_n_s: 240.0,
         }
     }
 }
@@ -6276,6 +6276,9 @@ mod tests {
             .join("human");
         let config = ControllerConfig::load(&human_directory)
             .expect("the checked-in human controller config must be valid");
+        let defaults = ControllerConfig::default();
+        assert_eq!(defaults.player.mass_kg, 70.0);
+        assert_eq!(defaults.jump.impulse_n_s, 240.0);
         let mass_kg = config.player.mass_kg;
 
         assert!(mass_kg.is_finite() && (1.0..=1_000.0).contains(&mass_kg));
