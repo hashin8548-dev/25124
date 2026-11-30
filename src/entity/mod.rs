@@ -2380,8 +2380,9 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
         mouse_radians_per_pixel,
         ..default()
     });
-    app.add_systems(
-        Update,
+    app.add_systems(Startup, spawn_human_smoke_floor)
+        .add_systems(
+            Update,
         prepare_human_smoke_action_input
             .before(update_player_controller)
             .run_if(in_state(AppMode::Simulation)),
@@ -2406,6 +2407,16 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
                 .after(sync_crosshair)
                 .run_if(in_state(AppMode::Simulation)),
         );
+}
+
+fn spawn_human_smoke_floor(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Human smoke-test safety floor"),
+        RigidBody::Static,
+        Collider::cuboid(100.0, 1.0, 100.0),
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        GlobalTransform::default(),
+    ));
 }
 
 fn verify_human_smoke_camera_translation(
@@ -2517,6 +2528,8 @@ fn run_human_smoke_test(
     mut commands: Commands,
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    runtime: Res<RuntimeConfig>,
+    origin: Res<WorldOrigin>,
     menu: Res<MenuState>,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -3093,6 +3106,31 @@ fn run_human_smoke_test(
             if !motion.grounded {
                 report_human_smoke_failure(
                     "player did not remain grounded on the streamed natural-terrain collider",
+                    &mut exit,
+                );
+                return;
+            }
+
+            let player_absolute = origin.0 + player_transform.translation.as_dvec3();
+            let Some(surface_y) = crate::terrain::sample_surface_height(
+                &runtime,
+                player_absolute.x,
+                player_absolute.z,
+            ) else {
+                report_human_smoke_failure(
+                    "natural terrain surface could not be sampled beneath the player",
+                    &mut exit,
+                );
+                return;
+            };
+            let expected_center_height = surface_y as f32 + config.player.capsule_height_m * 0.5;
+            let vertical_error = (player_transform.translation.y - expected_center_height).abs();
+            if vertical_error > 0.35 {
+                report_human_smoke_failure(
+                    &format!(
+                        "player was grounded away from the natural terrain surface (center_y={:.3}, expected={expected_center_height:.3}, surface_y={surface_y:.3})",
+                        player_transform.translation.y
+                    ),
                     &mut exit,
                 );
                 return;
