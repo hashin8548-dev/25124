@@ -30,6 +30,7 @@ use crate::{
         BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file,
     },
     engine::AppMode,
+    terrain::TerrainChunkRoot,
     ui::MenuState,
     world::WorldOrigin,
 };
@@ -2524,6 +2525,7 @@ fn run_human_smoke_test(
     bones: Query<(&RigBone, &Transform)>,
     children: Query<&Children>,
     mesh_nodes: Query<(), With<Mesh3d>>,
+    terrain_chunks: Query<&TerrainChunkRoot>,
     cameras: Query<(&Transform, &FreeFlyCamera, &Projection)>,
     crosshairs: Query<(&Visibility, &Node, &BackgroundColor), With<PlayerCameraCrosshair>>,
     mut exit: MessageWriter<AppExit>,
@@ -2553,6 +2555,21 @@ fn run_human_smoke_test(
 
     match state.stage {
         HumanSmokeStage::AwaitAuthoredRig => {
+            // The smoke-test floor prevents an uncontrolled fall, but it must not let
+            // character tests pass when procedural terrain failed to stream or render.
+            let terrain_ready = terrain_chunks
+                .iter()
+                .any(TerrainChunkRoot::has_render_surface);
+            if !terrain_ready {
+                if state.stage_elapsed > 15.0 {
+                    report_human_smoke_failure(
+                        "natural terrain did not stream a renderable surface chunk",
+                        &mut exit,
+                    );
+                }
+                return;
+            }
+
             let Some((model_entity, model, visibility)) = models
                 .iter()
                 .find(|(_, model, _)| model.player == player_entity)
