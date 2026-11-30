@@ -325,6 +325,9 @@ impl Default for InputSettings {
     }
 }
 
+const MIN_JUMP_IMPULSE_N_S: f32 = 0.01;
+const MAX_JUMP_IMPULSE_N_S: f32 = 10_000.0;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JumpSettings {
@@ -1074,7 +1077,7 @@ impl ControllerConfig {
         ensure!(
             !self.jump.clip.trim().is_empty()
                 && self.jump.impulse_n_s.is_finite()
-                && (0.01..=10_000.0).contains(&self.jump.impulse_n_s),
+                && (MIN_JUMP_IMPULSE_N_S..=MAX_JUMP_IMPULSE_N_S).contains(&self.jump.impulse_n_s),
             "jump clip and impulse must be valid"
         );
         let air_clip_names = [
@@ -6235,7 +6238,7 @@ mod tests {
         );
         assert_eq!(config.jump.clip, "jump");
         assert_eq!(config.input.jump.to_ascii_lowercase(), "space");
-        assert!((0.01..=100.0).contains(&config.jump.impulse_n_s));
+        assert!((MIN_JUMP_IMPULSE_N_S..=MAX_JUMP_IMPULSE_N_S).contains(&config.jump.impulse_n_s));
         assert!(
             !config.excluded_actions.iter().any(|name| name == "jump"),
             "jump must not be excluded from the human controller"
