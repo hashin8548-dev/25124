@@ -2351,11 +2351,23 @@ enum HumanSmokeStage {
     ActionPlayback,
 }
 
-const HUMAN_SMOKE_BARRIER_OFFSET_M: f32 = 0.85;
+const HUMAN_SMOKE_BARRIER_WALK_FRACTION: f32 = 0.45;
 const HUMAN_SMOKE_BARRIER_HALF_WIDTH_M: f32 = 1.25;
 const HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M: f32 = 1.5;
 const HUMAN_SMOKE_BARRIER_HALF_DEPTH_M: f32 = 0.10;
 const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
+
+fn human_smoke_barrier_offset_m(capsule_radius_m: f32, baseline_walk_distance_m: f32) -> f32 {
+    capsule_radius_m
+        + HUMAN_SMOKE_BARRIER_HALF_DEPTH_M
+        + baseline_walk_distance_m * HUMAN_SMOKE_BARRIER_WALK_FRACTION
+}
+
+fn human_smoke_barrier_max_distance_m(baseline_walk_distance_m: f32) -> f32 {
+    (baseline_walk_distance_m * HUMAN_SMOKE_BARRIER_WALK_FRACTION
+        + HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M)
+        .min(baseline_walk_distance_m * 0.5)
+}
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
     let mouse_radians_per_pixel = app
@@ -3002,8 +3014,12 @@ fn run_human_smoke_test(
             };
             let barrier_rotation = Quat::from_rotation_y(camera.yaw_radians);
             let barrier_forward = barrier_rotation * Vec3::NEG_Z;
+            let barrier_offset = human_smoke_barrier_offset_m(
+                config.player.capsule_radius_m,
+                state.walk_distance_m,
+            );
             let mut barrier_translation =
-                player_transform.translation + barrier_forward * HUMAN_SMOKE_BARRIER_OFFSET_M;
+                player_transform.translation + barrier_forward * barrier_offset;
             barrier_translation.y = HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M;
             commands.spawn((
                 Name::new("Human smoke-test collision barrier"),
@@ -3065,11 +3081,8 @@ fn run_human_smoke_test(
             let actual_travel =
                 Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.y).normalize_or_zero();
             let travel_alignment = actual_travel.dot(expected_travel);
-            let maximum_allowed_distance = (HUMAN_SMOKE_BARRIER_OFFSET_M
-                - HUMAN_SMOKE_BARRIER_HALF_DEPTH_M
-                - config.player.capsule_radius_m
-                + HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M)
-                .min(state.walk_distance_m * 0.5);
+            let maximum_allowed_distance =
+                human_smoke_barrier_max_distance_m(state.walk_distance_m);
             if distance < 0.05 || distance > maximum_allowed_distance || travel_alignment < 0.80 {
                 report_human_smoke_failure(
                     &format!(
@@ -6673,10 +6686,31 @@ mod spawn_safety_tests {
     use bevy::math::DVec3;
 
     use super::{
-        PLAYER_SPAWN_CLEARANCE_M, generated_natural_terrain_surface_y_at_spawn,
-        generated_platform_surface_y_at_spawn, resolve_player_spawn_position, safe_spawn_feet_y,
+        HUMAN_SMOKE_BARRIER_HALF_DEPTH_M, PLAYER_SPAWN_CLEARANCE_M,
+        generated_natural_terrain_surface_y_at_spawn, generated_platform_surface_y_at_spawn,
+        human_smoke_barrier_max_distance_m, human_smoke_barrier_offset_m,
+        resolve_player_spawn_position, safe_spawn_feet_y,
     };
     use crate::config::{RuntimeConfig, WorldGeneration};
+
+    #[test]
+    fn human_smoke_barrier_intercepts_within_the_measured_walk_window() {
+        let capsule_radius_m = 0.32;
+        let baseline_walk_distance_m = 0.144;
+        let offset_m = human_smoke_barrier_offset_m(capsule_radius_m, baseline_walk_distance_m);
+        let clearance_m = offset_m - HUMAN_SMOKE_BARRIER_HALF_DEPTH_M - capsule_radius_m;
+        let maximum_distance_m = human_smoke_barrier_max_distance_m(baseline_walk_distance_m);
+
+        assert!(clearance_m > 0.0, "barrier must not overlap the idle capsule");
+        assert!(
+            clearance_m <= maximum_distance_m,
+            "barrier must be reachable inside the measured walk window"
+        );
+        assert!(
+            maximum_distance_m < baseline_walk_distance_m,
+            "an unobstructed walk must exceed the collision acceptance threshold"
+        );
+    }
 
     fn flat_platform_runtime() -> (RuntimeConfig, PathBuf) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
