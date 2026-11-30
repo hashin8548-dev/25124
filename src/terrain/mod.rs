@@ -308,6 +308,7 @@ fn stream_terrain_chunks(
                     (base_y - origin.0.y) as f32,
                     (start_z - origin.0.z) as f32,
                 )),
+                GlobalTransform::default(),
             ))
             .id();
 
