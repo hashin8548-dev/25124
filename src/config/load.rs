@@ -62,6 +62,20 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
+    /// Returns the acceleration applied to the active world, preferring its explicit override.
+    pub fn effective_gravity_m_s2(&self) -> [f32; 3] {
+        let configured_gravity = self
+            .world
+            .gravity_m_s2
+            .unwrap_or(self.engine.physics.gravity_m_s2);
+        configured_gravity.map(|component| component * self.engine.physics.gravity_multiplier)
+    }
+
+    /// Whether the active world's manifest supplies gravity instead of inheriting engine defaults.
+    pub fn uses_world_gravity_override(&self) -> bool {
+        self.world.gravity_m_s2.is_some()
+    }
+
     pub fn from_environment() -> Result<Option<Self>> {
         let mut root_override = None;
         let mut data_override = None;
@@ -81,6 +95,7 @@ impl RuntimeConfig {
                 "--assets" => assets_override = Some(next_path(&mut args, "--assets")?),
                 "--world" => world_override = Some(next_path(&mut args, "--world")?),
                 "--diagnostics" => diagnostics_enabled = true,
+                "--human-smoke-test" => {}
                 unknown => bail!("unknown argument '{unknown}'. Run with --help for usage."),
             }
         }
@@ -486,6 +501,12 @@ mod tests {
             .expect("shared project configuration should validate");
 
         assert_eq!(config.world.id, "__world_library__");
+        assert_eq!(config.engine.physics.gravity_multiplier, 6.0);
+        let gravity = config.effective_gravity_m_s2();
+        assert_eq!(gravity[0], 0.0);
+        assert!((gravity[1] + 58.86).abs() < 1.0e-4);
+        assert_eq!(gravity[2], 0.0);
+        assert!(!config.uses_world_gravity_override());
         assert!(config.world.objects.is_empty());
         assert!(config.chunks.is_empty());
         assert!(config.object_chunks.is_empty());
@@ -496,6 +517,22 @@ mod tests {
                 .world_state
                 .ends_with("worlds/.library-bootstrap-state.json")
         );
+    }
+
+    #[test]
+    fn world_gravity_overrides_are_scaled_by_the_shared_multiplier() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut config =
+            RuntimeConfig::load_library_bootstrap(root.join("data"), root.join("assets"))
+                .expect("shared project configuration should validate");
+
+        config.world.gravity_m_s2 = Some([1.0, -3.71, 2.0]);
+
+        let gravity = config.effective_gravity_m_s2();
+        for (actual, expected) in gravity.into_iter().zip([6.0, -22.26, 12.0]) {
+            assert!((actual - expected).abs() < 1.0e-4);
+        }
+        assert!(config.uses_world_gravity_override());
     }
 
     #[test]

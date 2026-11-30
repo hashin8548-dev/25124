@@ -125,7 +125,25 @@ Commit:  $Commit
 QUICK START
 1. Extract the entire ZIP to a folder you can write to.
 2. Run "Physics Sandbox.cmd".
-3. Keep the data, assets, mods, and worlds folders beside the executable.
+3. At the main menu, choose CREATE NATURAL WORLD to generate a seeded natural
+   terrain world and enter the simulation. Choose WORLDS to open saved worlds.
+4. Keep the data, assets, mods, and worlds folders beside the executable.
+
+CONTROLS
+W / A / S / D          Move relative to camera
+SHIFT + W / A / S / D  Run
+CTRL + W / A / S / D   Crouch-walk
+SPACE                  Jump while grounded; ascend while flying
+F                      Toggle creative flight
+CTRL while flying      Descend
+N                      Nod
+MOUSE                  Aim the camera
+1 / 2                  Select dirt / stone
+LEFT MOUSE             Place selected terrain block
+MIDDLE MOUSE           Remove terrain block
+TAB                    Open menu / navigate
+ESC                    Resume
+F5                     Save active world
 
 This is a self-contained application bundle; no installer is used.
 Terrain source maps and compiled GPU textures are included.

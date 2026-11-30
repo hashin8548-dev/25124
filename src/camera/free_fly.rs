@@ -11,7 +11,9 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
-use crate::{config::RuntimeConfig, environment::CloudRenderSettings, world::WorldOrigin};
+use crate::{
+    config::RuntimeConfig, engine::AppMode, environment::CloudRenderSettings, world::WorldOrigin,
+};
 
 const TERRAIN_SPAWN_CLEARANCE_M: f64 = 2.0;
 
@@ -30,8 +32,8 @@ fn ensure_camera_clearance(mut spawn: DVec3, surface_height: Option<f64>) -> DVe
 
 #[derive(Component, Debug)]
 pub struct FreeFlyCamera {
-    yaw_radians: f32,
-    pitch_radians: f32,
+    pub(crate) yaw_radians: f32,
+    pub(crate) pitch_radians: f32,
 }
 
 pub(super) fn spawn_camera(
@@ -85,6 +87,7 @@ pub(super) fn move_camera(
     config: Res<RuntimeConfig>,
     menu: Res<crate::ui::MenuState>,
     console: Res<crate::console::ConsoleState>,
+    mode: Res<State<AppMode>>,
     mut cameras: Query<(&mut Transform, &mut FreeFlyCamera)>,
 ) {
     if menu.visible || console.open {
@@ -92,7 +95,9 @@ pub(super) fn move_camera(
     }
 
     let settings = &config.engine.camera;
-    let delta = if mouse_buttons.pressed(MouseButton::Right) {
+    let mouse_look =
+        *mode.get() == AppMode::Simulation || mouse_buttons.pressed(MouseButton::Right);
+    let delta = if mouse_look {
         mouse_motion.delta * settings.mouse_radians_per_pixel
     } else {
         Vec2::ZERO
@@ -109,6 +114,12 @@ pub(super) fn move_camera(
             controller.pitch_radians,
             0.0,
         );
+
+        // In gameplay the camera is positioned by the character-follow system. Mouse input
+        // updates only the independent camera/aim orientation; it never translates the player.
+        if *mode.get() == AppMode::Simulation {
+            continue;
+        }
 
         let forward = transform.forward().as_vec3();
         let right = transform.right().as_vec3();
@@ -173,13 +184,16 @@ pub(super) fn update_cursor_grab(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     menu: Res<crate::ui::MenuState>,
     console: Res<crate::console::ConsoleState>,
+    mode: Res<State<AppMode>>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     let Ok(mut cursor) = cursors.single_mut() else {
         return;
     };
 
-    let captured = !menu.visible && !console.open && mouse_buttons.pressed(MouseButton::Right);
+    let captured = !menu.visible
+        && !console.open
+        && (*mode.get() == AppMode::Simulation || mouse_buttons.pressed(MouseButton::Right));
     let (visible, grab_mode) = if captured {
         (false, CursorGrabMode::Locked)
     } else {

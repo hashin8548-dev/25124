@@ -47,6 +47,9 @@ impl Default for GridSettings {
 pub struct PhysicsSettings {
     pub meters_per_unit: f32,
     pub gravity_m_s2: [f32; 3],
+    /// Multiplier applied to both engine-default and world-specific gravity vectors.
+    #[serde(default = "default_physics_gravity_multiplier")]
+    pub gravity_multiplier: f32,
     pub fixed_hz: f64,
     pub substeps: u32,
     pub restitution_threshold_m_s: f32,
@@ -58,6 +61,10 @@ pub struct PhysicsSettings {
     pub sleep_linear_threshold_m_s: f32,
     pub sleep_angular_threshold_rad_s: f32,
     pub sleep_after_seconds: f32,
+}
+
+fn default_physics_gravity_multiplier() -> f32 {
+    1.0
 }
 
 fn default_camera_far_clip_distance_m() -> f32 {
@@ -215,17 +222,7 @@ pub struct ComponentDefinition {
     pub destructibility: Option<DestructibilityDefinition>,
     #[serde(default)]
     pub bond_strength: Option<BondStrengthDefinition>,
-    #[serde(default)]
-    pub aerodynamics: Option<AerodynamicsDefinition>,
     pub visual: VisualDefinition,
-}
-
-/// Optional per-component aerodynamic overrides used by dynamic rigid bodies.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AerodynamicsDefinition {
-    pub drag_coefficient: f32,
-    pub maximum_force_n: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -559,5 +556,18 @@ mod tests {
 
         assert_eq!(settings.cell_size_world_units, 0.5);
         assert_eq!(settings.origin_absolute_world_units, [0.0; 3]);
+    }
+
+    #[test]
+    fn legacy_engine_settings_default_gravity_multiplier_to_one() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/engine.json")).unwrap();
+        value["physics"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gravity_multiplier");
+
+        let engine: EngineSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(engine.physics.gravity_multiplier, 1.0);
     }
 }
