@@ -55,6 +55,14 @@ fn validate_environment_settings(day_cycle_seconds: f64) -> Result<()> {
     Ok(())
 }
 
+fn validate_gravity_multiplier(multiplier: f32) -> Result<()> {
+    ensure!(
+        multiplier.is_finite() && (0.0..=100.0).contains(&multiplier),
+        "physics.gravity_multiplier must be finite and between 0 and 100"
+    );
+    Ok(())
+}
+
 fn validate_camera_far_clip_distance(distance_m: f32) -> Result<()> {
     ensure!(
         distance_m.is_finite() && (1_000.0..=1_000_000.0).contains(&distance_m),
@@ -116,11 +124,7 @@ pub fn validate_all(
         physics.gravity_m_s2.iter().all(|value| value.is_finite()),
         "gravity_m_s2 must contain only finite values"
     );
-    ensure!(
-        physics.gravity_multiplier.is_finite()
-            && (0.0..=100.0).contains(&physics.gravity_multiplier),
-        "physics.gravity_multiplier must be finite and between 0 and 100"
-    );
+    validate_gravity_multiplier(physics.gravity_multiplier)?;
     ensure!(
         physics.fixed_hz.is_finite() && (30.0..=480.0).contains(&physics.fixed_hz),
         "physics.fixed_hz must be between 30 and 480 Hz"
@@ -698,9 +702,22 @@ mod tests {
 
     use super::{
         validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
-        validate_environment_settings, validate_lod_distance_settings,
+        validate_environment_settings, validate_gravity_multiplier,
+        validate_lod_distance_settings,
     };
     use crate::config::RuntimeConfig;
+
+    #[test]
+    fn gravity_multiplier_validation_rejects_invalid_scales() {
+        assert!(validate_gravity_multiplier(0.0).is_ok());
+        assert!(validate_gravity_multiplier(1.0).is_ok());
+        assert!(validate_gravity_multiplier(6.0).is_ok());
+        assert!(validate_gravity_multiplier(100.0).is_ok());
+        assert!(validate_gravity_multiplier(-0.01).is_err());
+        assert!(validate_gravity_multiplier(100.01).is_err());
+        assert!(validate_gravity_multiplier(f32::NAN).is_err());
+        assert!(validate_gravity_multiplier(f32::INFINITY).is_err());
+    }
 
     #[test]
     fn environment_cycle_validation_accepts_supported_durations() {
