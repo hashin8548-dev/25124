@@ -702,8 +702,7 @@ mod tests {
 
     use super::{
         validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
-        validate_environment_settings, validate_gravity_multiplier,
-        validate_lod_distance_settings,
+        validate_environment_settings, validate_gravity_multiplier, validate_lod_distance_settings,
     };
     use crate::config::RuntimeConfig;
 
