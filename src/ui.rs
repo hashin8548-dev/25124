@@ -2584,12 +2584,7 @@ fn handle_world_selection(
         );
     }
 
-    gravity.0 = Vec3::from_array(
-        selected
-            .world
-            .gravity_m_s2
-            .unwrap_or(selected.engine.physics.gravity_m_s2),
-    );
+    gravity.0 = Vec3::from_array(selected.effective_gravity_m_s2());
     save_target.world_id.clone_from(&selected.world.id);
     save_target
         .state_path
@@ -2746,12 +2741,7 @@ fn handle_create_world(
         );
     }
 
-    gravity.0 = Vec3::from_array(
-        selected
-            .world
-            .gravity_m_s2
-            .unwrap_or(selected.engine.physics.gravity_m_s2),
-    );
+    gravity.0 = Vec3::from_array(selected.effective_gravity_m_s2());
     save_target.world_id.clone_from(&selected.world.id);
     save_target
         .state_path
