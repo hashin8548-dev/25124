@@ -5151,8 +5151,8 @@ fn sync_crosshair(
 
 #[cfg(test)]
 mod tests {
-    use avian3d::prelude::{ColliderDensity, Mass};
     use super::*;
+    use avian3d::prelude::{ColliderDensity, Mass};
 
     #[test]
     fn classifies_all_eight_direction_sectors() {
