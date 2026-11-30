@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use bevy::ecs::system::SystemParam;
 use avian3d::{
     dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
@@ -2094,6 +2095,13 @@ fn bone_global_matrix(
     Some(world)
 }
 
+#[derive(SystemParam)]
+struct HumanSmokeWorldContext<'w> {
+    runtime: Res<'w, RuntimeConfig>,
+    origin: Res<'w, WorldOrigin>,
+    menu: Res<'w, MenuState>,
+}
+
 #[derive(Resource, Default)]
 struct HumanSmokeTest {
     mouse_radians_per_pixel: f32,
@@ -2528,9 +2536,7 @@ fn run_human_smoke_test(
     mut commands: Commands,
     time: Res<Time>,
     config: Res<ControllerConfig>,
-    runtime: Res<RuntimeConfig>,
-    origin: Res<WorldOrigin>,
-    menu: Res<MenuState>,
+    world: HumanSmokeWorldContext,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse_motion: MessageWriter<MouseMotion>,
@@ -2544,7 +2550,7 @@ fn run_human_smoke_test(
     crosshairs: Query<(&Visibility, &Node, &BackgroundColor), With<PlayerCameraCrosshair>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if menu.visible {
+    if world.menu.visible {
         report_human_smoke_failure(
             "menu remained visible during the headless gameplay smoke test",
             &mut exit,
@@ -3111,9 +3117,9 @@ fn run_human_smoke_test(
                 return;
             }
 
-            let player_absolute = origin.0 + player_transform.translation.as_dvec3();
+            let player_absolute = world.origin.0 + player_transform.translation.as_dvec3();
             let Some(surface_y) = crate::terrain::sample_surface_height(
-                &runtime,
+                &world.runtime,
                 player_absolute.x,
                 player_absolute.z,
             ) else {
