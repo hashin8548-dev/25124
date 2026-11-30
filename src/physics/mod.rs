@@ -1,14 +1,14 @@
-mod aerodynamics;
 mod bonds;
 #[cfg(test)]
 mod collision_validation;
 mod contacts;
 mod coupled_restitution;
 mod destructibility;
+#[cfg(test)]
+mod gravity_validation;
 mod rolling;
 mod structural;
 
-pub use aerodynamics::AerodynamicProperties;
 pub use bonds::{VoxelBond, VoxelBondSpec, spawn_voxel_bond};
 pub use contacts::ContactLedger;
 pub use destructibility::{DestructibleBody, DestructibleBodySpec, DestructionJournal};
@@ -34,13 +34,6 @@ impl Plugin for ContactPlugin {
             // that refresh, but before Solver consumes the manifolds for this physics step.
             // Putting this system in PhysicsStepSystems::First races Avian's previous-velocity
             // capture because both systems mutate AngularVelocity.
-            .add_systems(
-                PhysicsSchedule,
-                aerodynamics::apply_wind_drag
-                    .after(PhysicsStepSystems::First)
-                    .before(PhysicsStepSystems::BroadPhase),
-            )
-            // Contact-based rolling resistance uses freshly refreshed contact manifolds.
             .add_systems(
                 PhysicsSchedule,
                 rolling::apply_contact_rolling_resistance

@@ -7,6 +7,7 @@
       -9.81,
       0
     ],
+    "gravity_multiplier": 6.0,
     "fixed_hz": 120,
     "substeps": 16,
     "restitution_threshold_m_s": 1,

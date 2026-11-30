@@ -69,6 +69,10 @@ pub(crate) struct MenuState {
     preferences: UserPreferences,
 }
 
+/// Restricts startup menu state to gameplay for the automated character smoke test.
+#[derive(Resource, Default)]
+pub(crate) struct HumanSmokeTestMenuOverride;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MenuFeedbackTone {
     #[default]
@@ -880,6 +884,7 @@ fn setup_menu(
     mut feedback: ResMut<MenuFeedback>,
     mut virtual_time: ResMut<Time<Virtual>>,
     mut input_focus: ResMut<InputFocus>,
+    smoke_test: Option<Res<HumanSmokeTestMenuOverride>>,
 ) {
     let menu_path = config.paths.assets_dir.join("ui/main_menu.json");
     info!(
@@ -936,7 +941,10 @@ fn setup_menu(
     state.preferences = preferences;
     state.page = MenuPage::Home;
 
-    state.visible = config.start_in_library;
+    state.visible = config.start_in_library && smoke_test.is_none();
+    if smoke_test.is_some() {
+        input_focus.clear();
+    }
     if state.visible {
         virtual_time.pause();
     } else {
@@ -2576,12 +2584,7 @@ fn handle_world_selection(
         );
     }
 
-    gravity.0 = Vec3::from_array(
-        selected
-            .world
-            .gravity_m_s2
-            .unwrap_or(selected.engine.physics.gravity_m_s2),
-    );
+    gravity.0 = Vec3::from_array(selected.effective_gravity_m_s2());
     save_target.world_id.clone_from(&selected.world.id);
     save_target
         .state_path
@@ -2738,12 +2741,7 @@ fn handle_create_world(
         );
     }
 
-    gravity.0 = Vec3::from_array(
-        selected
-            .world
-            .gravity_m_s2
-            .unwrap_or(selected.engine.physics.gravity_m_s2),
-    );
+    gravity.0 = Vec3::from_array(selected.effective_gravity_m_s2());
     save_target.world_id.clone_from(&selected.world.id);
     save_target
         .state_path

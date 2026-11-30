@@ -1,6 +1,7 @@
 mod camera;
 mod config;
 mod engine;
+mod entity;
 pub(crate) mod environment;
 pub mod grid;
 mod persistence;
@@ -16,6 +17,7 @@ use crate::{
     config::{BodyType, RuntimeConfig, WorldLibrary},
     engine::{AppMode, EnginePlugin},
     persistence::WorldStateFile,
+    ui::HumanSmokeTestMenuOverride,
     world::{WorldOrigin, parse_voxel_instance_id},
 };
 
@@ -27,6 +29,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    let human_smoke_test = std::env::args().any(|argument| argument == "--human-smoke-test");
     let Some(config) = RuntimeConfig::from_environment()? else {
         return Ok(());
     };
@@ -58,8 +61,12 @@ fn run() -> Result<()> {
         }))
         .add_plugins(EnginePlugin);
 
-    if !start_in_library {
+    if !start_in_library || human_smoke_test {
         app.insert_resource(NextState::Pending(AppMode::Simulation));
+    }
+    if human_smoke_test {
+        app.insert_resource(HumanSmokeTestMenuOverride);
+        entity::enable_human_smoke_test(&mut app);
     }
     app.run();
 

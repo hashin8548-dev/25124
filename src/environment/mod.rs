@@ -3,14 +3,12 @@ mod celestial;
 mod clock;
 mod clouds;
 mod weather;
-mod wind;
 
 use bevy::{prelude::*, transform::TransformSystems};
 
 pub(crate) use clock::EnvironmentClock;
-pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings, sample_cloud_density};
+pub(crate) use clouds::{CloudRenderPlugin, CloudRenderSettings};
 pub(crate) use weather::WeatherState;
-pub(crate) use wind::{WindField, aerodynamic_drag_force};
 
 /// Owns the deterministic environment simulation shared by rendering and gameplay.
 pub struct EnvironmentPlugin;
@@ -20,7 +18,6 @@ impl Plugin for EnvironmentPlugin {
         app.add_plugins(CloudRenderPlugin)
             .init_resource::<EnvironmentClock>()
             .init_resource::<WeatherState>()
-            .init_resource::<WindField>()
             .add_systems(
                 Startup,
                 (

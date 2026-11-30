@@ -1,0 +1,181 @@
+name: Export Human Character GLB
+
+on:
+  push:
+    branches:
+      - entity-foundation
+    paths:
+      - "assets/models/entities/human/human.blend"
+      - "scripts/export_human_glb.py"
+      - "data/entity_data/human/controller.json"
+      - "data/entity_data/human/actions/**"
+      - ".github/workflows/export-human-model.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "assets/shaders/**"
+      - "scripts/validate.ps1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: human-model-export-final-format-reset
+  cancel-in-progress: false
+
+jobs:
+  validate-rust:
+    name: Rust format, check, tests and Clippy
+    outputs:
+      validated_source_sha: ${{ steps.capture-validated-source.outputs.sha }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: human-controller-linux-ci
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Type-check all targets
+        run: cargo check --locked --all-targets --profile ci
+
+      - name: Run all tests
+        run: cargo test --locked --all-targets --profile ci
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+
+      - name: Capture validated source revision
+        id: capture-validated-source
+        shell: pwsh
+        run: |
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+  export-human:
+    needs: validate-rust
+    outputs:
+      exported_source_sha: ${{ steps.capture-exported-source.outputs.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate-rust.outputs.validated_source_sha }}
+
+      - name: Install Blender 5.3.0 and verify archive
+        run: |
+          set -euo pipefail
+          VERSION=5.3.0
+          BASE="https://download.blender.org/release/Blender5.3"
+          ARCHIVE="blender-${VERSION}-linux-x64.tar.xz"
+          curl --fail --location --retry 3 "$BASE/$ARCHIVE" --output "/tmp/$ARCHIVE"
+          curl --fail --location --retry 3 "$BASE/blender-${VERSION}.sha256" --output "/tmp/blender-${VERSION}.sha256"
+          cd /tmp
+          grep " $ARCHIVE$" "blender-${VERSION}.sha256" | sha256sum --check -
+          tar -xf "$ARCHIVE"
+          echo "/tmp/blender-${VERSION}-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Export and validate the authored human rig
+        run: |
+          blender --version
+          blender --background --factory-startup --python scripts/export_human_glb.py
+          test -s assets/models/entities/human/human.glb
+          test -s assets/models/entities/human/human_model_manifest.json
+
+      - name: Commit generated GLB and rig manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/models/entities/human/human.glb assets/models/entities/human/human_model_manifest.json
+          if git diff --cached --quiet; then
+            echo "The checked-in GLB and manifest are already current."
+            exit 0
+          fi
+          git commit -m "Export authored human rig to GLB"
+          git push origin HEAD:entity-foundation
+
+      - name: Capture exported source revision
+        id: capture-exported-source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  runtime-human-smoke:
+    name: Headless human gameplay smoke test
+    needs: export-human
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out exported source and model
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.export-human.outputs.exported_source_sha }}
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Linux Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: human-runtime-smoke-linux
+
+      - name: Install software Vulkan and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb mesa-vulkan-drivers libvulkan1 \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
+
+      - name: Build the real application
+        run: cargo build --locked --bin physics_sandbox --profile ci
+
+      - name: Run human gameplay smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/human-gameplay-smoke.log"
+          RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
+          mkdir -p "$RUNTIME_DIR"
+          chmod 700 "$RUNTIME_DIR"
+
+          set +e
+          # Software Vulkan can run below real time; keep the gameplay-time assertions unchanged.
+          timeout --signal=TERM 180s xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" \
+            env XDG_RUNTIME_DIR="$RUNTIME_DIR" WGPU_BACKEND=vulkan LIBGL_ALWAYS_SOFTWARE=1 \
+              RUST_LOG=info,wgpu_core=warn,wgpu_hal=warn,naga=warn \
+              ./target/ci/physics_sandbox --human-smoke-test >"$LOG" 2>&1
+          STATUS=$?
+          set -e
+
+          cat "$LOG"
+          if grep --quiet -F "warning[B0004]" "$LOG"; then
+            echo "Human gameplay smoke test emitted a Bevy B0004 hierarchy warning." >&2
+            exit 1
+          fi
+          if grep --quiet -E -i "failed to process shader error|ERROR.*pipeline_cache|shader (compilation|validation).*failed" "$LOG"; then
+            echo "Human gameplay smoke test encountered a shader or render-pipeline compilation failure." >&2
+            exit 1
+          fi
+          if ! grep --quiet "HUMAN_SMOKE_SUCCESS" "$LOG"; then
+            echo "Human gameplay smoke test did not reach its success checkpoint (exit $STATUS)." >&2
+            exit 1
+          fi
+          if [ "$STATUS" -ne 0 ]; then
+            echo "Application exited with unexpected status $STATUS after the smoke checkpoint." >&2
+            exit "$STATUS"
+          fi

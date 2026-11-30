@@ -40,7 +40,7 @@ pub(crate) struct CloudRenderSettings {
     pub sun_direction: Vec4,
     /// X: absolute camera altitude; Y: daylight factor; Z: storm activity; W: precipitation.
     pub environment_parameters: Vec4,
-    pub cloud_world_offset_max_distance: Vec4,
+    pub world_origin_offset_max_distance: Vec4,
 }
 
 pub(in crate::environment) fn update_cloud_render_settings(
@@ -51,11 +51,10 @@ pub(in crate::environment) fn update_cloud_render_settings(
 ) {
     let (light_direction, daylight, light_intensity) = cloud_celestial_lighting(clock.phase());
 
-    let stable_offset = origin.0 - weather.cloud_advection_offset_m;
     let stable_offset = DVec3::new(
-        stable_offset.x.rem_euclid(CLOUD_WORLD_PERIOD_M),
-        stable_offset.y.rem_euclid(CLOUD_WORLD_PERIOD_M),
-        stable_offset.z.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        origin.0.x.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        origin.0.y.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        origin.0.z.rem_euclid(CLOUD_WORLD_PERIOD_M),
     )
     .as_vec3();
 
@@ -81,7 +80,7 @@ pub(in crate::environment) fn update_cloud_render_settings(
             weather.storm_activity.clamp(0.0, 1.0),
             weather.precipitation.clamp(0.0, 1.0),
         );
-        settings.cloud_world_offset_max_distance = stable_offset.extend(perspective.far);
+        settings.world_origin_offset_max_distance = stable_offset.extend(perspective.far);
     }
 }
 

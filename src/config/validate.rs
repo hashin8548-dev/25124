@@ -69,6 +69,14 @@ fn validate_grid_settings(grid: &GridSettings) -> Result<()> {
     Ok(())
 }
 
+fn validate_gravity_multiplier(multiplier: f32) -> Result<()> {
+    ensure!(
+        multiplier.is_finite() && (0.0..=100.0).contains(&multiplier),
+        "physics.gravity_multiplier must be finite and between 0 and 100"
+    );
+    Ok(())
+}
+
 fn validate_camera_far_clip_distance(distance_m: f32) -> Result<()> {
     ensure!(
         distance_m.is_finite() && (1_000.0..=1_000_000.0).contains(&distance_m),
@@ -131,6 +139,7 @@ pub fn validate_all(
         physics.gravity_m_s2.iter().all(|value| value.is_finite()),
         "gravity_m_s2 must contain only finite values"
     );
+    validate_gravity_multiplier(physics.gravity_multiplier)?;
     ensure!(
         physics.fixed_hz.is_finite() && (30.0..=480.0).contains(&physics.fixed_hz),
         "physics.fixed_hz must be between 30 and 480 Hz"
@@ -345,22 +354,6 @@ pub fn validate_all(
                 "component definition '{id}' swept CCD threshold must be finite and in [0, 1]"
             );
         }
-        if let Some(aerodynamics) = &definition.aerodynamics {
-            ensure!(
-                matches!(definition.body_type, BodyType::Dynamic),
-                "static component definition '{id}' cannot configure aerodynamics"
-            );
-            ensure!(
-                aerodynamics.drag_coefficient.is_finite()
-                    && (0.01..=5.0).contains(&aerodynamics.drag_coefficient),
-                "component '{id}' aerodynamic drag_coefficient must be finite and in [0.01, 5]"
-            );
-            ensure!(
-                aerodynamics.maximum_force_n.is_finite()
-                    && (1.0..=1_000_000.0).contains(&aerodynamics.maximum_force_n),
-                "component '{id}' aerodynamic maximum_force_n must be finite and in [1, 1000000]"
-            );
-        }
         if let Some(bond_strength) = &definition.bond_strength {
             ensure!(
                 matches!(&definition.collider, ColliderShape::Cuboid { .. }),
@@ -432,6 +425,13 @@ pub fn validate_all(
 
     ensure!(!world.id.trim().is_empty(), "world id cannot be empty");
     ensure!(!world.name.trim().is_empty(), "world name cannot be empty");
+    let base_gravity = world.gravity_m_s2.unwrap_or(physics.gravity_m_s2);
+    ensure!(
+        base_gravity
+            .iter()
+            .all(|value| (value * physics.gravity_multiplier).is_finite()),
+        "effective gravity must remain finite after applying physics.gravity_multiplier"
+    );
     if let Some(gravity) = world.gravity_m_s2 {
         ensure!(
             gravity.iter().all(|value| value.is_finite()),
@@ -727,9 +727,22 @@ mod tests {
 
     use super::{
         validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
-        validate_environment_settings, validate_grid_settings, validate_lod_distance_settings,
+        validate_environment_settings, validate_gravity_multiplier, validate_grid_settings,
+        validate_lod_distance_settings,
     };
     use crate::config::RuntimeConfig;
+
+    #[test]
+    fn gravity_multiplier_validation_rejects_invalid_scales() {
+        assert!(validate_gravity_multiplier(0.0).is_ok());
+        assert!(validate_gravity_multiplier(1.0).is_ok());
+        assert!(validate_gravity_multiplier(6.0).is_ok());
+        assert!(validate_gravity_multiplier(100.0).is_ok());
+        assert!(validate_gravity_multiplier(-0.01).is_err());
+        assert!(validate_gravity_multiplier(100.01).is_err());
+        assert!(validate_gravity_multiplier(f32::NAN).is_err());
+        assert!(validate_gravity_multiplier(f32::INFINITY).is_err());
+    }
 
     #[test]
     fn environment_cycle_validation_accepts_supported_durations() {
