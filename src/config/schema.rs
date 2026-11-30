@@ -352,7 +352,7 @@ pub struct WorldObjectInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamingSettings;
+    use super::{EngineSettings, StreamingSettings};
 
     #[test]
     fn legacy_streaming_settings_default_new_spatial_and_lod_fields() {
@@ -376,5 +376,18 @@ mod tests {
         assert_eq!(settings.lod_geometry_errors_m, [0.75, 0.25, 0.05]);
         assert_eq!(settings.lod_quality, 1);
         assert_eq!(settings.max_far_lod_chunks, 1024);
+    }
+
+    #[test]
+    fn legacy_engine_settings_default_gravity_multiplier_to_one() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/engine.json")).unwrap();
+        value["physics"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gravity_multiplier");
+
+        let engine: EngineSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(engine.physics.gravity_multiplier, 1.0);
     }
 }
