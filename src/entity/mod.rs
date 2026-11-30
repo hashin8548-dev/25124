@@ -3645,7 +3645,10 @@ fn resolve_player_spawn_position(
             anyhow::anyhow!("could not read terrain chunk '{}': {error}", source.id)
         })?;
         let chunk: ChunkFile = serde_json::from_str(&contents).map_err(|error| {
-            anyhow::anyhow!("terrain chunk '{}' contains invalid JSON: {error}", source.id)
+            anyhow::anyhow!(
+                "terrain chunk '{}' contains invalid JSON: {error}",
+                source.id
+            )
         })?;
         validate_chunk_file(&chunk, source, &runtime.components).map_err(|error| {
             anyhow::anyhow!("terrain chunk '{}' failed validation: {error:#}", source.id)
