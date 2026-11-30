@@ -26,7 +26,9 @@ use serde::Deserialize;
 
 use crate::{
     camera::{CameraUpdateSet, FreeFlyCamera},
-    config::{BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file},
+    config::{
+        BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file,
+    },
     engine::AppMode,
     ui::MenuState,
     world::WorldOrigin,
@@ -3523,8 +3525,7 @@ fn generated_platform_surface_y_at_spawn(
                 continue;
             }
 
-            let is_border =
-                x < border_min || x >= border_max || z < border_min || z >= border_max;
+            let is_border = x < border_min || x >= border_max || z < border_min || z >= border_max;
             let surface_y = if is_border {
                 border_surface_y
             } else {
@@ -3632,10 +3633,8 @@ fn resolve_player_spawn_position(
 
     for source in runtime.chunks.iter().filter(|source| !source.generated) {
         let voxel_size = f64::from(source.voxel_size_m);
-        let min_x =
-            f64::from(source.coordinate[0]) * f64::from(source.dimensions[0]) * voxel_size;
-        let min_z =
-            f64::from(source.coordinate[2]) * f64::from(source.dimensions[2]) * voxel_size;
+        let min_x = f64::from(source.coordinate[0]) * f64::from(source.dimensions[0]) * voxel_size;
+        let min_z = f64::from(source.coordinate[2]) * f64::from(source.dimensions[2]) * voxel_size;
         let max_x = min_x + f64::from(source.dimensions[0]) * voxel_size;
         let max_z = min_z + f64::from(source.dimensions[2]) * voxel_size;
         if !circle_intersects_xz_bounds(requested, radius, min_x, max_x, min_z, max_z) {
@@ -3698,7 +3697,9 @@ fn spawn_player(
     ) {
         Ok(position) => position,
         Err(error) => {
-            error!("Cannot spawn the human player because terrain-safe placement failed: {error:#}");
+            error!(
+                "Cannot spawn the human player because terrain-safe placement failed: {error:#}"
+            );
             return;
         }
     };
@@ -6584,8 +6585,6 @@ mod tests {
         assert_eq!(transform.translation, Vec3::new(2.0, 3.0, 4.0));
     }
 }
-
-
 #[cfg(test)]
 mod spawn_safety_tests {
     use std::{
@@ -6608,8 +6607,7 @@ mod spawn_safety_tests {
             .duration_since(UNIX_EPOCH)
             .expect("system clock must be after the Unix epoch")
             .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("physics-sandbox-spawn-safety-{nonce}"));
+        let directory = std::env::temp_dir().join(format!("physics-sandbox-spawn-safety-{nonce}"));
         fs::create_dir_all(&directory).expect("temporary world directory must be created");
         let manifest_path = directory.join("world.json");
         fs::write(
@@ -6630,12 +6628,8 @@ mod spawn_safety_tests {
             }"#,
         )
         .expect("temporary world manifest must be written");
-        let runtime = RuntimeConfig::load(
-            root.join("data"),
-            root.join("assets"),
-            manifest_path,
-        )
-        .expect("flat platform test world must load");
+        let runtime = RuntimeConfig::load(root.join("data"), root.join("assets"), manifest_path)
+            .expect("flat platform test world must load");
         (runtime, directory)
     }
 
@@ -6663,16 +6657,10 @@ mod spawn_safety_tests {
             border_height_units: 4,
             border_thickness_units: 2,
         };
-        let interior = generated_platform_surface_y_at_spawn(
-            DVec3::new(0.0, 0.0, 0.0),
-            0.32,
-            &generation,
-        );
-        let border = generated_platform_surface_y_at_spawn(
-            DVec3::new(-127.5, 0.0, 0.0),
-            0.32,
-            &generation,
-        );
+        let interior =
+            generated_platform_surface_y_at_spawn(DVec3::new(0.0, 0.0, 0.0), 0.32, &generation);
+        let border =
+            generated_platform_surface_y_at_spawn(DVec3::new(-127.5, 0.0, 0.0), 0.32, &generation);
 
         assert_eq!(interior, Some(1.0));
         assert_eq!(border, Some(5.0));
