@@ -4,18 +4,98 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings,
-    MAX_CHUNK_DIMENSION, MaterialCatalog, WorldManifest,
+    AlphaMode, BlockBehavior, BlockCatalog, BodyType, ChunkFile, ColliderShape, ComponentCatalog,
+    EngineSettings, GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration,
+    WorldManifest,
 };
 
 const SCHEMA_VERSION: u32 = 1;
 const ENGINE_SCHEMA_VERSION: u32 = 3;
 const CAMERA_PITCH_LIMIT_DEGREES: f32 = 89.0;
 
+fn validate_lod_distance_settings(
+    load_radius_chunks: u32,
+    lod_visibility_distance_chunks: u32,
+    lod_geometry_errors_m: [f32; 3],
+    lod_quality: u8,
+    max_far_lod_chunks: u32,
+) -> Result<()> {
+    ensure!(
+        (2..=124).contains(&load_radius_chunks),
+        "streaming.load_radius_chunks must be between 2 and 124"
+    );
+    ensure!(
+        lod_visibility_distance_chunks >= load_radius_chunks.saturating_add(3)
+            && lod_visibility_distance_chunks <= 500_000,
+        "streaming.lod_visibility_distance_chunks must be at least three chunks beyond the full-detail radius and no greater than 500000"
+    );
+    ensure!(
+        lod_geometry_errors_m
+            .iter()
+            .all(|error| error.is_finite() && (0.01..=8.0).contains(error))
+            && lod_geometry_errors_m[0] > lod_geometry_errors_m[1]
+            && lod_geometry_errors_m[1] > lod_geometry_errors_m[2],
+        "streaming.lod_geometry_errors_m must be finite, in [0.01, 8], and strictly descend from Performance to Quality"
+    );
+    ensure!(
+        lod_quality <= 2,
+        "streaming.lod_quality must be 0 (Performance), 1 (Balanced), or 2 (Quality)"
+    );
+    ensure!(
+        max_far_lod_chunks <= 4_096,
+        "streaming.max_far_lod_chunks must not exceed 4096"
+    );
+    Ok(())
+}
+
+fn validate_environment_settings(day_cycle_seconds: f64) -> Result<()> {
+    ensure!(
+        day_cycle_seconds.is_finite() && (60.0..=86_400.0).contains(&day_cycle_seconds),
+        "environment.day_cycle_seconds must be between 60 and 86400 seconds"
+    );
+    Ok(())
+}
+
+fn validate_grid_settings(grid: &GridSettings) -> Result<()> {
+    ensure!(
+        grid.cell_size_world_units.is_finite() && grid.cell_size_world_units > 0.0,
+        "grid.cell_size_world_units must be positive and finite"
+    );
+    ensure!(
+        grid.origin_absolute_world_units
+            .iter()
+            .all(|coordinate| coordinate.is_finite()),
+        "grid.origin_absolute_world_units must contain only finite values"
+    );
+    Ok(())
+}
+
+fn validate_camera_far_clip_distance(distance_m: f32) -> Result<()> {
+    ensure!(
+        distance_m.is_finite() && (1_000.0..=1_000_000.0).contains(&distance_m),
+        "camera.far_clip_distance_m must be between 1000 and 1000000 meters"
+    );
+    Ok(())
+}
+
+fn validate_camera_far_clip_covers_lod(
+    distance_m: f32,
+    lod_visibility_distance_chunks: u32,
+) -> Result<()> {
+    let minimum_distance_m =
+        f64::from(lod_visibility_distance_chunks) * f64::from(MAX_CHUNK_DIMENSION);
+    ensure!(
+        f64::from(distance_m) >= minimum_distance_m,
+        "camera.far_clip_distance_m must cover the configured streaming.lod_visibility_distance_chunks radius"
+    );
+    Ok(())
+}
+
 pub fn validate_all(
     engine: &EngineSettings,
     materials: &MaterialCatalog,
     components: &ComponentCatalog,
+    blocks: &BlockCatalog,
     world: &WorldManifest,
     chunks: &[ChunkSource],
 ) -> Result<()> {
@@ -35,10 +115,96 @@ pub fn validate_all(
         components.schema_version
     );
     ensure!(
+        blocks.schema_version == SCHEMA_VERSION,
+        "unsupported block catalogue schema version {}",
+        blocks.schema_version
+    );
+    let mut selectable_blocks = HashSet::new();
+    for id in &blocks.selection_order {
+        ensure!(
+            blocks.blocks.contains_key(id),
+            "block selection order references unknown block '{id}'"
+        );
+        ensure!(
+            selectable_blocks.insert(id),
+            "block selection order contains duplicate block '{id}'"
+        );
+    }
+    ensure!(!blocks.blocks.is_empty(), "block catalogue is empty");
+    for (id, block) in &blocks.blocks {
+        ensure!(!id.trim().is_empty(), "block ids cannot be empty");
+        ensure!(
+            materials.materials.contains_key(&block.material),
+            "block '{id}' references unknown physical material '{}'",
+            block.material
+        );
+        ensure!(
+            block.mass_per_placement.is_finite() && block.mass_per_placement > 0.0,
+            "block '{id}' mass_per_placement must be positive and finite"
+        );
+        ensure!(
+            block.height_per_placement_m.is_finite()
+                && (0.001..=2.0).contains(&block.height_per_placement_m),
+            "block '{id}' height_per_placement_m must be in [0.001, 2]"
+        );
+        ensure!(
+            block.angle_of_repose_degrees.is_finite()
+                && (0.0..=90.0).contains(&block.angle_of_repose_degrees),
+            "block '{id}' angle_of_repose_degrees must be in [0, 90]"
+        );
+        ensure!(
+            block.mobility.is_finite() && (0.0..=1.0).contains(&block.mobility),
+            "block '{id}' mobility must be in [0, 1]"
+        );
+        ensure!(
+            block.textures.texture_scale_m.is_finite() && block.textures.texture_scale_m > 0.0,
+            "block '{id}' texture_scale_m must be positive and finite"
+        );
+        ensure!(
+            block.textures.parallax_depth_scale.is_finite()
+                && (0.0..=0.1).contains(&block.textures.parallax_depth_scale),
+            "block '{id}' parallax_depth_scale must be in [0, 0.1]"
+        );
+        ensure!(
+            block.textures.parallax_layers.is_finite()
+                && (1.0..=64.0).contains(&block.textures.parallax_layers),
+            "block '{id}' parallax_layers must be in [1, 64]"
+        );
+        ensure!(
+            (1..=32).contains(&block.textures.parallax_relief_steps),
+            "block '{id}' parallax_relief_steps must be in [1, 32]"
+        );
+        ensure!(
+            block
+                .textures
+                .fallback_color_srgba
+                .iter()
+                .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel)),
+            "block '{id}' fallback_color_srgba channels must be finite and in [0, 1]"
+        );
+        validate_asset_path(&block.textures.albedo)?;
+        if let Some(normal) = &block.textures.normal {
+            validate_asset_path(normal)?;
+        }
+        if let Some(specular) = &block.textures.specular {
+            validate_asset_path(specular)?;
+        }
+        if let Some(occlusion) = &block.textures.occlusion {
+            validate_asset_path(occlusion)?;
+        }
+        ensure!(
+            matches!(block.behavior, BlockBehavior::Granular) || block.mobility == 0.0,
+            "solid block '{id}' must have zero mobility"
+        );
+    }
+    ensure!(
         world.schema_version == SCHEMA_VERSION,
         "unsupported world schema version {}",
         world.schema_version
     );
+
+    validate_environment_settings(engine.environment.day_cycle_seconds)?;
+    validate_grid_settings(&engine.grid)?;
 
     let physics = &engine.physics;
     ensure!(
@@ -101,6 +267,7 @@ pub fn validate_all(
     );
 
     let camera = &engine.camera;
+    validate_camera_far_clip_distance(camera.far_clip_distance_m)?;
     ensure!(
         camera
             .spawn_position_m
@@ -142,6 +309,17 @@ pub fn validate_all(
     );
 
     let streaming = &engine.streaming;
+    validate_lod_distance_settings(
+        streaming.load_radius_chunks,
+        streaming.lod_visibility_distance_chunks,
+        streaming.lod_geometry_errors_m,
+        streaming.lod_quality,
+        streaming.max_far_lod_chunks,
+    )?;
+    validate_camera_far_clip_covers_lod(
+        camera.far_clip_distance_m,
+        streaming.lod_visibility_distance_chunks,
+    )?;
     ensure!(
         streaming.unload_radius_chunks > streaming.load_radius_chunks,
         "streaming.unload_radius_chunks must exceed load_radius_chunks to provide hysteresis"
@@ -149,6 +327,16 @@ pub fn validate_all(
     ensure!(
         streaming.object_chunk_size_m.is_finite() && streaming.object_chunk_size_m > 0.0,
         "streaming.object_chunk_size_m must be positive and finite"
+    );
+    ensure!(
+        streaming.lod_max_screen_error_px.is_finite()
+            && (0.25..=8.0).contains(&streaming.lod_max_screen_error_px),
+        "streaming.lod_max_screen_error_px must be between 0.25 and 8 pixels"
+    );
+    ensure!(
+        streaming.lod_region_size_world_units.is_finite()
+            && (0.25..=4096.0).contains(&streaming.lod_region_size_world_units),
+        "streaming.lod_region_size_world_units must be between 0.25 and 4096 world units"
     );
     ensure!(
         streaming.lod_near_distance_chunks.is_finite() && streaming.lod_near_distance_chunks > 0.0,
@@ -162,8 +350,8 @@ pub fn validate_all(
     ensure!(
         streaming.lod_far_distance_chunks.is_finite()
             && streaming.lod_far_distance_chunks > streaming.lod_mid_distance_chunks
-            && streaming.lod_far_distance_chunks <= streaming.unload_radius_chunks as f32,
-        "streaming.lod_far_distance_chunks must exceed the mid distance and not exceed the unload radius"
+            && streaming.lod_far_distance_chunks < streaming.lod_visibility_distance_chunks as f32,
+        "streaming.lod_far_distance_chunks must exceed the mid distance and remain inside the independent LOD visibility radius"
     );
     ensure!(
         (1..=16).contains(&streaming.max_parallel_chunk_loads),
@@ -181,7 +369,9 @@ pub fn validate_all(
         .fold(0.0_f32, f32::max);
     ensure!(
         (maximum_chunk_extent_m * streaming.load_radius_chunks as f32).is_finite()
-            && (maximum_chunk_extent_m * streaming.unload_radius_chunks as f32).is_finite(),
+            && (maximum_chunk_extent_m * streaming.unload_radius_chunks as f32).is_finite()
+            && (maximum_chunk_extent_m * streaming.lod_visibility_distance_chunks as f32)
+                .is_finite(),
         "streaming radii produce non-finite world-space distances"
     );
 
@@ -194,6 +384,10 @@ pub fn validate_all(
         ensure!(
             material.density_kg_m3.is_finite() && material.density_kg_m3 > 0.0,
             "material '{id}' density must be positive and finite"
+        );
+        ensure!(
+            material.hardness_index.is_finite() && (0.0..=1.0).contains(&material.hardness_index),
+            "material '{id}' hardness_index must be in [0, 1]"
         );
         ensure!(
             material.static_friction.is_finite() && material.static_friction >= 0.0,
@@ -240,6 +434,22 @@ pub fn validate_all(
                 "component definition '{id}' swept CCD threshold must be finite and in [0, 1]"
             );
         }
+        if let Some(aerodynamics) = &definition.aerodynamics {
+            ensure!(
+                matches!(definition.body_type, BodyType::Dynamic),
+                "static component definition '{id}' cannot configure aerodynamics"
+            );
+            ensure!(
+                aerodynamics.drag_coefficient.is_finite()
+                    && (0.01..=5.0).contains(&aerodynamics.drag_coefficient),
+                "component '{id}' aerodynamic drag_coefficient must be finite and in [0.01, 5]"
+            );
+            ensure!(
+                aerodynamics.maximum_force_n.is_finite()
+                    && (1.0..=1_000_000.0).contains(&aerodynamics.maximum_force_n),
+                "component '{id}' aerodynamic maximum_force_n must be finite and in [1, 1000000]"
+            );
+        }
         if let Some(bond_strength) = &definition.bond_strength {
             ensure!(
                 matches!(&definition.collider, ColliderShape::Cuboid { .. }),
@@ -283,6 +493,145 @@ pub fn validate_all(
                 "destructible component definition '{id}' must use a procedural primitive visual"
             );
         }
+    }
+
+    if let Some(WorldGeneration::NaturalTerrain {
+        biomes,
+        chunk_size_cells,
+        base_height_m,
+        height_amplitude_m,
+        cliff_strength,
+        erosion_strength,
+        ..
+    }) = &world.generation
+    {
+        ensure!(
+            !biomes.is_empty() && biomes.len() <= usize::from(u8::MAX),
+            "natural terrain must define between 1 and 255 biome profiles"
+        );
+        let mut biome_ids = HashSet::new();
+        for biome in biomes {
+            ensure!(
+                !biome.id.trim().is_empty() && biome_ids.insert(&biome.id),
+                "natural terrain biome ids must be non-empty and unique"
+            );
+            ensure!(
+                biome
+                    .temperature_range
+                    .iter()
+                    .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                    && biome.temperature_range[0] <= biome.temperature_range[1],
+                "biome '{}' temperature_range must be an ordered interval in [-1, 1]",
+                biome.id
+            );
+            ensure!(
+                biome
+                    .moisture_range
+                    .iter()
+                    .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                    && biome.moisture_range[0] <= biome.moisture_range[1],
+                "biome '{}' moisture_range must be an ordered interval in [-1, 1]",
+                biome.id
+            );
+            ensure!(
+                biome.relief_scale.is_finite() && (0.25..=2.5).contains(&biome.relief_scale),
+                "biome '{}' relief_scale must be in [0.25, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.erosion_scale.is_finite() && (0.0..=2.5).contains(&biome.erosion_scale),
+                "biome '{}' erosion_scale must be in [0, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.cliff_scale.is_finite() && (0.25..=2.5).contains(&biome.cliff_scale),
+                "biome '{}' cliff_scale must be in [0.25, 2.5]",
+                biome.id
+            );
+            ensure!(
+                biome.soil_depth_m.is_finite() && (0.1..=8.0).contains(&biome.soil_depth_m),
+                "biome '{}' soil_depth_m must be in [0.1, 8]",
+                biome.id
+            );
+            let surface_block = blocks.blocks.get(&biome.surface_block_id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "biome '{}' references unknown surface block '{}'",
+                    biome.id,
+                    biome.surface_block_id
+                )
+            })?;
+            let rock_block = blocks.blocks.get(&biome.rock_block_id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "biome '{}' references unknown rock block '{}'",
+                    biome.id,
+                    biome.rock_block_id
+                )
+            })?;
+            ensure!(
+                surface_block.behavior == BlockBehavior::Granular,
+                "biome '{}' surface block '{}' must have granular behavior",
+                biome.id,
+                biome.surface_block_id
+            );
+            ensure!(
+                rock_block.behavior == BlockBehavior::Solid,
+                "biome '{}' rock block '{}' must have solid behavior",
+                biome.id,
+                biome.rock_block_id
+            );
+        }
+        ensure!(
+            *chunk_size_cells == 128,
+            "natural-terrain chunk_size_cells must be 128 to match the terrain mesher"
+        );
+        ensure!(
+            (engine.grid.cell_size_world_units - 0.25).abs() <= 1.0e-9,
+            "natural terrain requires the 0.25-unit grid"
+        );
+        ensure!(
+            base_height_m.is_finite() && (8.0..=512.0).contains(base_height_m),
+            "natural terrain base_height_m must be in [8, 512]"
+        );
+        ensure!(
+            height_amplitude_m.is_finite() && (4.0..=256.0).contains(height_amplitude_m),
+            "natural terrain height_amplitude_m must be in [4, 256]"
+        );
+        ensure!(
+            cliff_strength.is_finite() && (0.0..=2.0).contains(cliff_strength),
+            "natural terrain cliff_strength must be in [0, 2]"
+        );
+        ensure!(
+            erosion_strength.is_finite() && (0.0..=2.0).contains(erosion_strength),
+            "natural terrain erosion_strength must be in [0, 2]"
+        );
+        ensure!(
+            world.regions.is_empty(),
+            "procedural natural-terrain worlds cannot also declare authored voxel regions"
+        );
+    }
+
+    if let Some(WorldGeneration::FlatPlatform {
+        size_units,
+        border_height_units,
+        border_thickness_units,
+    }) = &world.generation
+    {
+        ensure!(
+            (32..=255_000_000).contains(size_units) && size_units % 2 == 0,
+            "flat-platform size_units must be an even value in [32, 255000000]"
+        );
+        ensure!(
+            (1..=7).contains(border_height_units),
+            "flat-platform border_height_units must be in [1, 7]"
+        );
+        ensure!(
+            (1..=16).contains(border_thickness_units),
+            "flat-platform border_thickness_units must be in [1, 16]"
+        );
+        ensure!(
+            world.regions.is_empty(),
+            "procedural flat-platform worlds cannot also declare authored voxel regions"
+        );
     }
 
     ensure!(!world.id.trim().is_empty(), "world id cannot be empty");
@@ -580,7 +929,53 @@ fn validate_asset_path(asset: &str) -> Result<()> {
 mod tests {
     use std::path::Path;
 
+    use super::{
+        validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
+        validate_environment_settings, validate_grid_settings, validate_lod_distance_settings,
+    };
     use crate::config::RuntimeConfig;
+
+    #[test]
+    fn environment_cycle_validation_accepts_supported_durations() {
+        assert!(validate_environment_settings(7_200.0).is_ok());
+        assert!(validate_environment_settings(60.0).is_ok());
+        assert!(validate_environment_settings(86_400.0).is_ok());
+        assert!(validate_environment_settings(0.0).is_err());
+        assert!(validate_environment_settings(f64::NAN).is_err());
+        assert!(validate_environment_settings(86_400.1).is_err());
+    }
+
+    #[test]
+    fn camera_far_clip_validation_accepts_large_world_visibility_ranges() {
+        assert!(validate_camera_far_clip_distance(20_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(1_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(1_000_000.0).is_ok());
+        assert!(validate_camera_far_clip_distance(999.0).is_err());
+        assert!(validate_camera_far_clip_distance(f32::INFINITY).is_err());
+        assert!(validate_camera_far_clip_distance(1_000_001.0).is_err());
+        assert!(validate_camera_far_clip_covers_lod(20_000.0, 512).is_ok());
+        assert!(validate_camera_far_clip_covers_lod(16_000.0, 512).is_err());
+    }
+
+    #[test]
+    fn lod_distance_validation_accepts_124_and_500000_chunks() {
+        assert!(validate_lod_distance_settings(124, 500_000, [0.75, 0.25, 0.05], 1, 4_096).is_ok());
+        assert!(validate_lod_distance_settings(124, 500_000, [0.75, 0.25, 0.05], 1, 0).is_ok());
+        assert!(
+            validate_lod_distance_settings(124, 500_000, [0.75, 0.25, 0.05], 1, 4_097).is_err()
+        );
+    }
+
+    #[test]
+    fn lod_distance_validation_rejects_unsupported_radius_and_quality_values() {
+        assert!(validate_lod_distance_settings(125, 500_000, [0.75, 0.25, 0.05], 1, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 500_001, [0.75, 0.25, 0.05], 1, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 126, [0.75, 0.25, 0.05], 1, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 127, [0.75, f32::NAN, 0.05], 1, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 127, [0.75, 0.25, 0.05], 3, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 127, [0.25, 0.75, 0.05], 1, 1024).is_err());
+        assert!(validate_lod_distance_settings(124, 127, [0.75, 0.25, 0.0], 1, 1024).is_err());
+    }
 
     #[test]
     fn collider_validation_accepts_valid_shapes_and_rejects_invalid_dimensions() {
@@ -618,7 +1013,7 @@ mod tests {
         let config = RuntimeConfig::load(
             root.join("data"),
             root.join("assets"),
-            root.join("worlds/sandbox/world.json"),
+            root.join("tests/fixtures/sandbox/world.json"),
         )
         .expect("sample region metadata should validate");
 
@@ -653,7 +1048,7 @@ mod tests {
         let config = RuntimeConfig::load(
             root.join("data"),
             root.join("assets"),
-            root.join("worlds/sandbox/world.json"),
+            root.join("tests/fixtures/sandbox/world.json"),
         )
         .expect("sample configuration should validate");
 
@@ -662,5 +1057,26 @@ mod tests {
         assert_eq!(config.chunks.len(), 4);
         assert_eq!(config.world.objects[1].definition, "primitive.steel_block");
         assert_eq!(config.world.objects[2].definition, "primitive.timber_crate");
+    }
+
+    #[test]
+    fn grid_configuration_requires_positive_finite_cell_size_and_finite_origin() {
+        use super::GridSettings;
+
+        assert!(validate_grid_settings(&GridSettings::default()).is_ok());
+
+        for cell_size_world_units in [0.0, -0.25, f64::NAN, f64::INFINITY] {
+            let invalid = GridSettings {
+                cell_size_world_units,
+                ..GridSettings::default()
+            };
+            assert!(validate_grid_settings(&invalid).is_err());
+        }
+
+        let invalid_origin = GridSettings {
+            origin_absolute_world_units: [0.0, f64::NAN, 0.0],
+            ..GridSettings::default()
+        };
+        assert!(validate_grid_settings(&invalid_origin).is_err());
     }
 }

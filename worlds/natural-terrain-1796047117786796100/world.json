@@ -1,0 +1,85 @@
+{
+  "description": "Seeded, continuously meshed terrain with broad landforms, eroded shelves, cliffs, and exposed stone.",
+  "generation": {
+    "base_height_m": 24.0,
+    "biomes": [
+      {
+        "cliff_scale": 1.35,
+        "erosion_scale": 1.25,
+        "id": "alpine",
+        "moisture_range": [
+          -1.0,
+          1.0
+        ],
+        "priority": 30,
+        "relief_scale": 1.2,
+        "rock_block_id": "stone",
+        "soil_depth_m": 0.4,
+        "surface_block_id": "dirt",
+        "temperature_range": [
+          -1.0,
+          -0.55
+        ]
+      },
+      {
+        "cliff_scale": 1.15,
+        "erosion_scale": 0.7,
+        "id": "arid",
+        "moisture_range": [
+          -1.0,
+          -0.25
+        ],
+        "priority": 20,
+        "relief_scale": 1.05,
+        "rock_block_id": "stone",
+        "soil_depth_m": 0.65,
+        "surface_block_id": "dirt",
+        "temperature_range": [
+          0.15,
+          1.0
+        ]
+      },
+      {
+        "cliff_scale": 1.0,
+        "erosion_scale": 1.0,
+        "id": "temperate",
+        "moisture_range": [
+          -0.25,
+          1.0
+        ],
+        "priority": 10,
+        "relief_scale": 1.0,
+        "rock_block_id": "stone",
+        "soil_depth_m": 2.4,
+        "surface_block_id": "dirt",
+        "temperature_range": [
+          -0.55,
+          1.0
+        ]
+      }
+    ],
+    "chunk_size_cells": 128,
+    "cliff_strength": 1.0,
+    "erosion_strength": 1.0,
+    "height_amplitude_m": 52.0,
+    "kind": "natural_terrain",
+    "seed": 1796047117786796100
+  },
+  "gravity_m_s2": null,
+  "id": "natural-terrain-1796047117786796100",
+  "metadata": {
+    "chunk_size_cells": 128,
+    "generation": "natural_terrain",
+    "generator": "multi_scale_domain_warped_heightfield",
+    "grid_cell_size_m": 0.25,
+    "materials": [
+      "dirt",
+      "stone"
+    ]
+  },
+  "name": "Natural Terrain",
+  "objects": [],
+  "preview_asset": null,
+  "regions": [],
+  "schema_version": 1
+}

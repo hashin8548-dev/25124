@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{
     schema::{
-        ComponentCatalog, EngineSettings, MaterialCatalog, RegionManifest, WorldManifest,
-        WorldObjectInstance,
+        BlockCatalog, ComponentCatalog, EngineSettings, MaterialCatalog, RegionManifest,
+        WorldManifest, WorldObjectInstance,
     },
     validate::validate_all,
 };
@@ -34,6 +34,8 @@ pub struct ChunkSource {
     pub dimensions: [u32; 3],
     pub voxel_size_m: f32,
     pub path: PathBuf,
+    /// Generated payloads are synthesized on worker threads instead of read from disk.
+    pub generated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -48,12 +50,15 @@ pub struct RuntimeConfig {
     pub engine: EngineSettings,
     pub materials: MaterialCatalog,
     pub components: ComponentCatalog,
+    pub blocks: BlockCatalog,
     pub world: WorldManifest,
     pub chunks: Vec<ChunkSource>,
     pub object_chunks: Vec<ObjectChunkSource>,
     pub paths: ProjectPaths,
     /// True when no explicit --world argument was supplied.
     pub start_in_library: bool,
+    /// Enables opt-in frame-time window telemetry for local performance measurements.
+    pub diagnostics_enabled: bool,
 }
 
 impl RuntimeConfig {
@@ -62,6 +67,7 @@ impl RuntimeConfig {
         let mut data_override = None;
         let mut assets_override = None;
         let mut world_override = None;
+        let mut diagnostics_enabled = false;
 
         let mut args = env::args().skip(1);
         while let Some(argument) = args.next() {
@@ -74,6 +80,7 @@ impl RuntimeConfig {
                 "--data" => data_override = Some(next_path(&mut args, "--data")?),
                 "--assets" => assets_override = Some(next_path(&mut args, "--assets")?),
                 "--world" => world_override = Some(next_path(&mut args, "--world")?),
+                "--diagnostics" => diagnostics_enabled = true,
                 unknown => bail!("unknown argument '{unknown}'. Run with --help for usage."),
             }
         }
@@ -114,21 +121,71 @@ impl RuntimeConfig {
                 }
             }
 
-            selected.with_context(|| {
-                if load_errors.is_empty() {
-                    "no valid worlds were found beneath the worlds directory".to_owned()
-                } else {
-                    format!(
-                        "no world could be loaded for library bootstrap. Candidates failed: {}",
-                        load_errors.join("; ")
-                    )
-                }
-            })?
+            if !load_errors.is_empty() {
+                bevy::log::warn!(
+                    "No valid world could bootstrap the library. Candidates failed: {}",
+                    load_errors.join("; ")
+                );
+            }
+
+            match selected {
+                Some(config) => config,
+                None => Self::load_library_bootstrap(data_dir, assets_dir)?,
+            }
         };
 
         config.paths.project_root = root;
         config.start_in_library = start_in_library;
+        config.diagnostics_enabled = diagnostics_enabled;
         Ok(Some(config))
+    }
+
+    /// Loads shared engine/content settings without requiring a world manifest.
+    /// This keeps the world library available when the project has no worlds yet.
+    fn load_library_bootstrap(data_dir: PathBuf, assets_dir: PathBuf) -> Result<Self> {
+        let engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
+        let materials: MaterialCatalog = read_json(&data_dir.join("materials.json"))?;
+        let components: ComponentCatalog = read_json(&data_dir.join("components.json"))?;
+        let blocks: BlockCatalog = read_json(&data_dir.join("blocks.json"))?;
+        let world = WorldManifest {
+            schema_version: 1,
+            id: "__world_library__".to_owned(),
+            name: "World Library".to_owned(),
+            description: String::new(),
+            preview_asset: None,
+            metadata: BTreeMap::new(),
+            gravity_m_s2: None,
+            generation: None,
+            regions: Vec::new(),
+            objects: Vec::new(),
+        };
+        let chunks = Vec::new();
+        validate_all(&engine, &materials, &components, &blocks, &world, &chunks)
+            .context("shared project configuration validation failed")?;
+        let project_root = data_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+
+        Ok(Self {
+            engine,
+            materials,
+            components,
+            blocks,
+            world,
+            chunks,
+            object_chunks: Vec::new(),
+            paths: ProjectPaths {
+                project_root: project_root.clone(),
+                data_dir,
+                assets_dir,
+                world_state: project_root
+                    .join("worlds")
+                    .join(".library-bootstrap-state.json"),
+            },
+            start_in_library: true,
+            diagnostics_enabled: false,
+        })
     }
 
     pub fn load(
@@ -139,6 +196,7 @@ impl RuntimeConfig {
         let engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
         let materials: MaterialCatalog = read_json(&data_dir.join("materials.json"))?;
         let components: ComponentCatalog = read_json(&data_dir.join("components.json"))?;
+        let blocks: BlockCatalog = read_json(&data_dir.join("blocks.json"))?;
         let world: WorldManifest = read_json(&world_manifest_path)?;
         bevy::log::debug!(
             "Loaded world '{}' presentation metadata: description={} chars, preview_asset={}, metadata_fields={}",
@@ -151,7 +209,7 @@ impl RuntimeConfig {
         let object_chunks =
             build_object_chunks(&world.objects, engine.streaming.object_chunk_size_m)?;
 
-        validate_all(&engine, &materials, &components, &world, &chunks)
+        validate_all(&engine, &materials, &components, &blocks, &world, &chunks)
             .context("configuration validation failed")?;
 
         let world_state_path = world_manifest_path.with_file_name("state.json");
@@ -164,6 +222,7 @@ impl RuntimeConfig {
             engine,
             materials,
             components,
+            blocks,
             world,
             chunks,
             object_chunks,
@@ -174,6 +233,7 @@ impl RuntimeConfig {
                 world_state: world_state_path,
             },
             start_in_library: false,
+            diagnostics_enabled: false,
         })
     }
 }
@@ -321,6 +381,7 @@ fn load_regions(world_path: &Path, world: &WorldManifest) -> Result<Vec<ChunkSou
                 dimensions: reference.dimensions,
                 voxel_size_m: reference.voxel_size_m,
                 path: region_directory.join(&reference.path),
+                generated: false,
             });
         }
     }
@@ -406,8 +467,9 @@ fn detect_project_root() -> Result<PathBuf> {
 fn print_help() {
     println!(
         "Physics Sandbox\n\
-         Usage: physics_sandbox [--root PATH] [--data PATH] [--assets PATH] [--world PATH]\n\
-         Paths may be absolute or relative to --root.\n"
+         Usage: physics_sandbox [--root PATH] [--data PATH] [--assets PATH] [--world PATH] [--diagnostics]\n\
+         Paths may be absolute or relative to --root.\n\
+         --diagnostics logs five-second average frame time, p99 frame time, average FPS, and 1% low FPS.\n"
     );
 }
 
@@ -418,26 +480,76 @@ mod tests {
     use crate::config::RuntimeConfig;
 
     #[test]
-    fn checked_in_configuration_loads_region_indexes_without_loading_chunk_bodies() {
+    fn library_bootstrap_loads_shared_settings_without_a_world_manifest() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let config = RuntimeConfig::load(
-            root.join("data"),
-            root.join("assets"),
-            root.join("worlds/sandbox/world.json"),
-        )
-        .expect("sample configuration should validate");
+        let config = RuntimeConfig::load_library_bootstrap(root.join("data"), root.join("assets"))
+            .expect("shared project configuration should validate");
 
-        assert_eq!(config.world.id, "sandbox");
-        assert_eq!(config.world.objects.len(), 4);
-        assert_eq!(config.chunks.len(), 4);
-        assert!(config.chunks.iter().all(|source| source.path.is_file()));
-        assert_eq!(config.chunks[0].dimensions, [16, 16, 16]);
-        assert_eq!(config.chunks[0].voxel_size_m, 1.0);
-        assert_eq!(config.object_chunks.len(), 2);
-        assert_eq!(config.object_chunks[0].coordinate, [-1, 0, 0]);
-        assert_eq!(config.object_chunks[0].objects.len(), 2);
-        assert_eq!(config.object_chunks[1].coordinate, [0, 0, 0]);
-        assert_eq!(config.object_chunks[1].objects.len(), 2);
+        assert_eq!(config.world.id, "__world_library__");
+        assert!(config.world.objects.is_empty());
+        assert!(config.chunks.is_empty());
+        assert!(config.object_chunks.is_empty());
+        assert!(config.start_in_library);
+        assert!(
+            config
+                .paths
+                .world_state
+                .ends_with("worlds/.library-bootstrap-state.json")
+        );
+    }
+
+    #[test]
+    fn procedural_platform_manifest_loads_without_authored_chunk_files() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let world_directory =
+            std::env::temp_dir().join(format!("physics-sandbox-procedural-world-{nonce}"));
+        fs::create_dir_all(&world_directory).unwrap();
+        let manifest_path = world_directory.join("world.json");
+        fs::write(
+            &manifest_path,
+            r#"{
+                "schema_version": 1,
+                "id": "flat-platform-test",
+                "name": "Flat Platform Test",
+                "gravity_m_s2": null,
+                "generation": {
+                    "kind": "flat_platform",
+                    "size_units": 255000000,
+                    "border_height_units": 4,
+                    "border_thickness_units": 2
+                },
+                "regions": [],
+                "objects": []
+            }"#,
+        )
+        .unwrap();
+
+        let config = RuntimeConfig::load(root.join("data"), root.join("assets"), manifest_path)
+            .expect("procedural platform manifest should validate");
+
+        assert_eq!(config.world.id, "flat-platform-test");
+        assert!(config.world.objects.is_empty());
+        assert!(config.chunks.is_empty());
+        assert!(config.object_chunks.is_empty());
+        assert!(matches!(
+            config.world.generation,
+            Some(crate::config::WorldGeneration::FlatPlatform {
+                size_units: 255000000,
+                border_height_units: 4,
+                border_thickness_units: 2
+            })
+        ));
+
+        fs::remove_dir_all(world_directory).unwrap();
     }
 
     #[test]

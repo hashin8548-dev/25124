@@ -13,6 +13,33 @@ pub struct EngineSettings {
     pub camera: CameraSettings,
     pub rendering: RenderingSettings,
     pub streaming: StreamingSettings,
+    #[serde(default)]
+    pub grid: GridSettings,
+    #[serde(default)]
+    pub environment: EnvironmentSettings,
+}
+
+/// Absolute-world grid spacing and alignment. Missing settings use the 0.25-unit grid.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GridSettings {
+    #[serde(default = "default_grid_cell_size_world_units")]
+    pub cell_size_world_units: f64,
+    #[serde(default)]
+    pub origin_absolute_world_units: [f64; 3],
+}
+
+fn default_grid_cell_size_world_units() -> f64 {
+    0.25
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            cell_size_world_units: default_grid_cell_size_world_units(),
+            origin_absolute_world_units: [0.0; 3],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -33,6 +60,14 @@ pub struct PhysicsSettings {
     pub sleep_after_seconds: f32,
 }
 
+fn default_camera_far_clip_distance_m() -> f32 {
+    20_000.0
+}
+
+fn default_day_cycle_seconds() -> f64 {
+    7_200.0
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraSettings {
@@ -42,6 +77,23 @@ pub struct CameraSettings {
     pub move_speed_m_s: f32,
     pub sprint_multiplier: f32,
     pub mouse_radians_per_pixel: f32,
+    #[serde(default = "default_camera_far_clip_distance_m")]
+    pub far_clip_distance_m: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentSettings {
+    #[serde(default = "default_day_cycle_seconds")]
+    pub day_cycle_seconds: f64,
+}
+
+impl Default for EnvironmentSettings {
+    fn default() -> Self {
+        Self {
+            day_cycle_seconds: default_day_cycle_seconds(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -60,6 +112,30 @@ fn default_lod_mid_distance_chunks() -> f32 {
     1.75
 }
 
+fn default_lod_visibility_distance_chunks() -> u32 {
+    512
+}
+
+fn default_lod_geometry_errors_m() -> [f32; 3] {
+    [0.75, 0.25, 0.05]
+}
+
+fn default_lod_max_screen_error_px() -> f32 {
+    2.0
+}
+
+fn default_lod_region_size_world_units() -> f64 {
+    32.0
+}
+
+fn default_lod_quality() -> u8 {
+    1
+}
+
+fn default_max_far_lod_chunks() -> u32 {
+    1024
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamingSettings {
@@ -75,6 +151,25 @@ pub struct StreamingSettings {
     #[serde(default = "default_lod_mid_distance_chunks")]
     pub lod_mid_distance_chunks: f32,
     pub lod_far_distance_chunks: f32,
+    /// Independent outer radius for render-only hierarchical LOD coverage.
+    #[serde(default = "default_lod_visibility_distance_chunks")]
+    pub lod_visibility_distance_chunks: u32,
+    /// Performance, Balanced, Quality world-space surface error thresholds.
+    #[serde(default = "default_lod_geometry_errors_m")]
+    pub lod_geometry_errors_m: [f32; 3],
+    /// Maximum projected geometric error allowed for a selected surface LOD.
+    #[serde(default = "default_lod_max_screen_error_px")]
+    pub lod_max_screen_error_px: f32,
+    /// Coarse spatial region width used to constrain adjacent LOD transitions.
+    #[serde(default = "default_lod_region_size_world_units")]
+    pub lod_region_size_world_units: f64,
+    /// Selected geometry-quality profile: 0 = Performance, 1 = Balanced, 2 = Quality.
+    #[serde(default = "default_lod_quality")]
+    pub lod_quality: u8,
+    /// Maximum authored chunks retained in the residency-independent far-LOD cache.
+    /// Zero disables authored far-chunk LOD without disabling resident-chunk LOD.
+    #[serde(default = "default_max_far_lod_chunks")]
+    pub max_far_lod_chunks: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -84,10 +179,17 @@ pub struct MaterialCatalog {
     pub materials: BTreeMap<String, MaterialDefinition>,
 }
 
+fn default_material_hardness_index() -> f32 {
+    0.5
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDefinition {
     pub density_kg_m3: f32,
+    /// Normalized gameplay resistance for future fracture and indentation models (0 = soft, 1 = hard).
+    #[serde(default = "default_material_hardness_index")]
+    pub hardness_index: f32,
     pub static_friction: f32,
     pub dynamic_friction: f32,
     pub restitution: f32,
@@ -113,7 +215,17 @@ pub struct ComponentDefinition {
     pub destructibility: Option<DestructibilityDefinition>,
     #[serde(default)]
     pub bond_strength: Option<BondStrengthDefinition>,
+    #[serde(default)]
+    pub aerodynamics: Option<AerodynamicsDefinition>,
     pub visual: VisualDefinition,
+}
+
+/// Optional per-component aerodynamic overrides used by dynamic rigid bodies.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AerodynamicsDefinition {
+    pub drag_coefficient: f32,
+    pub maximum_force_n: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -205,6 +317,129 @@ pub struct VisualDefinition {
     pub alpha_mode: AlphaMode,
 }
 
+/// Data-driven catalog for terrain materials. This is separate from rigid-body component
+/// definitions because a terrain block is a surface/material behavior, not an ECS body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockCatalog {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub selection_order: Vec<String>,
+    pub blocks: BTreeMap<String, BlockDefinition>,
+}
+
+impl BlockCatalog {
+    pub fn selectable_block_id(&self, index: usize) -> Option<&str> {
+        if self.selection_order.is_empty() {
+            self.blocks.keys().nth(index).map(String::as_str)
+        } else {
+            self.selection_order.get(index).map(String::as_str)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDefinition {
+    pub behavior: BlockBehavior,
+    pub material: String,
+    pub mass_per_placement: f32,
+    /// Terrain height contributed by one placement; gameplay mass remains independent.
+    pub height_per_placement_m: f32,
+    pub angle_of_repose_degrees: f32,
+    pub mobility: f32,
+    pub textures: BlockTextureDefinition,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockBehavior {
+    Granular,
+    Solid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PbrTextureFormat {
+    /// Legacy SEUS/oldPBR packing: RGB normal, A height; specular R smoothness,
+    /// G metalness, B emission.
+    OldPbr,
+    /// LabPBR has a different channel layout and must use its own decoder.
+    LabPbr,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockTextureDefinition {
+    pub albedo: String,
+    /// Optional oldPBR normal/height map. Missing maps do not disable other material inputs.
+    #[serde(default)]
+    pub normal: Option<String>,
+    /// Optional oldPBR specular map. Missing maps do not disable other material inputs.
+    #[serde(default)]
+    pub specular: Option<String>,
+    /// Optional linear-space occlusion texture. OldPBR does not define an AO channel.
+    #[serde(default)]
+    pub occlusion: Option<String>,
+    pub pbr_format: PbrTextureFormat,
+    /// Fallback base color used only when this block's configured texture set is unavailable.
+    pub fallback_color_srgba: [f32; 4],
+    /// Normal-map Y convention is pack-specific; true flips the tangent-space green axis.
+    pub normal_map_y_flip: bool,
+    pub texture_scale_m: f32,
+    pub parallax_depth_scale: f32,
+    pub parallax_layers: f32,
+    /// Binary-search refinements used by Relief parallax mapping.
+    #[serde(default = "default_parallax_relief_steps")]
+    pub parallax_relief_steps: u32,
+}
+
+fn default_parallax_relief_steps() -> u32 {
+    12
+}
+
+/// Climate and landform profile selected by absolute-world temperature and moisture fields.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainBiomeDefinition {
+    pub id: String,
+    /// Higher-priority matching profiles override lower-priority profiles.
+    pub priority: i32,
+    /// Normalized procedural temperature interval in [-1, 1].
+    pub temperature_range: [f32; 2],
+    /// Normalized procedural moisture interval in [-1, 1].
+    pub moisture_range: [f32; 2],
+    pub relief_scale: f32,
+    pub erosion_scale: f32,
+    pub cliff_scale: f32,
+    pub soil_depth_m: f32,
+    pub surface_block_id: String,
+    pub rock_block_id: String,
+}
+
+/// Declarative world-generation parameters. Generated terrain is materialized only for
+/// chunks requested by the streaming scheduler.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorldGeneration {
+    FlatPlatform {
+        size_units: u64,
+        border_height_units: u32,
+        border_thickness_units: u32,
+    },
+    /// Continuous terrain sampled on the absolute-world grid (not the legacy voxel lattice).
+    NaturalTerrain {
+        seed: u64,
+        /// Climate-selected landform and surface-material profiles.
+        biomes: Vec<TerrainBiomeDefinition>,
+        chunk_size_cells: u32,
+        base_height_m: f32,
+        height_amplitude_m: f32,
+        cliff_strength: f32,
+        erosion_strength: f32,
+    },
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldManifest {
@@ -218,6 +453,9 @@ pub struct WorldManifest {
     #[serde(default)]
     pub metadata: BTreeMap<String, serde_json::Value>,
     pub gravity_m_s2: Option<[f32; 3]>,
+    /// Optional deterministic terrain recipe; region files remain supported for authored worlds.
+    #[serde(default)]
+    pub generation: Option<WorldGeneration>,
     #[serde(default)]
     pub regions: Vec<String>,
     pub objects: Vec<WorldObjectInstance>,
@@ -274,7 +512,7 @@ pub struct WorldObjectInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamingSettings;
+    use super::{EngineSettings, GridSettings, StreamingSettings};
 
     #[test]
     fn legacy_streaming_settings_default_new_spatial_and_lod_fields() {
@@ -294,5 +532,32 @@ mod tests {
 
         assert_eq!(settings.object_chunk_size_m, 16.0);
         assert_eq!(settings.lod_mid_distance_chunks, 1.75);
+        assert_eq!(settings.lod_visibility_distance_chunks, 512);
+        assert_eq!(settings.lod_geometry_errors_m, [0.75, 0.25, 0.05]);
+        assert_eq!(settings.lod_max_screen_error_px, 2.0);
+        assert_eq!(settings.lod_region_size_world_units, 32.0);
+        assert_eq!(settings.lod_quality, 1);
+        assert_eq!(settings.max_far_lod_chunks, 1024);
+    }
+
+    #[test]
+    fn legacy_engine_settings_default_the_new_grid_section() {
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/engine.json")).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("grid");
+
+        let engine: EngineSettings = serde_json::from_value(legacy_value).unwrap();
+        assert_eq!(engine.grid, GridSettings::default());
+        assert_eq!(engine.grid.cell_size_world_units, 0.25);
+        assert_eq!(engine.grid.origin_absolute_world_units, [0.0; 3]);
+    }
+
+    #[test]
+    fn partial_grid_configuration_defaults_its_absolute_origin() {
+        let settings: GridSettings =
+            serde_json::from_str(r#"{"cell_size_world_units":0.5}"#).unwrap();
+
+        assert_eq!(settings.cell_size_world_units, 0.5);
+        assert_eq!(settings.origin_absolute_world_units, [0.0; 3]);
     }
 }

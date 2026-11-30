@@ -1,6 +1,9 @@
 mod state;
 
-pub use state::{PersistedBodyState, PersistedFragmentState, WorldStateFile};
+pub use state::{
+    PersistedBlockCell, PersistedBodyState, PersistedFragmentState, PersistedTerrainExcavation,
+    WorldStateFile,
+};
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -8,9 +11,12 @@ use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::prelude::*;
 
 use crate::{
+    blocks::BlockWorld,
     config::{BodyType, RuntimeConfig},
+    engine::AppMode,
     physics::DestructionJournal,
-    ui::MenuState,
+    ui::{MenuFeedback, MenuFeedbackTone},
+    world::WorldOrigin,
 };
 
 #[derive(Component, Clone, Debug)]
@@ -34,6 +40,10 @@ pub struct WorldSaveTarget {
     pub state_path: PathBuf,
 }
 
+fn can_save_world(mode: AppMode, f5_pressed: bool) -> bool {
+    mode == AppMode::Simulation && f5_pressed
+}
+
 fn known_static_world_object_ids(config: &RuntimeConfig) -> HashSet<String> {
     config
         .world
@@ -54,9 +64,11 @@ pub struct PersistencePlugin;
 
 impl Plugin for PersistencePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<MenuFeedback>().add_systems(
             Update,
-            save_world_on_f5.after(crate::world::ChunkStreamingUpdateSet),
+            save_world_on_f5
+                .after(crate::world::ChunkStreamingUpdateSet)
+                .after(crate::blocks::BlockUpdateSet),
         );
     }
 }
@@ -65,11 +77,14 @@ impl Plugin for PersistencePlugin {
 #[allow(clippy::too_many_arguments)]
 fn save_world_on_f5(
     keys: Res<ButtonInput<KeyCode>>,
-    menu: Res<MenuState>,
+    mode: Res<State<AppMode>>,
     target: Res<WorldSaveTarget>,
+    mut menu_feedback: ResMut<MenuFeedback>,
     config: Res<RuntimeConfig>,
     previous_state: Res<WorldStateFile>,
+    origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
+    block_world: Res<BlockWorld>,
     bodies: Query<
         (
             &PersistentObjectId,
@@ -87,13 +102,15 @@ fn save_world_on_f5(
         &AngularVelocity,
     )>,
 ) {
-    if menu.visible || !keys.just_pressed(KeyCode::F5) {
+    // Pausing keeps the app in Simulation, so F5 also works from the pause and quit dialogs.
+    if !can_save_world(*mode.get(), keys.just_pressed(KeyCode::F5)) {
         return;
     }
 
     // Keep state for streamed-out chunks and unavailable mod content. Live bodies and fragments
     // overwrite their records below, while static authored cells remain manifest-owned.
     let mut snapshot = WorldStateFile::new(target.world_id.clone());
+    snapshot.origin_m = origin.0.to_array();
     // Keep body records for chunks that are currently streamed out. Live entities below
     // overwrite their own IDs with current runtime state.
     let static_ids = known_static_world_object_ids(&config);
@@ -107,6 +124,9 @@ fn save_world_on_f5(
     snapshot.broken_bonds = destruction_journal.broken_bonds.clone();
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
+    snapshot.block_cells = block_world.to_persisted_cells();
+    snapshot.block_excavations = block_world.to_persisted_excavations();
+    snapshot.block_inventory = block_world.to_persisted_inventory();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
@@ -136,23 +156,45 @@ fn save_world_on_f5(
     }
 
     match snapshot.write_atomic(&target.state_path) {
-        Ok(()) => info!(
-            "Saved {} dynamic body states, {} fragments and {} damage records to '{}'",
-            snapshot.bodies.len(),
-            snapshot.fragments.len(),
-            snapshot.fractured.len() + snapshot.broken_bonds.len(),
-            target.state_path.display()
-        ),
-        Err(error) => error!(
-            "Could not save world state to '{}': {error:#}",
-            target.state_path.display()
-        ),
+        Ok(()) => {
+            let message = format!(
+                "Saved {} body states, {} fragments, and {} excavated terrain columns.",
+                snapshot.bodies.len(),
+                snapshot.fragments.len(),
+                snapshot.block_excavations.len()
+            );
+            info!(
+                "{message} {} damage records saved to '{}'",
+                snapshot.fractured.len() + snapshot.broken_bonds.len(),
+                target.state_path.display()
+            );
+            menu_feedback.message = message;
+            menu_feedback.tone = MenuFeedbackTone::Success;
+        }
+        Err(error) => {
+            error!(
+                "Could not save world state to '{}': {error:#}",
+                target.state_path.display()
+            );
+            menu_feedback.message =
+                "Save failed. Check the application log for the error details.".to_owned();
+            menu_feedback.tone = MenuFeedbackTone::Notice;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{PersistedBodyState, WorldStateFile};
+
+    #[test]
+    fn f5_save_is_available_in_simulation_but_not_in_world_library() {
+        use crate::engine::AppMode;
+
+        assert!(super::can_save_world(AppMode::Simulation, true));
+        assert!(!super::can_save_world(AppMode::Simulation, false));
+        assert!(!super::can_save_world(AppMode::WorldLibrary, true));
+    }
 
     #[test]
     fn save_snapshot_can_preserve_dynamic_states_for_unloaded_chunks() {

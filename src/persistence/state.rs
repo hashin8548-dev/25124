@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 pub struct WorldStateFile {
     pub format_version: u32,
     pub world_id: String,
+    /// Absolute double-precision origin corresponding to local f32 coordinates in this save.
+    #[serde(default)]
+    pub origin_m: [f64; 3],
     pub bodies: BTreeMap<String, PersistedBodyState>,
     #[serde(default)]
     pub fractured: BTreeSet<String>,
@@ -23,6 +26,31 @@ pub struct WorldStateFile {
     pub damaged_bonds: BTreeMap<String, f32>,
     #[serde(default)]
     pub fragments: BTreeMap<String, PersistedFragmentState>,
+    /// Grid-addressed terrain placements. Older save versions deserialize this as empty.
+    #[serde(default)]
+    pub block_cells: Vec<PersistedBlockCell>,
+    /// Excavation depth below the generated terrain surface for each absolute grid column.
+    /// Older saves have no excavations and deserialize this as empty.
+    #[serde(default)]
+    pub block_excavations: Vec<PersistedTerrainExcavation>,
+    /// Material returned by player removals and available for later placement.
+    #[serde(default)]
+    pub block_inventory: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedBlockCell {
+    pub coordinate_xz: [i64; 2],
+    pub block_id: String,
+    pub mass_units: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedTerrainExcavation {
+    pub coordinate_xz: [i64; 2],
+    pub depth_m: f32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -50,13 +78,17 @@ pub struct PersistedFragmentState {
 impl WorldStateFile {
     pub fn new(world_id: String) -> Self {
         Self {
-            format_version: 2,
+            format_version: 6,
             world_id,
+            origin_m: [0.0; 3],
             bodies: BTreeMap::new(),
             fractured: BTreeSet::new(),
             broken_bonds: BTreeSet::new(),
             damaged_bonds: BTreeMap::new(),
             fragments: BTreeMap::new(),
+            block_cells: Vec::new(),
+            block_excavations: Vec::new(),
+            block_inventory: BTreeMap::new(),
         }
     }
 
@@ -115,7 +147,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         .with_context(|| format!("invalid save file '{}'", path.display()))?;
 
     ensure!(
-        (1..=2).contains(&state.format_version),
+        (1..=6).contains(&state.format_version),
         "unsupported save format version {} in '{}'",
         state.format_version,
         path.display()
@@ -125,6 +157,11 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         "save belongs to world '{}', but the active world is '{}'",
         state.world_id,
         expected_world_id
+    );
+
+    ensure!(
+        state.origin_m.iter().all(|value| value.is_finite()),
+        "save contains a non-finite world origin"
     );
 
     for (id, body) in &mut state.bodies {
@@ -181,7 +218,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
             "save contains invalid progressive damage for bond '{id}'"
         );
     }
-    state.format_version = 2;
+    state.format_version = 6;
     for (id, fragment) in &mut state.fragments {
         ensure!(!id.trim().is_empty(), "save contains an empty fragment id");
         ensure!(
@@ -225,6 +262,43 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         for component in &mut fragment.rotation_xyzw {
             *component *= inverse_norm;
         }
+    }
+
+    let mut excavation_coordinates = BTreeSet::new();
+    for (index, excavation) in state.block_excavations.iter().enumerate() {
+        ensure!(
+            excavation.depth_m.is_finite()
+                && excavation.depth_m > 0.0
+                && excavation.depth_m <= 512.0,
+            "save contains invalid terrain excavation depth at record {index}"
+        );
+        ensure!(
+            excavation_coordinates.insert(excavation.coordinate_xz),
+            "save contains duplicate terrain excavation coordinate {:?}",
+            excavation.coordinate_xz
+        );
+    }
+
+    for (block_id, mass_units) in &state.block_inventory {
+        ensure!(
+            !block_id.trim().is_empty(),
+            "save contains an empty block id in the material inventory"
+        );
+        ensure!(
+            mass_units.is_finite() && *mass_units > 0.0,
+            "save contains invalid material inventory mass for '{block_id}'"
+        );
+    }
+
+    for (index, block) in state.block_cells.iter().enumerate() {
+        ensure!(
+            !block.block_id.trim().is_empty(),
+            "save contains an empty block id at terrain placement {index}"
+        );
+        ensure!(
+            block.mass_units.is_finite() && block.mass_units > 0.0,
+            "save contains invalid mass at terrain placement {index}"
+        );
     }
 
     Ok(Some(state))
@@ -465,8 +539,9 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PersistedBodyState, ReplaceStage, WorldStateFile, atomic_replace_with_hook, backup_path,
-        previous_path, previous_temp_path, temp_path,
+        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation, ReplaceStage,
+        WorldStateFile, atomic_replace_with_hook, backup_path, previous_path, previous_temp_path,
+        temp_path,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -497,6 +572,16 @@ mod tests {
     fn sample_state() -> WorldStateFile {
         let mut state = WorldStateFile::new("test-world".to_owned());
         state.damaged_bonds.insert("bond-a".to_owned(), 0.75);
+        state.block_cells.push(PersistedBlockCell {
+            coordinate_xz: [-8, 17],
+            block_id: "dirt".to_owned(),
+            mass_units: 0.25,
+        });
+        state.block_inventory.insert("dirt".to_owned(), 0.125);
+        state.block_excavations.push(PersistedTerrainExcavation {
+            coordinate_xz: [-8, 17],
+            depth_m: 0.25,
+        });
         state.bodies.insert(
             "body-a".to_owned(),
             PersistedBodyState {
@@ -541,22 +626,119 @@ mod tests {
         assert_eq!(loaded.bodies.len(), 1);
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
         assert_eq!(loaded.damaged_bonds["bond-a"], 0.75);
+        assert_eq!(loaded.block_cells.len(), 1);
+        assert_eq!(loaded.block_cells[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_cells[0].block_id, "dirt");
+        assert_eq!(loaded.block_cells[0].mass_units, 0.25);
+        assert_eq!(loaded.block_inventory["dirt"], 0.125);
+        assert_eq!(loaded.block_excavations.len(), 1);
+        assert_eq!(loaded.block_excavations[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_excavations[0].depth_m, 0.25);
+        let saved_material_mass = loaded
+            .block_cells
+            .iter()
+            .map(|cell| cell.mass_units)
+            .sum::<f64>()
+            + loaded.block_inventory.values().sum::<f64>();
+        assert!((saved_material_mass - 0.375).abs() < 1.0e-12);
 
         cleanup_save_files(&path);
     }
 
     #[test]
-    fn version_one_save_migrates_to_version_two_without_losing_legacy_state() {
+    fn malformed_persisted_block_parcels_are_rejected() {
+        for (field, invalid_value) in [
+            ("mass_units", serde_json::json!(0.0)),
+            ("mass_units", serde_json::json!(-0.25)),
+            ("mass_units", serde_json::json!("not-a-number")),
+            ("block_id", serde_json::json!("   ")),
+        ] {
+            let path = unique_save_path("malformed-block-parcel");
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            value["block_cells"][0][field] = invalid_value;
+            std::fs::write(
+                &path,
+                serde_json::to_vec_pretty(&value).expect("malformed fixture should serialize"),
+            )
+            .expect("malformed save should be written");
+
+            assert!(
+                WorldStateFile::load_or_default(&path, "test-world").is_err(),
+                "malformed terrain parcel field '{field}' should be rejected"
+            );
+            cleanup_save_files(&path);
+        }
+    }
+
+    #[test]
+    fn version_four_save_defaults_missing_material_inventory() {
+        let path = unique_save_path("version-four-inventory-migration");
+        let mut legacy = serde_json::to_value(sample_state()).unwrap();
+        legacy["format_version"] = serde_json::json!(4);
+        legacy.as_object_mut().unwrap().remove("block_inventory");
+        legacy.as_object_mut().unwrap().remove("block_excavations");
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("version-four save should load with an empty material inventory");
+        assert_eq!(loaded.format_version, 6);
+        assert!(loaded.block_inventory.is_empty());
+        assert!(loaded.block_excavations.is_empty());
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn malformed_persisted_excavation_depths_are_rejected() {
+        for value in [
+            serde_json::json!(0.0),
+            serde_json::json!(-0.25),
+            serde_json::json!(513.0),
+            serde_json::json!("deep"),
+        ] {
+            let path = unique_save_path("malformed-terrain-excavation");
+            let mut state = serde_json::to_value(sample_state()).unwrap();
+            state["block_excavations"][0]["depth_m"] = value;
+            std::fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+            assert!(
+                WorldStateFile::load_or_default(&path, "test-world").is_err(),
+                "invalid persisted terrain excavation depth should be rejected"
+            );
+            cleanup_save_files(&path);
+        }
+    }
+
+    #[test]
+    fn version_five_save_defaults_missing_excavation_depths() {
+        let path = unique_save_path("version-five-excavation-migration");
+        let mut legacy = serde_json::to_value(sample_state()).unwrap();
+        legacy["format_version"] = serde_json::json!(5);
+        legacy.as_object_mut().unwrap().remove("block_excavations");
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("version-five save should migrate with empty terrain excavation");
+        assert_eq!(loaded.format_version, 6);
+        assert!(loaded.block_excavations.is_empty());
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn version_one_save_migrates_to_current_format_without_losing_legacy_state() {
         let path = unique_save_path("version-one-migration");
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
         legacy["format_version"] = serde_json::json!(1);
         legacy.as_object_mut().unwrap().remove("damaged_bonds");
+        legacy.as_object_mut().unwrap().remove("block_excavations");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 2);
+        assert_eq!(loaded.format_version, 6);
         assert!(loaded.damaged_bonds.is_empty());
+        assert!(loaded.block_excavations.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
 
         cleanup_save_files(&path);

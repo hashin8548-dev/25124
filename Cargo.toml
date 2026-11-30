@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 anyhow = "1.0"
 avian3d = "0.8.0"
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["ktx2"] }
+ctt = "0.5.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
@@ -16,3 +18,12 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Keep validation builds fast without changing the runtime development profile.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = 0
+
+[profile.ci.package."*"]
+opt-level = 0
