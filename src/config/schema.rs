@@ -22,6 +22,9 @@ pub struct EngineSettings {
 pub struct PhysicsSettings {
     pub meters_per_unit: f32,
     pub gravity_m_s2: [f32; 3],
+    /// Multiplier applied to both engine-default and world-specific gravity vectors.
+    #[serde(default = "default_physics_gravity_multiplier")]
+    pub gravity_multiplier: f32,
     pub fixed_hz: f64,
     pub substeps: u32,
     pub restitution_threshold_m_s: f32,
@@ -33,6 +36,10 @@ pub struct PhysicsSettings {
     pub sleep_linear_threshold_m_s: f32,
     pub sleep_angular_threshold_rad_s: f32,
     pub sleep_after_seconds: f32,
+}
+
+fn default_physics_gravity_multiplier() -> f32 {
+    1.0
 }
 
 fn default_camera_far_clip_distance_m() -> f32 {
