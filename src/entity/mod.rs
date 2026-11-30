@@ -9,7 +9,7 @@ use avian3d::{
     dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, GravityScale, LinearDamping, LinearVelocity,
+        Collider, CustomPositionIntegration, GravityScale, LinearDamping, LinearVelocity, Mass,
         LockedAxes, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
         ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
     },
@@ -223,6 +223,7 @@ struct PlayerSettings {
     spawn_position_m: [f32; 3],
     capsule_radius_m: f32,
     capsule_height_m: f32,
+    mass_kg: f32,
     turn_smoothing: f32,
 }
 
@@ -232,6 +233,7 @@ impl Default for PlayerSettings {
             spawn_position_m: [0.0, 2.5, 0.0],
             capsule_radius_m: 0.32,
             capsule_height_m: 2.0,
+            mass_kg: 70.0,
             turn_smoothing: 14.0,
         }
     }
@@ -885,6 +887,8 @@ impl ControllerConfig {
                 && (0.05..=1.0).contains(&self.player.capsule_radius_m)
                 && self.player.capsule_height_m.is_finite()
                 && self.player.capsule_height_m > self.player.capsule_radius_m * 2.0
+                && self.player.mass_kg.is_finite()
+                && (1.0..=1_000.0).contains(&self.player.mass_kg)
                 && self.player.turn_smoothing.is_finite()
                 && self.player.turn_smoothing > 0.0,
             "player dimensions, spawn position, and turn smoothing are invalid"
@@ -1070,7 +1074,7 @@ impl ControllerConfig {
         ensure!(
             !self.jump.clip.trim().is_empty()
                 && self.jump.impulse_n_s.is_finite()
-                && (0.01..=100.0).contains(&self.jump.impulse_n_s),
+                && (0.01..=10_000.0).contains(&self.jump.impulse_n_s),
             "jump clip and impulse must be valid"
         );
         let air_clip_names = [
@@ -3472,6 +3476,7 @@ fn spawn_player(
             LockedAxes::ROTATION_LOCKED,
             LinearDamping(0.0),
             GravityScale(1.0),
+            Mass(config.player.mass_kg),
             // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
             // cylindrical segment height excluding the two hemispherical caps.
             Collider::capsule(
@@ -5152,7 +5157,6 @@ fn sync_crosshair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avian3d::prelude::{ColliderDensity, Mass};
 
     #[test]
     fn classifies_all_eight_direction_sectors() {
@@ -6272,12 +6276,13 @@ mod tests {
             .join("human");
         let config = ControllerConfig::load(&human_directory)
             .expect("the checked-in human controller config must be valid");
-        let radius = config.player.capsule_radius_m;
-        let segment_length = config.player.capsule_height_m - 2.0 * radius;
-        let collider = Collider::capsule(radius, segment_length);
-        let mass_kg = Mass::from_shape(&collider, ColliderDensity::default().0).0;
+        let mass_kg = config.player.mass_kg;
 
-        assert!(mass_kg.is_finite() && mass_kg > 0.0);
+        assert!(mass_kg.is_finite() && (1.0..=1_000.0).contains(&mass_kg));
+        assert!(
+            (config.jump.impulse_n_s / mass_kg - 3.43).abs() < 0.02,
+            "the configured impulse must produce the intended takeoff speed for the configured player mass"
+        );
         let takeoff_speed_m_s = config.jump.impulse_n_s / mass_kg;
         let gravity_m_s2 = 9.81;
         let apex_height_m = takeoff_speed_m_s.powi(2) / (2.0 * gravity_m_s2);

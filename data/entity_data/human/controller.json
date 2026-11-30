@@ -8,6 +8,7 @@
         ],
         "capsule_radius_m": 0.32,
         "capsule_height_m": 2,
+        "mass_kg": 70,
         "turn_smoothing": 14
     },
     "camera": {
@@ -44,7 +45,7 @@
     },
     "jump": {
         "clip": "jump",
-        "impulse_n_s": 1.97
+        "impulse_n_s": 240
     },
     "locomotion": {
         "idle_clip": "idle",
