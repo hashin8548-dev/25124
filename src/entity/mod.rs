@@ -2381,11 +2381,11 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
         ..default()
     });
     app.add_systems(
-            Update,
-            prepare_human_smoke_action_input
-                .before(update_player_controller)
-                .run_if(in_state(AppMode::Simulation)),
-        )
+        Update,
+        prepare_human_smoke_action_input
+            .before(update_player_controller)
+            .run_if(in_state(AppMode::Simulation)),
+    )
         .add_systems(
             Update,
             capture_human_smoke_action_events
