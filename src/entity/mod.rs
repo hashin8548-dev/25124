@@ -2341,6 +2341,7 @@ enum HumanSmokeStage {
     Movement,
     MouseAim,
     CameraTranslation,
+    CollisionSetup,
     Collision,
     Verify,
     ActionTrigger,
@@ -2954,6 +2955,24 @@ fn run_human_smoke_test(
             println!(
                 "HUMAN_SMOKE_STAGE=simulation_camera_translation delta_m={camera_translation_delta_m:.4}"
             );
+            // Space is also the configured gameplay jump key. Let that jump and its landing
+            // animation finish before measuring grounded locomotion against the barrier.
+            state.stage = HumanSmokeStage::CollisionSetup;
+            state.stage_elapsed = 0.0;
+        }
+        HumanSmokeStage::CollisionSetup => {
+            if !motion.grounded
+                || clock.clip != config.locomotion.idle_clip
+                || animation_transition_is_active(clock, config.locomotion.transition_duration_s)
+            {
+                if state.stage_elapsed > 8.0 {
+                    report_human_smoke_failure(
+                        "player did not settle after camera-translation input",
+                        &mut exit,
+                    );
+                }
+                return;
+            }
 
             let Some((_, camera, _)) = cameras.iter().next() else {
                 report_human_smoke_failure(
