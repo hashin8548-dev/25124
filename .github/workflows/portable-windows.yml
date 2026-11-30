@@ -74,6 +74,12 @@ jobs:
                       throw "Portable archive is missing '$Required'."
                   }
               }
+              if (-not ($Names | Where-Object { $_ -match '^assets/textures/block/.+\.png$' })) {
+                  throw "Portable archive is missing authored terrain PNG textures."
+              }
+              if (-not ($Names | Where-Object { $_ -match '^assets/textures/compiled/.+/albedo\.ktx2$' })) {
+                  throw "Portable archive is missing compiled terrain KTX2 textures."
+              }
           }
           finally {
               $Zip.Dispose()
