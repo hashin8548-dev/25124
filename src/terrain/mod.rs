@@ -23,11 +23,17 @@ use crate::{
 use generation::{CHUNK_CELLS, TerrainChunkData, TerrainParameters};
 
 #[derive(Component)]
-struct TerrainChunkRoot {
+pub(crate) struct TerrainChunkRoot {
     coord: [i64; 2],
     data: TerrainChunkData,
     surface_entities: Vec<Entity>,
     block_revision: u64,
+}
+
+impl TerrainChunkRoot {
+    pub(crate) fn has_render_surface(&self) -> bool {
+        !self.surface_entities.is_empty()
+    }
 }
 
 #[derive(Clone, Debug)]
