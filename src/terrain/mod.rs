@@ -309,6 +309,7 @@ fn stream_terrain_chunks(
                     (start_z - origin.0.z) as f32,
                 )),
                 GlobalTransform::default(),
+                Visibility::Visible,
             ))
             .id();
 
