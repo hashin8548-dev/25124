@@ -2528,6 +2528,8 @@ fn run_human_smoke_test(
     mut commands: Commands,
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    runtime: Res<RuntimeConfig>,
+    origin: Res<WorldOrigin>,
     menu: Res<MenuState>,
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -3101,12 +3103,26 @@ fn run_human_smoke_test(
             if state.stage_elapsed < 0.3 {
                 return;
             }
-            let expected_center_height = config.player.capsule_height_m * 0.5;
+            let player_absolute =
+                origin.0 + player_transform.translation.as_dvec3();
+            let Some(surface_y) = generated_natural_terrain_surface_y_at_spawn(
+                player_absolute,
+                f64::from(config.player.capsule_radius_m),
+                &runtime,
+            ) else {
+                report_human_smoke_failure(
+                    "natural terrain surface could not be sampled beneath the player capsule",
+                    &mut exit,
+                );
+                return;
+            };
+            let expected_center_height =
+                surface_y as f32 + config.player.capsule_height_m * 0.5;
             let vertical_error = (player_transform.translation.y - expected_center_height).abs();
             if vertical_error > 0.35 {
                 report_human_smoke_failure(
                     &format!(
-                        "player did not remain supported by the collision floor (center_y={:.3}, expected={expected_center_height:.3})",
+                        "player did not remain supported by natural terrain (center_y={:.3}, expected={expected_center_height:.3}, surface_y={surface_y:.3})",
                         player_transform.translation.y
                     ),
                     &mut exit,
