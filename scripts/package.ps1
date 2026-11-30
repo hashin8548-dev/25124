@@ -9,6 +9,32 @@ $PackageName = "physics-sandbox-windows-x64"
 $Dist = Join-Path $DistRoot $PackageName
 $Archive = Join-Path $DistRoot "$PackageName.zip"
 
+function Test-FileSignature {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [byte[]]$Signature
+    )
+
+    $Stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $Header = New-Object byte[] $Signature.Length
+        $Read = $Stream.Read($Header, 0, $Header.Length)
+        if ($Read -ne $Signature.Length) {
+            return $false
+        }
+        for ($Index = 0; $Index -lt $Signature.Length; $Index++) {
+            if ($Header[$Index] -ne $Signature[$Index]) {
+                return $false
+            }
+        }
+        return $true
+    }
+    finally {
+        $Stream.Dispose()
+    }
+}
 Push-Location $Root
 try {
     if ($Configuration -ne "Release") {
@@ -63,19 +89,7 @@ try {
         Copy-Item -LiteralPath $Source -Destination (Join-Path $Dist $Directory) -Recurse -Force
     }
 
-    # Local texture-pack inputs and compiled derivatives are intentionally not redistributed.
-    # They may be copyright-restricted even when Git ignores them; package assembly must enforce
-    # this independently of source-control status.
-    $PackagedBlockTextures = Join-Path $Dist "assets/textures/block"
-    if (Test-Path -LiteralPath $PackagedBlockTextures -PathType Container) {
-        Get-ChildItem -LiteralPath $PackagedBlockTextures -File -Recurse |
-            Where-Object { $_.Extension -in @(".png", ".ktx2") -or $_.Name.EndsWith(".png.meta") } |
-            Remove-Item -Force
-    }
-    $PackagedCompiledTextures = Join-Path $Dist "assets/textures/compiled"
-    if (Test-Path -LiteralPath $PackagedCompiledTextures -PathType Container) {
-        Remove-Item -LiteralPath $PackagedCompiledTextures -Recurse -Force
-    }
+    # Terrain source PNGs and compiled KTX2 maps are included in the portable package.
 
     # Mods are an optional extension point. Always create the directory so
     # the portable layout remains stable even when no mods are installed.
@@ -114,6 +128,7 @@ QUICK START
 3. Keep the data, assets, mods, and worlds folders beside the executable.
 
 This is a self-contained application bundle; no installer is used.
+Terrain source maps and compiled GPU textures are included.
 The package includes the Windows MSVC C runtime statically. Windows,
 graphics drivers, and the GPU's supported graphics backend are still
 provided by the host computer.
@@ -147,6 +162,28 @@ exit /b %ERRORLEVEL%
     $Files = Get-ChildItem -LiteralPath $Dist -Recurse -File
     if (-not ($Files | Where-Object { $_.Name -eq "physics_sandbox.exe" })) {
         throw "Portable package is missing physics_sandbox.exe"
+    }
+    $PackagedBlockTextures = Join-Path $Dist "assets/textures/block"
+    $SourceTextureFiles = @(Get-ChildItem -LiteralPath $PackagedBlockTextures -Filter "*.png" -File -ErrorAction SilentlyContinue)
+    if ($SourceTextureFiles.Count -eq 0) {
+        throw "Portable package is missing authored terrain source PNGs."
+    }
+    $PackagedCompiledTextures = Join-Path $Dist "assets/textures/compiled"
+    $CompiledTextureFiles = @(Get-ChildItem -LiteralPath $PackagedCompiledTextures -Filter "*.ktx2" -File -Recurse -ErrorAction SilentlyContinue)
+    if ($CompiledTextureFiles.Count -eq 0) {
+        throw "Portable package is missing compiled terrain KTX2 textures."
+    }
+    $PngSignature = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    foreach ($Texture in $SourceTextureFiles) {
+        if (-not (Test-FileSignature -Path $Texture.FullName -Signature $PngSignature)) {
+            throw "Terrain source texture is not a decoded PNG (possible unmaterialized Git LFS pointer): $($Texture.FullName)"
+        }
+    }
+    $Ktx2Signature = [byte[]](0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A)
+    foreach ($Texture in $CompiledTextureFiles) {
+        if (-not (Test-FileSignature -Path $Texture.FullName -Signature $Ktx2Signature)) {
+            throw "Compiled terrain texture is not a decoded KTX2 file (possible unmaterialized Git LFS pointer): $($Texture.FullName)"
+        }
     }
     foreach ($Directory in @("data", "assets", "mods", "worlds")) {
         if (-not (Test-Path -LiteralPath (Join-Path $Dist $Directory) -PathType Container)) {

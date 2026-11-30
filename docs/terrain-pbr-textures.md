@@ -9,7 +9,7 @@ The block catalogue references optional texture files under the Bevy asset root:
 
 Each terrain top face is a 0.25 m grid cell. Top-face and vertical cut-wall UVs use the block's configured `texture_scale_m` as a world-space repeat period, with a shared world-aligned phase so texture scale and parallax displacement remain consistent across cells and chunk boundaries. Compatible same-material top faces share render vertices at grid intersections (including across cells with matching surface offsets), while material boundaries and height steps remain separate.
 
-The runtime resolves these paths relative to the configured Bevy asset root. With the default project layout, install the six files under:
+The runtime resolves these paths relative to the configured Bevy asset root. The checked-in source maps live at:
 
 ```text
 assets/
@@ -23,21 +23,18 @@ assets/
       stone_s.png
 ```
 
-The files must be present in the asset root used by the running executable. An OptiFine ZIP extracted elsewhere is not discovered automatically. The portable Windows package does not embed this pack. The original source PNGs remain excluded from this repository because the archive readme prohibits redistribution without permission.
+The six authored PNG maps are included in this repository. Source PNGs and compiled KTX2 maps are tracked with Git LFS; install Git LFS before cloning, then run git lfs pull if the working tree contains pointer files rather than image data. The runtime prefers assets/textures/compiled/<block-id>/ when a compiled albedo exists and otherwise loads the authored source PNGs. The portable Windows package includes the source and compiled maps.
 
 The catalogue explicitly loads each block's albedo, normal, and specular maps. It does not parse OptiFine `ctm`, `cem`, random-texture rules, `texture.properties`, or shader-pack programs; those features are separate from the oldPBR map decoder. Keep the paths in `data/blocks.json` synchronized with the files you are authorized to use.
 
 Albedo, normal/height, specular, and optional occlusion inputs are handled independently. A missing or unsupported normal map omits only normal mapping and parallax; a missing or unsupported specular map omits only metallic/roughness and emission; a valid authored albedo and any other valid companions are retained. Only a missing/unsupported albedo forces a procedural base-color fallback. Startup logs identify each source path and whether that map was loaded.
 
-## Inspected MIEJOJO files
+## Texture provenance and storage
 
-The local `miejojo1024 v1.16` archive contains 1024×1024 PNG maps with the names above. Its archive readme says the files are MIEJOJO's property and may not be distributed without permission. The unpacked source contains no `texture.properties` declaration or standalone license file. Consequently, this repository does not ship those source PNGs; obtain permission from the author before adding them to a public repository or release.
-
-The public pack page also says not to re-upload the pack without permission: https://www.planetminecraft.com/texture-pack/miejojo-free-raytracing-pack-1024-512-256-128-pom/
-
+The project owner has confirmed redistribution rights for the checked-in source texture files. The original PNG maps and derived GPU-compressed KTX2 maps are included in the repository; Git LFS stores the binary payloads outside ordinary Git objects. The compiler preserves the source PNGs and emits deterministic, manifest-backed KTX2 outputs. The compiler manifests record project-relative source paths, not machine-specific absolute paths.
 ## Channel interpretation
 
-Iris documents two common Minecraft PBR conventions. The sampled MIEJOJO maps are consistent with **oldPBR / seusPBR**, rather than LabPBR:
+Iris documents two common Minecraft PBR conventions. The supplied maps are consistent with **oldPBR / seusPBR**, rather than LabPBR:
 
 - Normal PNG RGB stores tangent-space normal components; alpha stores height.
 - Specular PNG red stores smoothness, green stores metalness, and blue stores emission.
@@ -45,9 +42,9 @@ Iris documents two common Minecraft PBR conventions. The sampled MIEJOJO maps ar
 
 This identification is an evidence-based inference from the image channels, not a pack-authored format declaration. `data/blocks.json` makes the selected decoder explicit as `old_pbr`. LabPBR has a distinct layout and must not be decoded with the oldPBR path.
 
-The Y orientation of the supplied tangent-space normal maps is not declared by the archive. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted. A source-pixel reconstruction audit found that the R/G-derived Z direction differs from the authored blue component by about 0.91° mean / 1.38° RMS for Dirt and 0.07° mean for Stone, before BC5 block-compression error. This supports the two-channel normal encoding but does not replace a rendered shading comparison. A channel audit of the configured maps found non-flat height data in `dirt_n.png` (alpha 58–254) and `stone_n.png` (alpha 94–178). The pack also contains `dirt_n2.png`, but the current Dirt catalogue entry intentionally selects `dirt_n.png`; `dirt_n2.png` alpha is 255 for about 99.4% of pixels and would supply almost no height variation when interpreted as oldPBR.
+The Y orientation of the supplied tangent-space normal maps is not declared by the archive. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted. A source-pixel reconstruction audit found that the R/G-derived Z direction differs from the authored blue component by about 0.91° mean / 1.38° RMS for Dirt and 0.07° mean for Stone, before BC5 block-compression error. This supports the two-channel normal encoding but does not replace a rendered shading comparison. A channel audit of the configured maps found non-flat height data in `dirt_n.png` (alpha 58–254) and `stone_n.png` (alpha 94–178).
 
-oldPBR does not define a dedicated ambient-occlusion channel. The block texture schema supports an optional separate linear-space RGBA8 `occlusion` map for sources that actually provide one; the runtime uploads it as Bevy's `occlusion_texture` with a linear mip chain. The inspected MIEJOJO set has no separate AO file, so the Dirt and Stone definitions leave this option unset rather than guessing at an unused alpha channel.
+oldPBR does not define a dedicated ambient-occlusion channel. The block texture schema supports an optional separate linear-space RGBA8 `occlusion` map for sources that actually provide one; the runtime uploads it as Bevy's `occlusion_texture` with a linear mip chain. The supplied map set has no separate AO file, so the Dirt and Stone definitions leave this option unset rather than guessing at an unused alpha channel.
 
 ## Parallax and texture filtering
 
@@ -62,11 +59,11 @@ The depth map is generated by inverting oldPBR normal alpha: the compiler assume
 
 ## Offline compilation and GPU streaming
 
-The local-only compiler reads the source paths in data/blocks.json relative to the supplied texture-pack assets root.
+The offline compiler reads the source paths in data/blocks.json relative to the supplied asset root. With the repository layout, use assets as the source root.
 
 Example command:
 
-    cargo run --bin compile_terrain_textures -- --source-root "C:\path\to\miejojo1024 v1.16\assets" --config data/blocks.json --asset-root assets
+    cargo run --bin compile_terrain_textures -- --source-root assets --config data/blocks.json --asset-root assets
 
 The source PNGs are never modified. OldPBR normal RGB is decoded into a two-channel normal input, normal alpha is inverted into a separate depth map, and specular red/green/blue become roughness/metallic/emissive inputs. Only the final GPU-compressed KTX2 files and a manifest are retained in each compiled material directory.
 
@@ -74,6 +71,6 @@ The compiler writes final `.ktx2` files directly into `assets/textures/compiled/
 
 The compiler creates the mip chains before block compression so each semantic uses an appropriate filter: sRGB albedo is averaged in linear light; tangent normals are decoded to XY, Z is reconstructed, vectors are averaged and renormalized before storing two channels; roughness/metallic and emissive values are averaged in linear space. Bevy reconstructs tangent-space normal Z from the BC5 R/G samples and normalizes the transformed result in its PBR shader. Depth intentionally contains only mip level 0 because Bevy 0.20.1's Relief shader samples height using an explicit LOD-0 lookup in its ray-march loop; additional depth mips would consume storage without being sampled. This preserves the full-resolution height source but means distant Relief Mapping can alias and remain expensive. BCn is block-compressed and **not mathematically lossless**. The compiler validates each KTX2 identifier, width/height, Vulkan format and mip count, and manifests are reused only when source hashes and all material texture settings still match. The actual Dirt/Stone compile produced nine 1024×1024 KTX2 maps (11 mips for albedo/normal/MR/emissive, one depth level); their aggregate file size is about 10.8 MB. Visual fidelity and Relief appearance still require rendered comparison on the target GPU.
 
-The portable packaging script excludes assets/textures/block image inputs and the entire assets/textures/compiled directory. The repository config supports Git LFS for texture PNG and KTX2 files so licensed assets can be versioned without bloating ordinary Git history. This does not grant redistribution rights: the inspected MIEJOJO source maps and their compiled derivatives remain local until explicit redistribution permission is obtained. The current machine keeps those specific files in .git/info/exclude, which is not committed. A package built without authorized texture assets uses the procedural fallback material.
+The repository tracks source PNGs and compiled KTX2 maps with Git LFS. The portable packaging script includes both directories, so packaged builds use the compiled GPU textures by default and retain the source maps for future recompilation. Procedural fallback remains available when a project has no authored or compiled texture assets.
 
 For a local frame-time benchmark, launch the executable with `--diagnostics`. It reports five-second windows containing average frame time, average FPS, p99 frame time, estimated 1% low FPS (1000 ms divided by p99 frame time), and worst frame time. The flag is off by default and has no production overhead when omitted.

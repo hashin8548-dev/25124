@@ -654,8 +654,8 @@ fn write_block_outputs(
         },
         "source": {
             "albedo": sources.albedo,
-            "normal": sources.normal.map(|path| path.to_string_lossy().into_owned()),
-            "specular": sources.specular.map(|path| path.to_string_lossy().into_owned()),
+            "normal": sources.normal.and_then(|_| sources.texture_settings.get("normal")).and_then(Value::as_str),
+            "specular": sources.specular.and_then(|_| sources.texture_settings.get("specular")).and_then(Value::as_str),
         },
         "dimensions": [width, height],
         "normal_compiled": normal.is_some(),
