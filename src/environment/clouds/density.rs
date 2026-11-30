@@ -11,12 +11,10 @@ const CLOUD_WORLD_PERIOD_M: f64 = std::f64::consts::TAU / CLOUD_SPATIAL_FREQUENC
 /// Evaluate the same bounded procedural density field used by the GPU cloud compositor.
 ///
 /// world_position_m is absolute world position. The vertical cloud envelope is evaluated in
-/// absolute altitude, while integrated cloud advection only translates the procedural noise
-/// coordinates. This mirrors assets/shaders/environment/cloud_volume.wesl.
+/// absolute altitude, and the procedural density remains fixed in world space. This mirrors
+/// assets/shaders/environment/cloud_volume.wesl.
 pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> f32 {
-    if !world_position_m.is_finite()
-        || !weather.cloud_advection_offset_m.is_finite()
-        || !weather.cloud_coverage.is_finite()
+    if !world_position_m.is_finite() || !weather.cloud_coverage.is_finite()
     {
         return 0.0;
     }
@@ -26,11 +24,10 @@ pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> 
         return 0.0;
     }
 
-    let advected = world_position_m - weather.cloud_advection_offset_m;
     let periodic_position = DVec3::new(
-        advected.x.rem_euclid(CLOUD_WORLD_PERIOD_M),
-        advected.y.rem_euclid(CLOUD_WORLD_PERIOD_M),
-        advected.z.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        world_position_m.x.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        world_position_m.y.rem_euclid(CLOUD_WORLD_PERIOD_M),
+        world_position_m.z.rem_euclid(CLOUD_WORLD_PERIOD_M),
     );
     let p = periodic_position * CLOUD_SPATIAL_FREQUENCY;
 
@@ -43,8 +40,7 @@ pub fn sample_cloud_density(world_position_m: DVec3, weather: &WeatherState) -> 
     let threshold = 0.76 + (0.31 - 0.76) * coverage;
     let coverage_density = smoothstep(threshold, (threshold + 0.24).min(1.0), shape);
 
-    // Match the GPU shader's 900 m cloud base and 5,200 m cloud top. Advection does not
-    // change the absolute altitude envelope; it moves cloud features within that layer.
+    // Match the GPU shader's 900 m cloud base and 5,200 m cloud top.
     let normalized_height = (world_position_m.y - 900.0) / 4_300.0;
     let vertical_profile =
         smooth01(normalized_height / 0.16) * (1.0 - smooth01((normalized_height - 0.68) / 0.32));
@@ -104,7 +100,6 @@ mod tests {
     fn cloud_density_is_periodic_in_horizontal_coordinates_like_the_gpu_shader() {
         let weather = WeatherState {
             cloud_coverage: 0.9,
-            cloud_advection_offset_m: DVec3::new(31.25, 4.0, -72.5),
             ..WeatherState::default()
         };
         let position = DVec3::new(123_456_789.0, 3_000.0, -98_765_432.0);
@@ -128,16 +123,6 @@ mod tests {
         };
 
         assert!(sample_cloud_density(position, &high) >= sample_cloud_density(position, &low));
-    }
-
-    #[test]
-    fn cloud_density_changes_continuously_with_small_advection_steps() {
-        let mut weather = WeatherState::default();
-        let position = DVec3::new(120.0, 3_000.0, -80.0);
-        let before = sample_cloud_density(position, &weather);
-        weather.cloud_advection_offset_m.x += 0.001;
-        let after = sample_cloud_density(position, &weather);
-        assert!((before - after).abs() < 0.01);
     }
 
     #[test]

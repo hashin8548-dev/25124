@@ -12,7 +12,7 @@ struct CloudRenderSettings {
     camera_forward_near: vec4<f32>,
     sun_direction: vec4<f32>,
     environment_parameters: vec4<f32>,
-    cloud_world_offset_max_distance: vec4<f32>,
+    world_origin_offset_max_distance: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> settings: CloudRenderSettings;
 
@@ -75,8 +75,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let coverage = settings.camera_up_coverage.w;
     let camera_forward = settings.camera_forward_near.xyz;
     let near_plane = settings.camera_forward_near.w;
-    let cloud_world_offset = settings.cloud_world_offset_max_distance.xyz;
-    let maximum_distance = settings.cloud_world_offset_max_distance.w;
+    let world_origin_offset = settings.world_origin_offset_max_distance.xyz;
+    let maximum_distance = settings.world_origin_offset_max_distance.w;
 
     let screen = in.uv * 2.0 - vec2<f32>(1.0, 1.0);
     let ray_direction = normalize(
@@ -121,7 +121,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             break;
         }
 
-        let sample_position = camera_position + ray_direction * distance + cloud_world_offset;
+        let sample_position = camera_position + ray_direction * distance + world_origin_offset;
         let sample_altitude = absolute_camera_altitude + ray_direction.y * distance;
         let density = cloud_density(sample_position, sample_altitude, coverage);
         if density > 0.002 {
