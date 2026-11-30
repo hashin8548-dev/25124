@@ -45,7 +45,7 @@
     },
     "jump": {
         "clip": "jump",
-        "impulse_n_s": 240
+        "impulse_n_s": 840
     },
     "locomotion": {
         "idle_clip": "idle",
