@@ -3103,8 +3103,7 @@ fn run_human_smoke_test(
             if state.stage_elapsed < 0.3 {
                 return;
             }
-            let player_absolute =
-                origin.0 + player_transform.translation.as_dvec3();
+            let player_absolute = origin.0 + player_transform.translation.as_dvec3();
             let Some(surface_y) = generated_natural_terrain_surface_y_at_spawn(
                 player_absolute,
                 f64::from(config.player.capsule_radius_m),
@@ -3116,8 +3115,7 @@ fn run_human_smoke_test(
                 );
                 return;
             };
-            let expected_center_height =
-                surface_y as f32 + config.player.capsule_height_m * 0.5;
+            let expected_center_height = surface_y as f32 + config.player.capsule_height_m * 0.5;
             let vertical_error = (player_transform.translation.y - expected_center_height).abs();
             if vertical_error > 0.35 {
                 report_human_smoke_failure(
