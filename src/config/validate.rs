@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings,
+    AlphaMode, BodyType, ChunkFile, ColliderShape, ComponentCatalog, EngineSettings, GridSettings,
     MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration, WorldManifest,
 };
 
@@ -51,6 +51,20 @@ fn validate_environment_settings(day_cycle_seconds: f64) -> Result<()> {
     ensure!(
         day_cycle_seconds.is_finite() && (60.0..=86_400.0).contains(&day_cycle_seconds),
         "environment.day_cycle_seconds must be between 60 and 86400 seconds"
+    );
+    Ok(())
+}
+
+fn validate_grid_settings(grid: &GridSettings) -> Result<()> {
+    ensure!(
+        grid.cell_size_world_units.is_finite() && grid.cell_size_world_units > 0.0,
+        "grid.cell_size_world_units must be positive and finite"
+    );
+    ensure!(
+        grid.origin_absolute_world_units
+            .iter()
+            .all(|coordinate| coordinate.is_finite()),
+        "grid.origin_absolute_world_units must contain only finite values"
     );
     Ok(())
 }
@@ -113,6 +127,7 @@ pub fn validate_all(
     );
 
     validate_environment_settings(engine.environment.day_cycle_seconds)?;
+    validate_grid_settings(&engine.grid)?;
 
     let physics = &engine.physics;
     ensure!(
@@ -236,6 +251,16 @@ pub fn validate_all(
     ensure!(
         streaming.object_chunk_size_m.is_finite() && streaming.object_chunk_size_m > 0.0,
         "streaming.object_chunk_size_m must be positive and finite"
+    );
+    ensure!(
+        streaming.lod_max_screen_error_px.is_finite()
+            && (0.25..=8.0).contains(&streaming.lod_max_screen_error_px),
+        "streaming.lod_max_screen_error_px must be between 0.25 and 8 pixels"
+    );
+    ensure!(
+        streaming.lod_region_size_world_units.is_finite()
+            && (0.25..=4096.0).contains(&streaming.lod_region_size_world_units),
+        "streaming.lod_region_size_world_units must be between 0.25 and 4096 world units"
     );
     ensure!(
         streaming.lod_near_distance_chunks.is_finite() && streaming.lod_near_distance_chunks > 0.0,
@@ -702,7 +727,8 @@ mod tests {
 
     use super::{
         validate_camera_far_clip_covers_lod, validate_camera_far_clip_distance,
-        validate_environment_settings, validate_gravity_multiplier, validate_lod_distance_settings,
+        validate_environment_settings, validate_gravity_multiplier, validate_grid_settings,
+        validate_lod_distance_settings,
     };
     use crate::config::RuntimeConfig;
 
@@ -840,5 +866,26 @@ mod tests {
         assert_eq!(config.chunks.len(), 4);
         assert_eq!(config.world.objects[1].definition, "primitive.steel_block");
         assert_eq!(config.world.objects[2].definition, "primitive.timber_crate");
+    }
+
+    #[test]
+    fn grid_configuration_requires_positive_finite_cell_size_and_finite_origin() {
+        use super::GridSettings;
+
+        assert!(validate_grid_settings(&GridSettings::default()).is_ok());
+
+        for cell_size_world_units in [0.0, -0.25, f64::NAN, f64::INFINITY] {
+            let invalid = GridSettings {
+                cell_size_world_units,
+                ..GridSettings::default()
+            };
+            assert!(validate_grid_settings(&invalid).is_err());
+        }
+
+        let invalid_origin = GridSettings {
+            origin_absolute_world_units: [0.0, f64::NAN, 0.0],
+            ..GridSettings::default()
+        };
+        assert!(validate_grid_settings(&invalid_origin).is_err());
     }
 }

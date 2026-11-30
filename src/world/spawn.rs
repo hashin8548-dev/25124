@@ -370,21 +370,29 @@ pub(super) fn spawn_chunk(
         }
     }
 
-    let chunk_origin = (DVec3::new(
-        chunk.coordinate[0] as f64 * dimensions[0] as f64 * chunk.voxel_size_m as f64,
-        chunk.coordinate[1] as f64 * dimensions[1] as f64 * chunk.voxel_size_m as f64,
-        chunk.coordinate[2] as f64 * dimensions[2] as f64 * chunk.voxel_size_m as f64,
-    ) - world_origin)
-        .as_vec3();
+    let chunk_origin_absolute = DVec3::new(
+        chunk.coordinate[0] as f64 * dimensions[0] as f64 * f64::from(chunk.voxel_size_m),
+        chunk.coordinate[1] as f64 * dimensions[1] as f64 * f64::from(chunk.voxel_size_m),
+        chunk.coordinate[2] as f64 * dimensions[2] as f64 * f64::from(chunk.voxel_size_m),
+    );
+    let chunk_origin = (chunk_origin_absolute - world_origin).as_vec3();
 
     let lod_settings = &config.engine.streaming;
     let chunk_extent_m = dimensions.iter().copied().max().unwrap_or(0) as f32 * chunk.voxel_size_m;
-    let lod_center = chunk_origin
-        + Vec3::from_array(dimensions.map(|dimension| dimension as f32 * chunk.voxel_size_m * 0.5));
-    let lod_near_distance_m = lod_settings.lod_near_distance_chunks * chunk_extent_m;
-    let lod_mid_distance_m = lod_settings.lod_mid_distance_chunks * chunk_extent_m;
-    let lod_far_distance_m = lod_settings.lod_far_distance_chunks * chunk_extent_m;
-    let lod_unload_distance_m = lod_settings.lod_visibility_distance_chunks as f32 * chunk_extent_m;
+    let lod_half_extents = DVec3::from_array(
+        dimensions.map(|dimension| dimension as f64 * f64::from(chunk.voxel_size_m) * 0.5),
+    );
+    let lod_center_absolute = chunk_origin_absolute + lod_half_extents;
+    let chunk_extent_absolute_m =
+        dimensions.iter().copied().max().unwrap_or(0) as f64 * f64::from(chunk.voxel_size_m);
+    let lod_near_distance_m =
+        f64::from(lod_settings.lod_near_distance_chunks) * chunk_extent_absolute_m;
+    let lod_mid_distance_m =
+        f64::from(lod_settings.lod_mid_distance_chunks) * chunk_extent_absolute_m;
+    let lod_far_distance_m =
+        f64::from(lod_settings.lod_far_distance_chunks) * chunk_extent_absolute_m;
+    let lod_unload_distance_m =
+        f64::from(lod_settings.lod_visibility_distance_chunks) * chunk_extent_absolute_m;
     // Surface LOD is adaptive and does not require dimensions to be divisible by a voxel
     // aggregation factor. All three levels retain the same exact chunk footprint.
     let max_lod_level = 3;
@@ -462,10 +470,8 @@ pub(super) fn spawn_chunk(
                     level: 0,
                     max_level: 0,
                     quality_level: u8::MAX,
-                    center: lod_center,
-                    half_extents: Vec3::from_array(
-                        dimensions.map(|dimension| dimension as f32 * chunk.voxel_size_m * 0.5),
-                    ),
+                    center_absolute: lod_center_absolute,
+                    half_extents: lod_half_extents,
                     near_distance_m: lod_near_distance_m,
                     mid_distance_m: lod_mid_distance_m,
                     far_distance_m: lod_far_distance_m,
@@ -499,10 +505,8 @@ pub(super) fn spawn_chunk(
                     level: 0,
                     max_level: max_lod_level,
                     quality_level: u8::MAX,
-                    center: lod_center,
-                    half_extents: Vec3::from_array(
-                        dimensions.map(|dimension| dimension as f32 * chunk.voxel_size_m * 0.5),
-                    ),
+                    center_absolute: lod_center_absolute,
+                    half_extents: lod_half_extents,
                     near_distance_m: lod_near_distance_m,
                     mid_distance_m: lod_mid_distance_m,
                     far_distance_m: lod_far_distance_m,
@@ -552,11 +556,8 @@ pub(super) fn spawn_chunk(
                             level,
                             max_level: max_lod_level,
                             quality_level,
-                            center: lod_center,
-                            half_extents: Vec3::from_array(
-                                dimensions
-                                    .map(|dimension| dimension as f32 * chunk.voxel_size_m * 0.5),
-                            ),
+                            center_absolute: lod_center_absolute,
+                            half_extents: lod_half_extents,
                             near_distance_m: lod_near_distance_m,
                             mid_distance_m: lod_mid_distance_m,
                             far_distance_m: lod_far_distance_m,
@@ -653,11 +654,8 @@ pub(super) fn spawn_chunk(
                             level: 0,
                             max_level: 0,
                             quality_level: u8::MAX,
-                            center: lod_center,
-                            half_extents: Vec3::from_array(
-                                dimensions
-                                    .map(|dimension| dimension as f32 * chunk.voxel_size_m * 0.5),
-                            ),
+                            center_absolute: lod_center_absolute,
+                            half_extents: lod_half_extents,
                             near_distance_m: lod_near_distance_m,
                             mid_distance_m: lod_mid_distance_m,
                             far_distance_m: lod_far_distance_m,

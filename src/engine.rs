@@ -15,6 +15,7 @@ use crate::{
     camera::CameraPlugin,
     config::RuntimeConfig,
     entity::EntityPlugin,
+    grid::GridPlugin,
     persistence::{PersistencePlugin, WorldSaveTarget},
     physics::ContactPlugin,
     rendering::RenderingPlugin,
@@ -51,6 +52,7 @@ impl Plugin for EnginePlugin {
             })
             .add_systems(Update, sync_physics_settings)
             .add_plugins((
+                GridPlugin,
                 WorldPlugin,
                 RenderingPlugin,
                 CameraPlugin,

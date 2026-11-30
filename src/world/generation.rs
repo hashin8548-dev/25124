@@ -15,15 +15,8 @@ pub(crate) struct WorldOrigin(pub DVec3);
 
 type CameraTransformQuery<'world, 'state> =
     Query<'world, 'state, &'static Transform, With<crate::camera::FreeFlyCamera>>;
-type RebasedTransformQuery<'world, 'state> = Query<
-    'world,
-    'state,
-    (
-        &'static mut Transform,
-        Option<&'static mut crate::world::lod::ChunkLodVisual>,
-    ),
-    Without<ChildOf>,
->;
+type RebasedTransformQuery<'world, 'state> =
+    Query<'world, 'state, &'static mut Transform, Without<ChildOf>>;
 
 /// Recenters the f32 simulation around the camera while preserving absolute world position.
 /// Rebase steps are exact multiples of the procedural chunk edge, so voxel boundaries remain stable.
@@ -51,11 +44,8 @@ pub(super) fn rebase_world_origin(
 
     {
         let mut all_transforms = queries.p1();
-        for (mut transform, lod_visual) in &mut all_transforms {
+        for mut transform in &mut all_transforms {
             transform.translation -= shift;
-            if let Some(mut visual) = lod_visual {
-                visual.center -= shift;
-            }
         }
     }
 

@@ -3,6 +3,7 @@ mod config;
 mod engine;
 mod entity;
 pub(crate) mod environment;
+pub mod grid;
 mod persistence;
 mod physics;
 mod rendering;
