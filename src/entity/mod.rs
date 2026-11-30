@@ -3641,12 +3641,15 @@ fn resolve_player_spawn_position(
             continue;
         }
 
-        let contents = fs::read_to_string(&source.path)
-            .with_context(|| format!("could not read terrain chunk '{}'", source.id))?;
-        let chunk: ChunkFile = serde_json::from_str(&contents)
-            .with_context(|| format!("terrain chunk '{}' contains invalid JSON", source.id))?;
-        validate_chunk_file(&chunk, source, &runtime.components)
-            .with_context(|| format!("terrain chunk '{}' failed validation", source.id))?;
+        let contents = fs::read_to_string(&source.path).map_err(|error| {
+            anyhow::anyhow!("could not read terrain chunk '{}': {error}", source.id)
+        })?;
+        let chunk: ChunkFile = serde_json::from_str(&contents).map_err(|error| {
+            anyhow::anyhow!("terrain chunk '{}' contains invalid JSON: {error}", source.id)
+        })?;
+        validate_chunk_file(&chunk, source, &runtime.components).map_err(|error| {
+            anyhow::anyhow!("terrain chunk '{}' failed validation: {error:#}", source.id)
+        })?;
 
         if let Some(surface_y) =
             highest_static_chunk_surface_y(&chunk, &runtime.components, requested, radius)?
