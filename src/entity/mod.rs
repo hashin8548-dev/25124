@@ -6770,6 +6770,7 @@ mod spawn_safety_tests {
         let barrier_half_height_m = barrier_height_m * 0.5;
         let capsule_half_height_m = capsule_height_m * 0.5;
         let vertical_margin_m = barrier_half_height_m - capsule_half_height_m;
+        let vertical_rounding_tolerance_m = f32::EPSILON * barrier_height_m.max(1.0);
         let offset_m = human_smoke_barrier_offset_m(capsule_radius_m, baseline_walk_distance_m);
         // Avian's Collider::cuboid arguments are full extents, not half extents.
         let barrier_half_depth_m = HUMAN_SMOKE_BARRIER_DEPTH_M * 0.5;
@@ -6777,7 +6778,7 @@ mod spawn_safety_tests {
         let maximum_distance_m = human_smoke_barrier_max_distance_m(baseline_walk_distance_m);
 
         assert!(
-            vertical_margin_m >= capsule_radius_m,
+            vertical_margin_m + vertical_rounding_tolerance_m >= capsule_radius_m,
             "barrier must extend beyond both capsule tips by at least one radius"
         );
         assert!(
