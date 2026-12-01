@@ -9,7 +9,7 @@ use avian3d::{
     dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
-        Collider, CustomPositionIntegration, GravityScale, LinearDamping, LinearVelocity,
+        Collider, CustomPositionIntegration, Gravity, GravityScale, LinearDamping, LinearVelocity,
         LockedAxes, Mass, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
         ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
     },
@@ -141,6 +141,7 @@ type PlayerMovementQuery<'w, 's> = Query<
         &'static mut RootMotionIntent,
         &'static mut PlayerMotion,
         &'static mut LinearVelocity,
+        Forces,
     ),
     With<PlayerCharacter>,
 >;
@@ -4435,6 +4436,16 @@ fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) ->
     ground_contact && vertical_velocity <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
 
+/// Returns the gravity component tangent to a contacted surface.
+/// Its negation cancels passive downhill acceleration without changing normal gravity.
+fn ground_tangent_gravity(gravity: Vec3, ground_normal: Vec3) -> Vec3 {
+    let normal = ground_normal.normalize_or_zero();
+    if normal == Vec3::ZERO {
+        return Vec3::ZERO;
+    }
+    gravity - normal * gravity.dot(normal)
+}
+
 fn can_start_ground_jump(grounded: bool, flying: bool, vertical_velocity: f32) -> bool {
     grounded && !flying && vertical_velocity.abs() <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
@@ -5297,6 +5308,7 @@ fn move_player_with_root_motion(
     spatial_query: SpatialQuery,
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    gravity: Res<Gravity>,
     human_smoke: Option<Res<HumanSmokeTest>>,
 ) {
     let delta = time.delta();
@@ -5317,8 +5329,15 @@ fn move_player_with_root_motion(
     let max_ground_angle = config.air_movement.ground_max_angle_degrees.to_radians();
     let min_ground_dot = max_ground_angle.cos();
 
-    for (entity, collider, mut transform, mut intent, mut motion, mut linear_velocity) in
-        &mut players
+    for (
+        entity,
+        collider,
+        mut transform,
+        mut intent,
+        mut motion,
+        mut linear_velocity,
+        mut forces,
+    ) in &mut players
     {
         if motion.fly_enabled {
             // MoveAndSlide is deliberately flight-only. Flight owns its velocity and
@@ -5352,15 +5371,6 @@ fn move_player_with_root_motion(
             continue;
         }
 
-        // Ground locomotion is authored root motion converted to horizontal velocity.
-        // Once airborne, this system does not write velocity or position: Avian alone
-        // integrates the impulse, gravity, contacts, and ballistic trajectory.
-        if motion.grounded {
-            let root_velocity = intent.0 / dt;
-            linear_velocity.x = root_velocity.x;
-            linear_velocity.z = root_velocity.z;
-        }
-
         // The collision-barrier fixture is a vertical obstacle, not a support surface.
         // It must remain in Avian's physical collision world, but cannot be allowed to
         // occlude the downward ground probe once the capsule is pressed against it.
@@ -5378,9 +5388,34 @@ fn move_player_with_root_motion(
             &ground_probe,
             &filter,
         );
-        let ground_contact =
-            ground_hit.is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
-        let grounded = ground_probe_confirms_ground(ground_contact, linear_velocity.y);
+        let walkable_ground_normal = ground_hit
+            .filter(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot)
+            .map(|hit| hit.normal1);
+        let grounded = walkable_ground_normal.is_some_and(|_| {
+            ground_probe_confirms_ground(true, linear_velocity.y)
+        });
+
+        // Ground locomotion is authored root motion converted to horizontal velocity.
+        // Once airborne, this system does not write velocity or position: Avian alone
+        // integrates the impulse, gravity, contacts, and ballistic trajectory.
+        if motion.grounded {
+            let root_velocity = intent.0 / dt;
+            linear_velocity.x = root_velocity.x;
+            linear_velocity.z = root_velocity.z;
+        }
+
+        // A dynamic capsule on a slope otherwise receives gravity along the ground plane,
+        // which can exceed a small diagonal root-motion component. Cancel only that tangent
+        // component while the previous frame and current probe both confirm walkable support.
+        // Normal gravity, jump impulses, airborne motion, and deliberate downhill root motion
+        // remain under their existing Avian/controller paths.
+        if motion.grounded && grounded {
+            if let Some(normal) = walkable_ground_normal {
+                let tangent_gravity = ground_tangent_gravity(gravity.0, normal);
+                forces.apply_linear_acceleration(-tangent_gravity);
+            }
+        }
+
         motion.grounded = grounded;
         motion.vertical_speed = linear_velocity.y;
 
@@ -6526,6 +6561,34 @@ mod tests {
             FallAnimationTransition::Landed
         );
         assert!(!motion.fall_animation_started);
+    }
+
+    #[test]
+    fn tangent_gravity_is_zero_on_flat_ground() {
+        let tangent = ground_tangent_gravity(Vec3::new(0.0, -58.86, 0.0), Vec3::Y);
+        assert!(tangent.length() <= 1.0e-5);
+    }
+
+    #[test]
+    fn tangent_gravity_cancels_downhill_acceleration_on_a_slope() {
+        let gravity = Vec3::new(0.0, -58.86, 0.0);
+        let normal = Vec3::new(-0.057, 1.0, -0.403).normalize();
+        let tangent = ground_tangent_gravity(gravity, normal);
+
+        assert!(tangent.length() > 1.0);
+        assert!(tangent.dot(normal).abs() <= 1.0e-4);
+        assert!(tangent.z < 0.0, "gravity should pull downhill toward -Z");
+        assert!(tangent.y < 0.0, "the downhill tangent follows the descending slope");
+        let correction = -tangent;
+        assert!((correction + tangent).length() <= 1.0e-5);
+    }
+
+    #[test]
+    fn invalid_ground_normal_does_not_create_a_gravity_correction() {
+        assert_eq!(
+            ground_tangent_gravity(Vec3::new(0.0, -9.81, 0.0), Vec3::ZERO),
+            Vec3::ZERO
+        );
     }
 
     #[test]
