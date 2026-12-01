@@ -3036,23 +3036,25 @@ fn run_human_smoke_test(
             let mut barrier_translation =
                 player_transform.translation + barrier_forward * barrier_offset;
             barrier_translation.y = player_transform.translation.y;
-            let barrier_entity = commands.spawn((
-                Name::new("Human smoke-test collision barrier"),
-                RigidBody::Static,
-                // Avian's cuboid arguments are full extents; span the complete capsule
-                // and extend one radius beyond both tips so it cannot slide underneath.
-                Collider::cuboid(
-                    HUMAN_SMOKE_BARRIER_WIDTH_M,
-                    barrier_height_m,
-                    HUMAN_SMOKE_BARRIER_DEPTH_M,
-                ),
-                Transform {
-                    translation: barrier_translation,
-                    rotation: barrier_rotation,
-                    ..default()
-                },
-                GlobalTransform::default(),
-            )).id();
+            let barrier_entity = commands
+                .spawn((
+                    Name::new("Human smoke-test collision barrier"),
+                    RigidBody::Static,
+                    // Avian's cuboid arguments are full extents; span the complete capsule
+                    // and extend one radius beyond both tips so it cannot slide underneath.
+                    Collider::cuboid(
+                        HUMAN_SMOKE_BARRIER_WIDTH_M,
+                        barrier_height_m,
+                        HUMAN_SMOKE_BARRIER_DEPTH_M,
+                    ),
+                    Transform {
+                        translation: barrier_translation,
+                        rotation: barrier_rotation,
+                        ..default()
+                    },
+                    GlobalTransform::default(),
+                ))
+                .id();
             state.barrier_entity = Some(barrier_entity);
             println!(
                 "HUMAN_SMOKE_BARRIER_EXTENTS_M={:.3},{:.3},{:.3}",
@@ -5277,9 +5279,7 @@ fn move_player_with_root_motion(
         // The collision-barrier fixture is a vertical obstacle, not a support surface.
         // It must remain in Avian's physical collision world, but cannot be allowed to
         // occlude the downward ground probe once the capsule is pressed against it.
-        let barrier_to_exclude = human_smoke
-            .as_ref()
-            .and_then(|smoke| smoke.barrier_entity);
+        let barrier_to_exclude = human_smoke.as_ref().and_then(|smoke| smoke.barrier_entity);
         let filter = if let Some(barrier) = barrier_to_exclude {
             SpatialQueryFilter::from_excluded_entities([entity, barrier])
         } else {
