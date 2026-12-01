@@ -2771,20 +2771,16 @@ fn run_human_smoke_test(
                 expected_body_yaw += std::f32::consts::PI;
             }
             if travel_alignment < 0.80 {
-                let terrain_slope = human_smoke_terrain_slope(
-                    &world.runtime,
-                    world.origin.0,
-                    start,
-                )
-                .map(|(gradient, angle)| {
-                    format!(
-                        "terrain_gradient=({:.3},{:.3}) terrain_slope_deg={angle:.1}",
-                        gradient.x, gradient.y
-                    )
-                })
-                .unwrap_or_else(|| "terrain_gradient=unavailable".to_owned());
-                let heading_error = shortest_angle(clock.body_yaw, expected_body_yaw)
-                    .to_degrees();
+                let terrain_slope =
+                    human_smoke_terrain_slope(&world.runtime, world.origin.0, start)
+                        .map(|(gradient, angle)| {
+                            format!(
+                                "terrain_gradient=({:.3},{:.3}) terrain_slope_deg={angle:.1}",
+                                gradient.x, gradient.y
+                            )
+                        })
+                        .unwrap_or_else(|| "terrain_gradient=unavailable".to_owned());
+                let heading_error = shortest_angle(clock.body_yaw, expected_body_yaw).to_degrees();
                 report_human_smoke_failure(
                     &format!(
                         "{} moved in the wrong direction (alignment={travel_alignment:.3}, actual=({:.3},{:.3}), expected=({:.3},{:.3}), heading_error_deg={heading_error:.1}, start=({:.2},{:.2},{:.2}), end=({:.2},{:.2},{:.2}), {terrain_slope})",
