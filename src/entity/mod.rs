@@ -2110,6 +2110,7 @@ struct HumanSmokeTest {
     total_elapsed: f32,
     movement_case_index: usize,
     movement_start: Option<Vec3>,
+    barrier_entity: Option<Entity>,
     walk_distance_m: f32,
     run_distance_m: f32,
     mouse_aim_start: Option<Vec2>,
@@ -3035,7 +3036,7 @@ fn run_human_smoke_test(
             let mut barrier_translation =
                 player_transform.translation + barrier_forward * barrier_offset;
             barrier_translation.y = player_transform.translation.y;
-            commands.spawn((
+            let barrier_entity = commands.spawn((
                 Name::new("Human smoke-test collision barrier"),
                 RigidBody::Static,
                 // Avian's cuboid arguments are full extents; span the complete capsule
@@ -3051,7 +3052,8 @@ fn run_human_smoke_test(
                     ..default()
                 },
                 GlobalTransform::default(),
-            ));
+            )).id();
+            state.barrier_entity = Some(barrier_entity);
             println!(
                 "HUMAN_SMOKE_BARRIER_EXTENTS_M={:.3},{:.3},{:.3}",
                 HUMAN_SMOKE_BARRIER_WIDTH_M, barrier_height_m, HUMAN_SMOKE_BARRIER_DEPTH_M
@@ -3116,6 +3118,10 @@ fn run_human_smoke_test(
             println!(
                 "HUMAN_SMOKE_STAGE=collision_barrier distance_m={distance:.3} max_distance_m={maximum_allowed_distance:.3} travel_alignment={travel_alignment:.3}"
             );
+            if let Some(barrier_entity) = state.barrier_entity.take() {
+                commands.entity(barrier_entity).despawn();
+                println!("HUMAN_SMOKE_STAGE=collision_barrier_removed");
+            }
             state.stage = HumanSmokeStage::Verify;
             state.stage_elapsed = 0.0;
         }
@@ -5204,6 +5210,7 @@ fn move_player_with_root_motion(
     spatial_query: SpatialQuery,
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    human_smoke: Option<Res<HumanSmokeTest>>,
 ) {
     let delta = time.delta();
     let dt = delta.as_secs_f32();
@@ -5267,7 +5274,17 @@ fn move_player_with_root_motion(
             linear_velocity.z = root_velocity.z;
         }
 
-        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+        // The collision-barrier fixture is a vertical obstacle, not a support surface.
+        // It must remain in Avian's physical collision world, but cannot be allowed to
+        // occlude the downward ground probe once the capsule is pressed against it.
+        let barrier_to_exclude = human_smoke
+            .as_ref()
+            .and_then(|smoke| smoke.barrier_entity);
+        let filter = if let Some(barrier) = barrier_to_exclude {
+            SpatialQueryFilter::from_excluded_entities([entity, barrier])
+        } else {
+            SpatialQueryFilter::from_excluded_entities([entity])
+        };
         let ground_hit = spatial_query.cast_shape(
             collider,
             transform.translation + Vec3::Y * probe_distance,
@@ -6739,8 +6756,8 @@ mod spawn_safety_tests {
     use super::{
         HUMAN_SMOKE_BARRIER_DEPTH_M, PLAYER_SPAWN_CLEARANCE_M,
         generated_natural_terrain_surface_y_at_spawn, generated_platform_surface_y_at_spawn,
-        human_smoke_barrier_max_distance_m, human_smoke_barrier_offset_m,
-        resolve_player_spawn_position, safe_spawn_feet_y,
+        human_smoke_barrier_height_m, human_smoke_barrier_max_distance_m,
+        human_smoke_barrier_offset_m, resolve_player_spawn_position, safe_spawn_feet_y,
     };
     use crate::config::{RuntimeConfig, WorldGeneration};
 
