@@ -89,7 +89,8 @@ try {
         Copy-Item -LiteralPath $Source -Destination (Join-Path $Dist $Directory) -Recurse -Force
     }
 
-    # Terrain source PNGs and compiled KTX2 maps are included in the portable package.
+    # Project-owned terrain source PNGs and compiled KTX2 maps are included in the package.
+
 
     # Mods are an optional extension point. Always create the directory so
     # the portable layout remains stable even when no mods are installed.
@@ -139,6 +140,7 @@ CTRL while flying      Descend
 N                      Nod
 MOUSE                  Aim the camera
 1 / 2                  Select dirt / stone
+[ / ]                  Cycle through all terrain blocks
 LEFT MOUSE             Place selected terrain block
 MIDDLE MOUSE           Remove terrain block
 TAB                    Open menu / navigate
@@ -146,7 +148,7 @@ ESC                    Resume
 F5                     Save active world
 
 This is a self-contained application bundle; no installer is used.
-Terrain source maps and compiled GPU textures are included.
+Project-owned terrain source maps and compiled GPU textures are included.
 The package includes the Windows MSVC C runtime statically. Windows,
 graphics drivers, and the GPU's supported graphics backend are still
 provided by the host computer.

@@ -1,85 +1,1455 @@
 {
-  "description": "Seeded, continuously meshed terrain with broad landforms, eroded shelves, cliffs, and exposed stone.",
-  "generation": {
-    "base_height_m": 24.0,
-    "biomes": [
-      {
-        "cliff_scale": 1.35,
-        "erosion_scale": 1.25,
-        "id": "alpine",
-        "moisture_range": [
-          -1.0,
-          1.0
-        ],
-        "priority": 30,
-        "relief_scale": 1.2,
-        "rock_block_id": "stone",
-        "soil_depth_m": 0.4,
-        "surface_block_id": "dirt",
-        "temperature_range": [
-          -1.0,
-          -0.55
-        ]
-      },
-      {
-        "cliff_scale": 1.15,
-        "erosion_scale": 0.7,
-        "id": "arid",
-        "moisture_range": [
-          -1.0,
-          -0.25
-        ],
-        "priority": 20,
-        "relief_scale": 1.05,
-        "rock_block_id": "stone",
-        "soil_depth_m": 0.65,
-        "surface_block_id": "dirt",
-        "temperature_range": [
-          0.15,
-          1.0
-        ]
-      },
-      {
-        "cliff_scale": 1.0,
-        "erosion_scale": 1.0,
-        "id": "temperate",
-        "moisture_range": [
-          -0.25,
-          1.0
-        ],
-        "priority": 10,
-        "relief_scale": 1.0,
-        "rock_block_id": "stone",
-        "soil_depth_m": 2.4,
-        "surface_block_id": "dirt",
-        "temperature_range": [
-          -0.55,
-          1.0
-        ]
-      }
-    ],
-    "chunk_size_cells": 128,
-    "cliff_strength": 1.0,
-    "erosion_strength": 1.0,
-    "height_amplitude_m": 52.0,
-    "kind": "natural_terrain",
-    "seed": 1796047117786796100
-  },
-  "gravity_m_s2": null,
-  "id": "natural-terrain-1796047117786796100",
-  "metadata": {
-    "chunk_size_cells": 128,
-    "generation": "natural_terrain",
-    "generator": "multi_scale_domain_warped_heightfield",
-    "grid_cell_size_m": 0.25,
-    "materials": [
-      "dirt",
-      "stone"
-    ]
-  },
-  "name": "Natural Terrain",
-  "objects": [],
-  "preview_asset": null,
-  "regions": [],
-  "schema_version": 1
+    "description":  "Seeded, continuously meshed terrain with broad landforms, eroded shelves, cliffs, and exposed stone.",
+    "generation":  {
+                       "base_height_m":  24.0,
+                       "biomes":  [
+                                      {
+                                          "cliff_scale":  1.35,
+                                          "erosion_scale":  1.25,
+                                          "id":  "alpine",
+                                          "moisture_range":  [
+                                                                 -1.0,
+                                                                 1.0
+                                                             ],
+                                          "priority":  30,
+                                          "relief_scale":  1.2,
+                                          "rock_block_id":  "granite",
+                                          "soil_depth_m":  0.4,
+                                          "surface_block_id":  "snow",
+                                          "temperature_range":  [
+                                                                    -1.0,
+                                                                    -0.55
+                                                                ],
+                                          "rock_layers":  [
+                                                              {
+                                                                  "block_id":  "granite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        24
+                                                                                    ],
+                                                                  "weight":  0.48,
+                                                                  "patch_scale_m":  192,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "diorite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        30
+                                                                                    ],
+                                                                  "weight":  0.42,
+                                                                  "patch_scale_m":  224,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "andesite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        36
+                                                                                    ],
+                                                                  "weight":  0.62,
+                                                                  "patch_scale_m":  144,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobblestone",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        2
+                                                                                    ],
+                                                                  "weight":  0.35,
+                                                                  "patch_scale_m":  72,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "tuff",
+                                                                  "depth_range_m":  [
+                                                                                        4,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.55,
+                                                                  "patch_scale_m":  180,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "calcite",
+                                                                  "depth_range_m":  [
+                                                                                        6,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.18,
+                                                                  "patch_scale_m":  64,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "obsidian",
+                                                                  "depth_range_m":  [
+                                                                                        10,
+                                                                                        14
+                                                                                    ],
+                                                                  "weight":  0.045,
+                                                                  "patch_scale_m":  256,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobbled_deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        12,
+                                                                                        40
+                                                                                    ],
+                                                                  "weight":  0.4,
+                                                                  "patch_scale_m":  104,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        24,
+                                                                                        96
+                                                                                    ],
+                                                                  "weight":  0.75,
+                                                                  "patch_scale_m":  512,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "bedrock",
+                                                                  "depth_range_m":  [
+                                                                                        96,
+                                                                                        512
+                                                                                    ],
+                                                                  "weight":  1,
+                                                                  "patch_scale_m":  2048,
+                                                                  "boundary":  true
+                                                              }
+                                                          ],
+                                          "surface_materials":  [
+                                                                    {
+                                                                        "block_id":  "podzol",
+                                                                        "weight":  1.8,
+                                                                        "patch_scale_m":  128,
+                                                                        "temperature_range":  [
+                                                                                                  -1,
+                                                                                                  -0.35
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.1,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  4000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.8
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "mycelium",
+                                                                        "weight":  0.3,
+                                                                        "patch_scale_m":  56,
+                                                                        "temperature_range":  [
+                                                                                                  -0.95,
+                                                                                                  -0.2
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.55,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  2500
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.6
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "grass_block",
+                                                                        "weight":  0.55,
+                                                                        "patch_scale_m":  144,
+                                                                        "temperature_range":  [
+                                                                                                  -0.7,
+                                                                                                  -0.3
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  3000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.45
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "gravel",
+                                                                        "weight":  0.72,
+                                                                        "patch_scale_m":  48,
+                                                                        "temperature_range":  [
+                                                                                                  -1,
+                                                                                                  0.2
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -0.1,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  900,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0.35,
+                                                                                            8
+                                                                                        ]
+                                                                    }
+                                                                ]
+                                      },
+                                      {
+                                          "cliff_scale":  1.15,
+                                          "erosion_scale":  0.7,
+                                          "id":  "arid",
+                                          "moisture_range":  [
+                                                                 -1.0,
+                                                                 -0.25
+                                                             ],
+                                          "priority":  20,
+                                          "relief_scale":  1.05,
+                                          "rock_block_id":  "andesite",
+                                          "soil_depth_m":  0.65,
+                                          "surface_block_id":  "sand",
+                                          "temperature_range":  [
+                                                                    0.15,
+                                                                    1.0
+                                                                ],
+                                          "rock_layers":  [
+                                                              {
+                                                                  "block_id":  "granite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        24
+                                                                                    ],
+                                                                  "weight":  0.48,
+                                                                  "patch_scale_m":  192,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "diorite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        30
+                                                                                    ],
+                                                                  "weight":  0.42,
+                                                                  "patch_scale_m":  224,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "andesite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        36
+                                                                                    ],
+                                                                  "weight":  0.62,
+                                                                  "patch_scale_m":  144,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobblestone",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        2
+                                                                                    ],
+                                                                  "weight":  0.35,
+                                                                  "patch_scale_m":  72,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "tuff",
+                                                                  "depth_range_m":  [
+                                                                                        4,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.55,
+                                                                  "patch_scale_m":  180,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "calcite",
+                                                                  "depth_range_m":  [
+                                                                                        6,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.18,
+                                                                  "patch_scale_m":  64,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "obsidian",
+                                                                  "depth_range_m":  [
+                                                                                        10,
+                                                                                        14
+                                                                                    ],
+                                                                  "weight":  0.045,
+                                                                  "patch_scale_m":  256,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobbled_deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        12,
+                                                                                        40
+                                                                                    ],
+                                                                  "weight":  0.4,
+                                                                  "patch_scale_m":  104,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        24,
+                                                                                        96
+                                                                                    ],
+                                                                  "weight":  0.75,
+                                                                  "patch_scale_m":  512,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "bedrock",
+                                                                  "depth_range_m":  [
+                                                                                        96,
+                                                                                        512
+                                                                                    ],
+                                                                  "weight":  1,
+                                                                  "patch_scale_m":  2048,
+                                                                  "boundary":  true
+                                                              }
+                                                          ],
+                                          "surface_materials":  [
+                                                                    {
+                                                                        "block_id":  "sand",
+                                                                        "weight":  2.4,
+                                                                        "patch_scale_m":  224,
+                                                                        "temperature_range":  [
+                                                                                                  0.2,
+                                                                                                  1
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -1,
+                                                                                               -0.25
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.75
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "red_sand",
+                                                                        "weight":  1.45,
+                                                                        "patch_scale_m":  192,
+                                                                        "temperature_range":  [
+                                                                                                  0.45,
+                                                                                                  1
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -1,
+                                                                                               -0.4
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.65
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "coarse_dirt",
+                                                                        "weight":  0.75,
+                                                                        "patch_scale_m":  64,
+                                                                        "temperature_range":  [
+                                                                                                  0.1,
+                                                                                                  1
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -1,
+                                                                                               -0.5
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.8
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "gravel",
+                                                                        "weight":  0.55,
+                                                                        "patch_scale_m":  88,
+                                                                        "temperature_range":  [
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -1,
+                                                                                               0.1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  250,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0.5,
+                                                                                            8
+                                                                                        ]
+                                                                    }
+                                                                ]
+                                      },
+                                      {
+                                          "cliff_scale":  1.0,
+                                          "erosion_scale":  1.0,
+                                          "id":  "temperate",
+                                          "moisture_range":  [
+                                                                 -0.25,
+                                                                 1.0
+                                                             ],
+                                          "priority":  10,
+                                          "relief_scale":  1.0,
+                                          "rock_block_id":  "diorite",
+                                          "soil_depth_m":  2.4,
+                                          "surface_block_id":  "dirt",
+                                          "temperature_range":  [
+                                                                    -0.55,
+                                                                    1.0
+                                                                ],
+                                          "rock_layers":  [
+                                                              {
+                                                                  "block_id":  "granite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        24
+                                                                                    ],
+                                                                  "weight":  0.48,
+                                                                  "patch_scale_m":  192,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "diorite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        30
+                                                                                    ],
+                                                                  "weight":  0.42,
+                                                                  "patch_scale_m":  224,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "andesite",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        36
+                                                                                    ],
+                                                                  "weight":  0.62,
+                                                                  "patch_scale_m":  144,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobblestone",
+                                                                  "depth_range_m":  [
+                                                                                        0,
+                                                                                        2
+                                                                                    ],
+                                                                  "weight":  0.35,
+                                                                  "patch_scale_m":  72,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "tuff",
+                                                                  "depth_range_m":  [
+                                                                                        4,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.55,
+                                                                  "patch_scale_m":  180,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "calcite",
+                                                                  "depth_range_m":  [
+                                                                                        6,
+                                                                                        22
+                                                                                    ],
+                                                                  "weight":  0.18,
+                                                                  "patch_scale_m":  64,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "obsidian",
+                                                                  "depth_range_m":  [
+                                                                                        10,
+                                                                                        14
+                                                                                    ],
+                                                                  "weight":  0.045,
+                                                                  "patch_scale_m":  256,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "cobbled_deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        12,
+                                                                                        40
+                                                                                    ],
+                                                                  "weight":  0.4,
+                                                                  "patch_scale_m":  104,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "deepslate",
+                                                                  "depth_range_m":  [
+                                                                                        24,
+                                                                                        96
+                                                                                    ],
+                                                                  "weight":  0.75,
+                                                                  "patch_scale_m":  512,
+                                                                  "boundary":  false
+                                                              },
+                                                              {
+                                                                  "block_id":  "bedrock",
+                                                                  "depth_range_m":  [
+                                                                                        96,
+                                                                                        512
+                                                                                    ],
+                                                                  "weight":  1,
+                                                                  "patch_scale_m":  2048,
+                                                                  "boundary":  true
+                                                              }
+                                                          ],
+                                          "surface_materials":  [
+                                                                    {
+                                                                        "block_id":  "grass_block",
+                                                                        "weight":  4,
+                                                                        "patch_scale_m":  72,
+                                                                        "temperature_range":  [
+                                                                                                  -0.45,
+                                                                                                  0.95
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -0.1,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.58
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "coarse_dirt",
+                                                                        "weight":  1.25,
+                                                                        "patch_scale_m":  56,
+                                                                        "temperature_range":  [
+                                                                                                  -0.1,
+                                                                                                  1
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               -1,
+                                                                                               -0.28
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  5000
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.75
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "podzol",
+                                                                        "weight":  1.2,
+                                                                        "patch_scale_m":  112,
+                                                                        "temperature_range":  [
+                                                                                                  -0.9,
+                                                                                                  0.15
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.2,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  3500
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.75
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "mycelium",
+                                                                        "weight":  0.16,
+                                                                        "patch_scale_m":  40,
+                                                                        "temperature_range":  [
+                                                                                                  -0.2,
+                                                                                                  0.7
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.62,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  2500
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.55
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "sand",
+                                                                        "weight":  0.9,
+                                                                        "patch_scale_m":  144,
+                                                                        "temperature_range":  [
+                                                                                                  -0.4,
+                                                                                                  0.85
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.3,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  48
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.14
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "gravel",
+                                                                        "weight":  0.82,
+                                                                        "patch_scale_m":  64,
+                                                                        "temperature_range":  [
+                                                                                                  -0.5,
+                                                                                                  0.9
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.25,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  220
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.22
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "clay",
+                                                                        "weight":  0.5,
+                                                                        "patch_scale_m":  36,
+                                                                        "temperature_range":  [
+                                                                                                  -0.35,
+                                                                                                  0.85
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.72,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  64
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.08
+                                                                                        ]
+                                                                    },
+                                                                    {
+                                                                        "block_id":  "mud",
+                                                                        "weight":  0.48,
+                                                                        "patch_scale_m":  44,
+                                                                        "temperature_range":  [
+                                                                                                  -0.35,
+                                                                                                  0.9
+                                                                                              ],
+                                                                        "moisture_range":  [
+                                                                                               0.78,
+                                                                                               1
+                                                                                           ],
+                                                                        "elevation_range_m":  [
+                                                                                                  -100,
+                                                                                                  96
+                                                                                              ],
+                                                                        "slope_range":  [
+                                                                                            0,
+                                                                                            0.15
+                                                                                        ]
+                                                                    }
+                                                                ]
+                                      }
+                                  ],
+                       "big_globe_fields":  {
+                                                "sea_level_m":  0,
+                                                "hilliness":  {
+                                                                  "min":  0,
+                                                                  "max":  1,
+                                                                  "exponent_scale":  4,
+                                                                  "base":  {
+                                                                               "layers":  [
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  4096,
+                                                                                                  "scale_z":  4096,
+                                                                                                  "amplitude":  0.5,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[0].salt",
+                                                                                                  "seed_salt":  16199842511247849411
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  2048,
+                                                                                                  "scale_z":  2048,
+                                                                                                  "amplitude":  0.25,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[1].salt",
+                                                                                                  "seed_salt":  18227357525028550288
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  1024,
+                                                                                                  "scale_z":  1024,
+                                                                                                  "amplitude":  0.125,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[2].salt",
+                                                                                                  "seed_salt":  8156858498543107462
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  512,
+                                                                                                  "scale_z":  512,
+                                                                                                  "amplitude":  0.0625,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[3].salt",
+                                                                                                  "seed_salt":  6732567716194958434
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  256,
+                                                                                                  "scale_z":  256,
+                                                                                                  "amplitude":  0.03125,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[4].salt",
+                                                                                                  "seed_salt":  11584211090248966373
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  128,
+                                                                                                  "scale_z":  128,
+                                                                                                  "amplitude":  0.015625,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[5].salt",
+                                                                                                  "seed_salt":  2237366198881289639
+                                                                                              },
+                                                                                              {
+                                                                                                  "type":  "cubic",
+                                                                                                  "scale_x":  64,
+                                                                                                  "scale_z":  64,
+                                                                                                  "amplitude":  0.0078125,
+                                                                                                  "seed_path":  "dimensions.minecraft:overworld.generator.value.height.hilliness.inputs.base.layers[6].salt",
+                                                                                                  "seed_salt":  1473701877421731492
+                                                                                              }
+                                                                                          ]
+                                                                           }
+                                                              },
+                                                "cliffiness":  {
+                                                                   "min":  0,
+                                                                   "max":  1,
+                                                                   "exponent_scale":  4,
+                                                                   "base":  {
+                                                                                "layers":  [
+                                                                                               {
+                                                                                                   "type":  "cubic",
+                                                                                                   "scale_x":  1024,
+                                                                                                   "scale_z":  1024,
+                                                                                                   "amplitude":  0.5,
+                                                                                                   "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.cliffiness.inputs.base.layers[0].salt",
+                                                                                                   "seed_salt":  7654939953024367552
+                                                                                               },
+                                                                                               {
+                                                                                                   "type":  "cubic",
+                                                                                                   "scale_x":  512,
+                                                                                                   "scale_z":  512,
+                                                                                                   "amplitude":  0.25,
+                                                                                                   "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.cliffiness.inputs.base.layers[1].salt",
+                                                                                                   "seed_salt":  9728299048192274765
+                                                                                               },
+                                                                                               {
+                                                                                                   "type":  "cubic",
+                                                                                                   "scale_x":  256,
+                                                                                                   "scale_z":  256,
+                                                                                                   "amplitude":  0.125,
+                                                                                                   "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.cliffiness.inputs.base.layers[2].salt",
+                                                                                                   "seed_salt":  14967974351862161329
+                                                                                               },
+                                                                                               {
+                                                                                                   "type":  "cubic",
+                                                                                                   "scale_x":  128,
+                                                                                                   "scale_z":  128,
+                                                                                                   "amplitude":  0.0625,
+                                                                                                   "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.cliffiness.inputs.base.layers[3].salt",
+                                                                                                   "seed_salt":  11133007116383037086
+                                                                                               },
+                                                                                               {
+                                                                                                   "type":  "cubic",
+                                                                                                   "scale_x":  64,
+                                                                                                   "scale_z":  64,
+                                                                                                   "amplitude":  0.03125,
+                                                                                                   "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.cliffiness.inputs.base.layers[4].salt",
+                                                                                                   "seed_salt":  17210662076638683251
+                                                                                               }
+                                                                                           ]
+                                                                            }
+                                                               },
+                                                "cliff_scale_m":  128,
+                                                "shelf_height":  {
+                                                                     "layer1":  {
+                                                                                    "layers":  [
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  512,
+                                                                                                       "scale_z":  512,
+                                                                                                       "amplitude":  0.5,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer1.layers[0].salt",
+                                                                                                       "seed_salt":  4944782558972095073
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  256,
+                                                                                                       "scale_z":  256,
+                                                                                                       "amplitude":  0.25,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer1.layers[1].salt",
+                                                                                                       "seed_salt":  3788091904145470109
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  128,
+                                                                                                       "scale_z":  128,
+                                                                                                       "amplitude":  0.125,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer1.layers[2].salt",
+                                                                                                       "seed_salt":  14977660553043693406
+                                                                                                   }
+                                                                                               ]
+                                                                                },
+                                                                     "layer2":  {
+                                                                                    "layers":  [
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  256,
+                                                                                                       "scale_z":  256,
+                                                                                                       "amplitude":  0.5,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer2.layers[0].salt",
+                                                                                                       "seed_salt":  1793295164726925626
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  128,
+                                                                                                       "scale_z":  128,
+                                                                                                       "amplitude":  0.25,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer2.layers[1].salt",
+                                                                                                       "seed_salt":  15765019480434995709
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  64,
+                                                                                                       "scale_z":  64,
+                                                                                                       "amplitude":  0.125,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer2.layers[2].salt",
+                                                                                                       "seed_salt":  16359196000856503071
+                                                                                                   }
+                                                                                               ]
+                                                                                },
+                                                                     "layer3":  {
+                                                                                    "layers":  [
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  128,
+                                                                                                       "scale_z":  128,
+                                                                                                       "amplitude":  0.5,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer3.layers[0].salt",
+                                                                                                       "seed_salt":  10422583072260934352
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  64,
+                                                                                                       "scale_z":  64,
+                                                                                                       "amplitude":  0.25,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer3.layers[1].salt",
+                                                                                                       "seed_salt":  12814646458658438807
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  32,
+                                                                                                       "scale_z":  32,
+                                                                                                       "amplitude":  0.125,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer3.layers[2].salt",
+                                                                                                       "seed_salt":  17885027300323217901
+                                                                                                   }
+                                                                                               ]
+                                                                                },
+                                                                     "layer4":  {
+                                                                                    "layers":  [
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  64,
+                                                                                                       "scale_z":  64,
+                                                                                                       "amplitude":  0.5,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer4.layers[0].salt",
+                                                                                                       "seed_salt":  15054741153075964672
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  32,
+                                                                                                       "scale_z":  32,
+                                                                                                       "amplitude":  0.25,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer4.layers[1].salt",
+                                                                                                       "seed_salt":  12293867026419971115
+                                                                                                   },
+                                                                                                   {
+                                                                                                       "type":  "smooth",
+                                                                                                       "scale_x":  16,
+                                                                                                       "scale_z":  16,
+                                                                                                       "amplitude":  0.125,
+                                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.height.cliffs.shelf_height.inputs.layer4.layers[2].salt",
+                                                                                                       "seed_salt":  16531954892853302651
+                                                                                                   }
+                                                                                               ]
+                                                                                },
+                                                                     "curve_normalization":  0.875
+                                                                 },
+                                                "erosion":  [
+                                                                {
+                                                                    "amplitude":  512,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  4096,
+                                                                                                    "scale_z":  4096,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[0].salt",
+                                                                                                    "seed_salt":  5099987496779673640
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  2048,
+                                                                                                    "scale_z":  2048,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[1].salt",
+                                                                                                    "seed_salt":  16152374395103203667
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  1024,
+                                                                                                    "scale_z":  1024,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[2].salt",
+                                                                                                    "seed_salt":  11820142051712714144
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  512,
+                                                                                                    "scale_z":  512,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[3].salt",
+                                                                                                    "seed_salt":  5404085946352249370
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  256,
+                                                                                                    "scale_z":  256,
+                                                                                                    "amplitude":  0.03125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[4].salt",
+                                                                                                    "seed_salt":  10970649038556672964
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.015625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[5].salt",
+                                                                                                    "seed_salt":  7896996804014008817
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.0078125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[0].grid.layers[6].salt",
+                                                                                                    "seed_salt":  820692971720747993
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  -256,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  2048,
+                                                                                                    "scale_z":  2048,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[0].salt",
+                                                                                                    "seed_salt":  3941419959950940087
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  1024,
+                                                                                                    "scale_z":  1024,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[1].salt",
+                                                                                                    "seed_salt":  15288861031252211047
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  512,
+                                                                                                    "scale_z":  512,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[2].salt",
+                                                                                                    "seed_salt":  17951502480468989759
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  256,
+                                                                                                    "scale_z":  256,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[3].salt",
+                                                                                                    "seed_salt":  10469047334469321269
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.03125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[4].salt",
+                                                                                                    "seed_salt":  14085026814649135541
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.015625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[1].grid.layers[5].salt",
+                                                                                                    "seed_salt":  16990709429082387727
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  128,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  1024,
+                                                                                                    "scale_z":  1024,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[0].salt",
+                                                                                                    "seed_salt":  16825118217977703719
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  512,
+                                                                                                    "scale_z":  512,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[1].salt",
+                                                                                                    "seed_salt":  9028492453300517080
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  256,
+                                                                                                    "scale_z":  256,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[2].salt",
+                                                                                                    "seed_salt":  480307758946164579
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[3].salt",
+                                                                                                    "seed_salt":  9559839765771498143
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.03125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[4].salt",
+                                                                                                    "seed_salt":  16628944839529190544
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.015625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[2].grid.layers[5].salt",
+                                                                                                    "seed_salt":  3617776484500740474
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  -64,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  512,
+                                                                                                    "scale_z":  512,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[3].grid.layers[0].salt",
+                                                                                                    "seed_salt":  18335436563944453567
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  256,
+                                                                                                    "scale_z":  256,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[3].grid.layers[1].salt",
+                                                                                                    "seed_salt":  13102146775980817646
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[3].grid.layers[2].salt",
+                                                                                                    "seed_salt":  7326312048987037425
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[3].grid.layers[3].salt",
+                                                                                                    "seed_salt":  10442227152190598948
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.03125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[3].grid.layers[4].salt",
+                                                                                                    "seed_salt":  2201592371184005736
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  32,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  256,
+                                                                                                    "scale_z":  256,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[4].grid.layers[0].salt",
+                                                                                                    "seed_salt":  2247739195319579430
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[4].grid.layers[1].salt",
+                                                                                                    "seed_salt":  8049528230334164136
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[4].grid.layers[2].salt",
+                                                                                                    "seed_salt":  15203080551419875839
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[4].grid.layers[3].salt",
+                                                                                                    "seed_salt":  3523387936148648120
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  16,
+                                                                                                    "scale_z":  16,
+                                                                                                    "amplitude":  0.03125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[4].grid.layers[4].salt",
+                                                                                                    "seed_salt":  10275897724161385544
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  -16,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  128,
+                                                                                                    "scale_z":  128,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[5].grid.layers[0].salt",
+                                                                                                    "seed_salt":  6072520704483223034
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[5].grid.layers[1].salt",
+                                                                                                    "seed_salt":  5302060061994448921
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[5].grid.layers[2].salt",
+                                                                                                    "seed_salt":  6508032533764132890
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  16,
+                                                                                                    "scale_z":  16,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[5].grid.layers[3].salt",
+                                                                                                    "seed_salt":  12716084331644664447
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  8,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  64,
+                                                                                                    "scale_z":  64,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[6].grid.layers[0].salt",
+                                                                                                    "seed_salt":  2196043001499689115
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[6].grid.layers[1].salt",
+                                                                                                    "seed_salt":  2071996316310724026
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  16,
+                                                                                                    "scale_z":  16,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[6].grid.layers[2].salt",
+                                                                                                    "seed_salt":  6221579185247288344
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  8,
+                                                                                                    "scale_z":  8,
+                                                                                                    "amplitude":  0.0625,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[6].grid.layers[3].salt",
+                                                                                                    "seed_salt":  13848985052957370256
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  -4,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  32,
+                                                                                                    "scale_z":  32,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[7].grid.layers[0].salt",
+                                                                                                    "seed_salt":  14255996461370512536
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  16,
+                                                                                                    "scale_z":  16,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[7].grid.layers[1].salt",
+                                                                                                    "seed_salt":  8271973416268531570
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  8,
+                                                                                                    "scale_z":  8,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[7].grid.layers[2].salt",
+                                                                                                    "seed_salt":  14535308660605891963
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                },
+                                                                {
+                                                                    "amplitude":  2,
+                                                                    "grid":  {
+                                                                                 "layers":  [
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  16,
+                                                                                                    "scale_z":  16,
+                                                                                                    "amplitude":  0.5,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[8].grid.layers[0].salt",
+                                                                                                    "seed_salt":  11660050432842078091
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  8,
+                                                                                                    "scale_z":  8,
+                                                                                                    "amplitude":  0.25,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[8].grid.layers[1].salt",
+                                                                                                    "seed_salt":  12427555271220419500
+                                                                                                },
+                                                                                                {
+                                                                                                    "type":  "smooth",
+                                                                                                    "scale_x":  4,
+                                                                                                    "scale_z":  4,
+                                                                                                    "amplitude":  0.125,
+                                                                                                    "seed_path":  "dimensions.minecraft:overworld.generator.value.height.erosion[8].grid.layers[2].salt",
+                                                                                                    "seed_salt":  13407353801662590585
+                                                                                                }
+                                                                                            ]
+                                                                             }
+                                                                }
+                                                            ],
+                                                "temperature":  {
+                                                                    "layers":  [
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  2048,
+                                                                                       "scale_z":  2048,
+                                                                                       "amplitude":  1,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[0].salt",
+                                                                                       "seed_salt":  4239762658863396804
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  1024,
+                                                                                       "scale_z":  1024,
+                                                                                       "amplitude":  0.5,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[1].salt",
+                                                                                       "seed_salt":  16869130076251797262
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  512,
+                                                                                       "scale_z":  512,
+                                                                                       "amplitude":  0.25,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[2].salt",
+                                                                                       "seed_salt":  9006246778970748510
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  256,
+                                                                                       "scale_z":  256,
+                                                                                       "amplitude":  0.125,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[3].salt",
+                                                                                       "seed_salt":  2952454481077346123
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  128,
+                                                                                       "scale_z":  128,
+                                                                                       "amplitude":  0.0625,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[4].salt",
+                                                                                       "seed_salt":  16766270803882190233
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  64,
+                                                                                       "scale_z":  64,
+                                                                                       "amplitude":  0.03125,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[5].salt",
+                                                                                       "seed_salt":  13529678685605506782
+                                                                                   },
+                                                                                   {
+                                                                                       "type":  "cubic",
+                                                                                       "scale_x":  32,
+                                                                                       "scale_z":  32,
+                                                                                       "amplitude":  0.015625,
+                                                                                       "seed_path":  "dimensions.minecraft:overworld.generator.value.temperature.noise.layers[6].salt",
+                                                                                       "seed_salt":  3177230369952732660
+                                                                                   }
+                                                                               ]
+                                                                },
+                                                "temperature_height_lapse_per_m":  0.001953125,
+                                                "snow_height":  {
+                                                                    "offset_m":  -2,
+                                                                    "height_scale":  0.015625,
+                                                                    "temperature_scale":  -4,
+                                                                    "sea_level_blend_distance_m":  32
+                                                                }
+                                            },
+                       "chunk_size_cells":  128,
+                       "cliff_strength":  1.0,
+                       "erosion_strength":  1.0,
+                       "height_amplitude_m":  52.0,
+                       "kind":  "natural_terrain",
+                       "seed":  1796047117786796100
+                   },
+    "gravity_m_s2":  null,
+    "id":  "natural-terrain-1796047117786796100",
+    "metadata":  {
+                     "chunk_size_cells":  128,
+                     "generation":  "natural_terrain",
+                     "generator":  "multi_scale_domain_warped_heightfield",
+                     "grid_cell_size_m":  1.0,
+                     "materials":  [
+                                       "dirt",
+                                       "coarse_dirt",
+                                       "sand",
+                                       "gravel",
+                                       "clay",
+                                       "snow",
+                                       "stone",
+                                       "granite",
+                                       "diorite",
+                                       "andesite",
+                                       "bedrock"
+                                   ]
+                 },
+    "name":  "Natural Terrain",
+    "objects":  [
+
+                ],
+    "preview_asset":  null,
+    "regions":  [
+
+                ],
+    "schema_version":  1
 }

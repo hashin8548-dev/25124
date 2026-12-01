@@ -2559,22 +2559,25 @@ fn handle_world_selection(
     selected.paths.project_root = project_root.clone();
     apply_user_preferences(&mut selected, &menu_state.preferences);
 
-    let selected_state =
-        match WorldStateFile::load_or_default(&selected.paths.world_state, &selected.world.id) {
-            Ok(state) => state,
-            Err(error) => {
-                error!(
-                    "Could not load save state for world '{}': {error:#}",
-                    selected.world.id
-                );
-                feedback.message = format!(
-                    "Could not load the save for '{}'. Check the application log for details.",
-                    selected.world.name
-                );
-                feedback.tone = MenuFeedbackTone::Notice;
-                return;
-            }
-        };
+    let selected_state = match WorldStateFile::load_or_default_with_grid(
+        &selected.paths.world_state,
+        &selected.world.id,
+        selected.engine.grid.cell_size_world_units,
+    ) {
+        Ok(state) => state,
+        Err(error) => {
+            error!(
+                "Could not load save state for world '{}': {error:#}",
+                selected.world.id
+            );
+            feedback.message = format!(
+                "Could not load the save for '{}'. Check the application log for details.",
+                selected.world.name
+            );
+            feedback.tone = MenuFeedbackTone::Notice;
+            return;
+        }
+    };
 
     if let Err(error) =
         remember_world_manifest(&project_root, &selection.0, &mut menu_state.preferences)
@@ -2635,9 +2638,9 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
         "metadata": {
             "generation": "natural_terrain",
             "generator": "multi_scale_domain_warped_heightfield",
-            "grid_cell_size_m": 0.25,
+            "grid_cell_size_m": 1.0,
             "chunk_size_cells": 128,
-            "materials": ["dirt", "stone"]
+            "materials": ["dirt", "coarse_dirt", "sand", "gravel", "clay", "snow", "stone", "granite", "diorite", "andesite", "bedrock"]
         },
         "gravity_m_s2": null,
         "generation": {
@@ -2653,8 +2656,8 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
                     "erosion_scale": 1.25,
                     "cliff_scale": 1.35,
                     "soil_depth_m": 0.4,
-                    "surface_block_id": "dirt",
-                    "rock_block_id": "stone"
+                    "surface_block_id": "snow",
+                    "rock_block_id": "granite"
                 },
                 {
                     "id": "arid",
@@ -2665,8 +2668,8 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
                     "erosion_scale": 0.7,
                     "cliff_scale": 1.15,
                     "soil_depth_m": 0.65,
-                    "surface_block_id": "dirt",
-                    "rock_block_id": "stone"
+                    "surface_block_id": "sand",
+                    "rock_block_id": "andesite"
                 },
                 {
                     "id": "temperate",
@@ -2678,7 +2681,7 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
                     "cliff_scale": 1.0,
                     "soil_depth_m": 2.4,
                     "surface_block_id": "dirt",
-                    "rock_block_id": "stone"
+                    "rock_block_id": "diorite"
                 }
             ],
             "chunk_size_cells": 128,
@@ -2770,16 +2773,19 @@ fn handle_create_world(
     selected.engine.camera.pitch_degrees = -50.0;
     apply_user_preferences(&mut selected, &menu_state.preferences);
 
-    let selected_state =
-        match WorldStateFile::load_or_default(&selected.paths.world_state, &selected.world.id) {
-            Ok(state) => state,
-            Err(error) => {
-                error!("Could not initialize save state for generated world: {error:#}");
-                feedback.message = "Could not initialize the new world's save state.".to_owned();
-                feedback.tone = MenuFeedbackTone::Notice;
-                return;
-            }
-        };
+    let selected_state = match WorldStateFile::load_or_default_with_grid(
+        &selected.paths.world_state,
+        &selected.world.id,
+        selected.engine.grid.cell_size_world_units,
+    ) {
+        Ok(state) => state,
+        Err(error) => {
+            error!("Could not initialize save state for generated world: {error:#}");
+            feedback.message = "Could not initialize the new world's save state.".to_owned();
+            feedback.tone = MenuFeedbackTone::Notice;
+            return;
+        }
+    };
 
     if let Err(error) =
         remember_world_manifest(&project_root, &manifest_path, &mut menu_state.preferences)

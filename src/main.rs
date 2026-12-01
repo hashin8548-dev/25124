@@ -48,7 +48,11 @@ fn run() -> Result<()> {
         // save file until the user explicitly selects it in the library.
         WorldStateFile::new(config.world.id.clone())
     } else {
-        let state = WorldStateFile::load_or_default(&config.paths.world_state, &config.world.id)?;
+        let state = WorldStateFile::load_or_default_with_grid(
+            &config.paths.world_state,
+            &config.world.id,
+            config.engine.grid.cell_size_world_units,
+        )?;
         report_saved_state_compatibility(&config, &state);
         state
     };

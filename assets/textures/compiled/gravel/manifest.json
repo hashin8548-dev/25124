@@ -1,0 +1,51 @@
+{
+  "block_id": "gravel",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "255 - oldPBR normal alpha; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 9,
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/gravel.png",
+    "normal": "textures/block/gravel_n.png",
+    "specular": "textures/block/gravel_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "a76dca6c3d76bc02:3596415",
+    "normal": "693b54ec81492169:7040393",
+    "specular": "d9e5c245c90cfcab:130315"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/gravel.png",
+    "fallback_color_srgba": [
+      0.42,
+      0.43,
+      0.42,
+      1
+    ],
+    "normal": "textures/block/gravel_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.06,
+    "parallax_layers": 12,
+    "parallax_relief_steps": 12,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/gravel_s.png",
+    "texture_scale_m": 1.0
+  }
+}

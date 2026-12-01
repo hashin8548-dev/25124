@@ -1,59 +1,697 @@
 {
-  "schema_version": 1,
-  "blocks": {
-    "dirt": {
-      "behavior": "granular",
-      "material": "dirt",
-      "mass_per_placement": 0.25,
-      "height_per_placement_m": 0.175,
-      "angle_of_repose_degrees": 35,
-      "mobility": 1,
-      "textures": {
-        "albedo": "textures/block/dirt.png",
-        "normal": "textures/block/dirt_n.png",
-        "specular": "textures/block/dirt_s.png",
-        "texture_scale_m": 0.8,
-        "parallax_depth_scale": 0.08,
-        "parallax_layers": 12,
-        "pbr_format": "old_pbr",
-        "normal_map_y_flip": false,
-        "fallback_color_srgba": [
-          0.36,
-          0.24,
-          0.14,
-          1
-        ],
-        "parallax_relief_steps": 12
-      }
-    },
-    "stone": {
-      "behavior": "solid",
-      "material": "stone",
-      "mass_per_placement": 0.25,
-      "height_per_placement_m": 0.25,
-      "angle_of_repose_degrees": 90,
-      "mobility": 0,
-      "textures": {
-        "albedo": "textures/block/stone.png",
-        "normal": "textures/block/stone_n.png",
-        "specular": "textures/block/stone_s.png",
-        "texture_scale_m": 1,
-        "parallax_depth_scale": 0.07,
-        "parallax_layers": 10,
-        "pbr_format": "old_pbr",
-        "normal_map_y_flip": false,
-        "fallback_color_srgba": [
-          0.32,
-          0.33,
-          0.34,
-          1
-        ],
-        "parallax_relief_steps": 10
-      }
-    }
-  },
-  "selection_order": [
-    "dirt",
-    "stone"
-  ]
+    "schema_version":  1,
+    "blocks":  {
+                   "dirt":  {
+                                "behavior":  "granular",
+                                "material":  "dirt",
+                                "mass_per_placement":  4.0,
+                                "height_per_placement_m":  0.175,
+                                "angle_of_repose_degrees":  35,
+                                "mobility":  1,
+                                "textures":  {
+                                                 "albedo":  "textures/block/dirt.png",
+                                                 "normal":  "textures/block/dirt_n.png",
+                                                 "specular":  "textures/block/dirt_s.png",
+                                                 "texture_scale_m":  0.8,
+                                                 "parallax_depth_scale":  0.08,
+                                                 "parallax_layers":  12,
+                                                 "pbr_format":  "old_pbr",
+                                                 "normal_map_y_flip":  false,
+                                                 "fallback_color_srgba":  [
+                                                                              0.36,
+                                                                              0.24,
+                                                                              0.14,
+                                                                              1
+                                                                          ],
+                                                 "parallax_relief_steps":  12
+                                             }
+                            },
+                   "coarse_dirt":  {
+                                       "behavior":  "granular",
+                                       "material":  "dirt",
+                                       "mass_per_placement":  4.0,
+                                       "height_per_placement_m":  0.175,
+                                       "angle_of_repose_degrees":  36,
+                                       "mobility":  0.85,
+                                       "textures":  {
+                                                        "albedo":  "textures/block/coarse_dirt.png",
+                                                        "normal":  "textures/block/coarse_dirt_n.png",
+                                                        "specular":  "textures/block/coarse_dirt_s.png",
+                                                        "texture_scale_m":  1.0,
+                                                        "parallax_depth_scale":  0.07,
+                                                        "parallax_layers":  12,
+                                                        "pbr_format":  "old_pbr",
+                                                        "normal_map_y_flip":  false,
+                                                        "fallback_color_srgba":  [
+                                                                                     0.32,
+                                                                                     0.21,
+                                                                                     0.12,
+                                                                                     1
+                                                                                 ],
+                                                        "parallax_relief_steps":  12
+                                                    },
+                                       "terrain":  {
+                                                       "category":  "soil",
+                                                       "generation_role":  "surface",
+                                                       "placement":  "both"
+                                                   }
+                                   },
+                   "sand":  {
+                                "behavior":  "granular",
+                                "material":  "dirt",
+                                "mass_per_placement":  4.0,
+                                "height_per_placement_m":  0.175,
+                                "angle_of_repose_degrees":  34,
+                                "mobility":  1.0,
+                                "textures":  {
+                                                 "albedo":  "textures/block/sand.png",
+                                                 "normal":  "textures/block/sand_n.png",
+                                                 "specular":  "textures/block/sand_s.png",
+                                                 "texture_scale_m":  1.0,
+                                                 "parallax_depth_scale":  0.05,
+                                                 "parallax_layers":  12,
+                                                 "pbr_format":  "old_pbr",
+                                                 "normal_map_y_flip":  false,
+                                                 "fallback_color_srgba":  [
+                                                                              0.76,
+                                                                              0.69,
+                                                                              0.47,
+                                                                              1
+                                                                          ],
+                                                 "parallax_relief_steps":  12
+                                             },
+                                "terrain":  {
+                                                "category":  "sediment",
+                                                "generation_role":  "surface",
+                                                "placement":  "both"
+                                            }
+                            },
+                   "gravel":  {
+                                  "behavior":  "granular",
+                                  "material":  "dirt",
+                                  "mass_per_placement":  4.0,
+                                  "height_per_placement_m":  0.175,
+                                  "angle_of_repose_degrees":  40,
+                                  "mobility":  0.7,
+                                  "textures":  {
+                                                   "albedo":  "textures/block/gravel.png",
+                                                   "normal":  "textures/block/gravel_n.png",
+                                                   "specular":  "textures/block/gravel_s.png",
+                                                   "texture_scale_m":  1.0,
+                                                   "parallax_depth_scale":  0.06,
+                                                   "parallax_layers":  12,
+                                                   "pbr_format":  "old_pbr",
+                                                   "normal_map_y_flip":  false,
+                                                   "fallback_color_srgba":  [
+                                                                                0.42,
+                                                                                0.43,
+                                                                                0.42,
+                                                                                1
+                                                                            ],
+                                                   "parallax_relief_steps":  12
+                                               },
+                                  "terrain":  {
+                                                  "category":  "sediment",
+                                                  "generation_role":  "surface",
+                                                  "placement":  "both"
+                                              }
+                              },
+                   "clay":  {
+                                "behavior":  "granular",
+                                "material":  "dirt",
+                                "mass_per_placement":  4.0,
+                                "height_per_placement_m":  0.175,
+                                "angle_of_repose_degrees":  42,
+                                "mobility":  0.45,
+                                "textures":  {
+                                                 "albedo":  "textures/block/clay.png",
+                                                 "normal":  "textures/block/clay_n.png",
+                                                 "specular":  "textures/block/clay_s.png",
+                                                 "texture_scale_m":  1.0,
+                                                 "parallax_depth_scale":  0.05,
+                                                 "parallax_layers":  12,
+                                                 "pbr_format":  "old_pbr",
+                                                 "normal_map_y_flip":  false,
+                                                 "fallback_color_srgba":  [
+                                                                              0.57,
+                                                                              0.38,
+                                                                              0.30,
+                                                                              1
+                                                                          ],
+                                                 "parallax_relief_steps":  12
+                                             },
+                                "terrain":  {
+                                                "category":  "sediment",
+                                                "generation_role":  "surface",
+                                                "placement":  "both"
+                                            }
+                            },
+                   "mud":  {
+                               "behavior":  "granular",
+                               "material":  "dirt",
+                               "mass_per_placement":  4.0,
+                               "height_per_placement_m":  0.175,
+                               "angle_of_repose_degrees":  44,
+                               "mobility":  0.35,
+                               "textures":  {
+                                                "albedo":  "textures/block/dirt.png",
+                                                "normal":  "textures/block/dirt_n.png",
+                                                "specular":  "textures/block/dirt_s.png",
+                                                "texture_scale_m":  0.8,
+                                                "parallax_depth_scale":  0.045,
+                                                "parallax_layers":  12,
+                                                "pbr_format":  "old_pbr",
+                                                "normal_map_y_flip":  false,
+                                                "fallback_color_srgba":  [
+                                                                             0.27,
+                                                                             0.19,
+                                                                             0.13,
+                                                                             1
+                                                                         ],
+                                                "parallax_relief_steps":  12
+                                            },
+                               "terrain":  {
+                                               "category":  "sediment",
+                                               "generation_role":  "surface",
+                                               "placement":  "generated_only"
+                                           }
+                           },
+                   "snow":  {
+                                "behavior":  "granular",
+                                "material":  "dirt",
+                                "mass_per_placement":  4.0,
+                                "height_per_placement_m":  0.25,
+                                "angle_of_repose_degrees":  35,
+                                "mobility":  1.0,
+                                "textures":  {
+                                                 "albedo":  "textures/block/snow.png",
+                                                 "normal":  "textures/block/snow_n.png",
+                                                 "specular":  "textures/block/snow_s.png",
+                                                 "texture_scale_m":  1.0,
+                                                 "parallax_depth_scale":  0.025,
+                                                 "parallax_layers":  10,
+                                                 "pbr_format":  "old_pbr",
+                                                 "normal_map_y_flip":  false,
+                                                 "fallback_color_srgba":  [
+                                                                              0.86,
+                                                                              0.90,
+                                                                              0.96,
+                                                                              1
+                                                                          ],
+                                                 "parallax_relief_steps":  10
+                                             }
+                            },
+                   "stone":  {
+                                 "behavior":  "solid",
+                                 "material":  "stone",
+                                 "mass_per_placement":  4.0,
+                                 "height_per_placement_m":  0.25,
+                                 "angle_of_repose_degrees":  90,
+                                 "mobility":  0,
+                                 "textures":  {
+                                                  "albedo":  "textures/block/stone.png",
+                                                  "normal":  "textures/block/stone_n.png",
+                                                  "specular":  "textures/block/stone_s.png",
+                                                  "texture_scale_m":  1,
+                                                  "parallax_depth_scale":  0.07,
+                                                  "parallax_layers":  10,
+                                                  "pbr_format":  "old_pbr",
+                                                  "normal_map_y_flip":  false,
+                                                  "fallback_color_srgba":  [
+                                                                               0.32,
+                                                                               0.33,
+                                                                               0.34,
+                                                                               1
+                                                                           ],
+                                                  "parallax_relief_steps":  10
+                                              }
+                             },
+                   "granite":  {
+                                   "behavior":  "solid",
+                                   "material":  "stone",
+                                   "mass_per_placement":  4.0,
+                                   "height_per_placement_m":  0.25,
+                                   "angle_of_repose_degrees":  90,
+                                   "mobility":  0,
+                                   "textures":  {
+                                                    "albedo":  "textures/block/granite.png",
+                                                    "normal":  "textures/block/granite_n.png",
+                                                    "specular":  "textures/block/granite_s.png",
+                                                    "texture_scale_m":  1.0,
+                                                    "parallax_depth_scale":  0.07,
+                                                    "parallax_layers":  10,
+                                                    "pbr_format":  "old_pbr",
+                                                    "normal_map_y_flip":  false,
+                                                    "fallback_color_srgba":  [
+                                                                                 0.43,
+                                                                                 0.31,
+                                                                                 0.28,
+                                                                                 1
+                                                                             ],
+                                                    "parallax_relief_steps":  10
+                                                },
+                                   "terrain":  {
+                                                   "category":  "rock",
+                                                   "generation_role":  "rock",
+                                                   "placement":  "both"
+                                               }
+                               },
+                   "diorite":  {
+                                   "behavior":  "solid",
+                                   "material":  "stone",
+                                   "mass_per_placement":  4.0,
+                                   "height_per_placement_m":  0.25,
+                                   "angle_of_repose_degrees":  90,
+                                   "mobility":  0,
+                                   "textures":  {
+                                                    "albedo":  "textures/block/diorite.png",
+                                                    "normal":  "textures/block/diorite_n.png",
+                                                    "specular":  "textures/block/diorite_s.png",
+                                                    "texture_scale_m":  1.0,
+                                                    "parallax_depth_scale":  0.07,
+                                                    "parallax_layers":  10,
+                                                    "pbr_format":  "old_pbr",
+                                                    "normal_map_y_flip":  false,
+                                                    "fallback_color_srgba":  [
+                                                                                 0.68,
+                                                                                 0.67,
+                                                                                 0.63,
+                                                                                 1
+                                                                             ],
+                                                    "parallax_relief_steps":  10
+                                                },
+                                   "terrain":  {
+                                                   "category":  "rock",
+                                                   "generation_role":  "rock",
+                                                   "placement":  "both"
+                                               }
+                               },
+                   "andesite":  {
+                                    "behavior":  "solid",
+                                    "material":  "stone",
+                                    "mass_per_placement":  4.0,
+                                    "height_per_placement_m":  0.25,
+                                    "angle_of_repose_degrees":  90,
+                                    "mobility":  0,
+                                    "textures":  {
+                                                     "albedo":  "textures/block/andesite.png",
+                                                     "normal":  "textures/block/andesite_n.png",
+                                                     "specular":  "textures/block/andesite_s.png",
+                                                     "texture_scale_m":  1.0,
+                                                     "parallax_depth_scale":  0.07,
+                                                     "parallax_layers":  10,
+                                                     "pbr_format":  "old_pbr",
+                                                     "normal_map_y_flip":  false,
+                                                     "fallback_color_srgba":  [
+                                                                                  0.43,
+                                                                                  0.45,
+                                                                                  0.45,
+                                                                                  1
+                                                                              ],
+                                                     "parallax_relief_steps":  10
+                                                 },
+                                    "terrain":  {
+                                                    "category":  "rock",
+                                                    "generation_role":  "rock",
+                                                    "placement":  "both"
+                                                }
+                                },
+                   "bedrock":  {
+                                   "behavior":  "solid",
+                                   "material":  "stone",
+                                   "mass_per_placement":  4.0,
+                                   "height_per_placement_m":  0.25,
+                                   "angle_of_repose_degrees":  90,
+                                   "mobility":  0,
+                                   "textures":  {
+                                                    "albedo":  "textures/block/bedrock.png",
+                                                    "normal":  "textures/block/bedrock_n.png",
+                                                    "specular":  "textures/block/bedrock_s.png",
+                                                    "texture_scale_m":  1.0,
+                                                    "parallax_depth_scale":  0.07,
+                                                    "parallax_layers":  10,
+                                                    "pbr_format":  "old_pbr",
+                                                    "normal_map_y_flip":  false,
+                                                    "fallback_color_srgba":  [
+                                                                                 0.14,
+                                                                                 0.14,
+                                                                                 0.15,
+                                                                                 1
+                                                                             ],
+                                                    "parallax_relief_steps":  10
+                                                },
+                                   "terrain":  {
+                                                   "category":  "boundary",
+                                                   "generation_role":  "boundary",
+                                                   "placement":  "both"
+                                               }
+                               },
+                   "grass_block":  {
+                                       "behavior":  "granular",
+                                       "material":  "dirt",
+                                       "mass_per_placement":  4,
+                                       "height_per_placement_m":  0.175,
+                                       "angle_of_repose_degrees":  36,
+                                       "mobility":  0.8,
+                                       "textures":  {
+                                                        "albedo":  "textures/block/grass_block_top.png",
+                                                        "normal":  "textures/block/grass_block_top_n.png",
+                                                        "specular":  "textures/block/grass_block_top_s.png",
+                                                        "texture_scale_m":  1,
+                                                        "parallax_depth_scale":  0.055,
+                                                        "parallax_layers":  12,
+                                                        "pbr_format":  "old_pbr",
+                                                        "normal_map_y_flip":  false,
+                                                        "fallback_color_srgba":  [
+                                                                                     0.32,
+                                                                                     0.48,
+                                                                                     0.21,
+                                                                                     1
+                                                                                 ],
+                                                        "parallax_relief_steps":  12,
+                                                        "face_variants":  {
+                                                                              "top":  {
+                                                                                          "albedo":  "textures/block/grass_block_top.png",
+                                                                                          "normal":  "textures/block/grass_block_top_n.png",
+                                                                                          "specular":  "textures/block/grass_block_top_s.png"
+                                                                                      },
+                                                                              "side":  {
+                                                                                           "albedo":  "textures/block/grass_block_side.png",
+                                                                                           "normal":  "textures/block/grass_block_side_n.png",
+                                                                                           "specular":  "textures/block/grass_block_side_s.png"
+                                                                                       }
+                                                                          }
+                                                    },
+                                       "terrain":  {
+                                                       "category":  "soil",
+                                                       "generation_role":  "surface",
+                                                       "placement":  "both"
+                                                   }
+                                   },
+                   "podzol":  {
+                                  "behavior":  "granular",
+                                  "material":  "dirt",
+                                  "mass_per_placement":  4,
+                                  "height_per_placement_m":  0.175,
+                                  "angle_of_repose_degrees":  38,
+                                  "mobility":  0.68,
+                                  "textures":  {
+                                                   "albedo":  "textures/block/podzol_top.png",
+                                                   "normal":  "textures/block/podzol_top_n.png",
+                                                   "specular":  "textures/block/podzol_top_s.png",
+                                                   "texture_scale_m":  1,
+                                                   "parallax_depth_scale":  0.055,
+                                                   "parallax_layers":  12,
+                                                   "pbr_format":  "old_pbr",
+                                                   "normal_map_y_flip":  false,
+                                                   "fallback_color_srgba":  [
+                                                                                0.28,
+                                                                                0.19,
+                                                                                0.12,
+                                                                                1
+                                                                            ],
+                                                   "parallax_relief_steps":  12,
+                                                   "face_variants":  {
+                                                                         "top":  {
+                                                                                     "albedo":  "textures/block/podzol_top.png",
+                                                                                     "normal":  "textures/block/podzol_top_n.png",
+                                                                                     "specular":  "textures/block/podzol_top_s.png"
+                                                                                 },
+                                                                         "side":  {
+                                                                                      "albedo":  "textures/block/podzol_side.png",
+                                                                                      "normal":  "textures/block/podzol_side_n.png",
+                                                                                      "specular":  null
+                                                                                  }
+                                                                     }
+                                               },
+                                  "terrain":  {
+                                                  "category":  "soil",
+                                                  "generation_role":  "surface",
+                                                  "placement":  "both"
+                                              }
+                              },
+                   "mycelium":  {
+                                    "behavior":  "granular",
+                                    "material":  "dirt",
+                                    "mass_per_placement":  4,
+                                    "height_per_placement_m":  0.175,
+                                    "angle_of_repose_degrees":  40,
+                                    "mobility":  0.55,
+                                    "textures":  {
+                                                     "albedo":  "textures/block/mycelium.png",
+                                                     "normal":  null,
+                                                     "specular":  null,
+                                                     "texture_scale_m":  1,
+                                                     "parallax_depth_scale":  0.055,
+                                                     "parallax_layers":  12,
+                                                     "pbr_format":  "old_pbr",
+                                                     "normal_map_y_flip":  false,
+                                                     "fallback_color_srgba":  [
+                                                                                  0.48,
+                                                                                  0.43,
+                                                                                  0.49,
+                                                                                  1
+                                                                              ],
+                                                     "parallax_relief_steps":  12
+                                                 },
+                                    "terrain":  {
+                                                    "category":  "soil",
+                                                    "generation_role":  "surface",
+                                                    "placement":  "both"
+                                                }
+                                },
+                   "red_sand":  {
+                                    "behavior":  "granular",
+                                    "material":  "dirt",
+                                    "mass_per_placement":  4,
+                                    "height_per_placement_m":  0.175,
+                                    "angle_of_repose_degrees":  34,
+                                    "mobility":  1,
+                                    "textures":  {
+                                                     "albedo":  "textures/block/red_sand.png",
+                                                     "normal":  "textures/block/red_sand_n.png",
+                                                     "specular":  "textures/block/red_sand_s.png",
+                                                     "texture_scale_m":  1,
+                                                     "parallax_depth_scale":  0.055,
+                                                     "parallax_layers":  12,
+                                                     "pbr_format":  "old_pbr",
+                                                     "normal_map_y_flip":  false,
+                                                     "fallback_color_srgba":  [
+                                                                                  0.66,
+                                                                                  0.29,
+                                                                                  0.16,
+                                                                                  1
+                                                                              ],
+                                                     "parallax_relief_steps":  12
+                                                 },
+                                    "terrain":  {
+                                                    "category":  "sediment",
+                                                    "generation_role":  "surface",
+                                                    "placement":  "both"
+                                                }
+                                },
+                   "cobblestone":  {
+                                       "behavior":  "solid",
+                                       "material":  "stone",
+                                       "mass_per_placement":  4,
+                                       "height_per_placement_m":  0.25,
+                                       "angle_of_repose_degrees":  90,
+                                       "mobility":  0,
+                                       "textures":  {
+                                                        "albedo":  "textures/block/cobblestone.png",
+                                                        "normal":  "textures/block/cobblestone_n.png",
+                                                        "specular":  "textures/block/cobblestone_s.png",
+                                                        "texture_scale_m":  1,
+                                                        "parallax_depth_scale":  0.055,
+                                                        "parallax_layers":  12,
+                                                        "pbr_format":  "old_pbr",
+                                                        "normal_map_y_flip":  false,
+                                                        "fallback_color_srgba":  [
+                                                                                     0.39,
+                                                                                     0.39,
+                                                                                     0.38,
+                                                                                     1
+                                                                                 ],
+                                                        "parallax_relief_steps":  12
+                                                    },
+                                       "terrain":  {
+                                                       "category":  "rock",
+                                                       "generation_role":  "rock",
+                                                       "placement":  "both"
+                                                   }
+                                   },
+                   "deepslate":  {
+                                     "behavior":  "solid",
+                                     "material":  "stone",
+                                     "mass_per_placement":  4,
+                                     "height_per_placement_m":  0.25,
+                                     "angle_of_repose_degrees":  90,
+                                     "mobility":  0,
+                                     "textures":  {
+                                                      "albedo":  "textures/block/deepslate.png",
+                                                      "normal":  null,
+                                                      "specular":  null,
+                                                      "texture_scale_m":  1,
+                                                      "parallax_depth_scale":  0.055,
+                                                      "parallax_layers":  12,
+                                                      "pbr_format":  "old_pbr",
+                                                      "normal_map_y_flip":  false,
+                                                      "fallback_color_srgba":  [
+                                                                                   0.22,
+                                                                                   0.23,
+                                                                                   0.25,
+                                                                                   1
+                                                                               ],
+                                                      "parallax_relief_steps":  12
+                                                  },
+                                     "terrain":  {
+                                                     "category":  "rock",
+                                                     "generation_role":  "rock",
+                                                     "placement":  "both"
+                                                 }
+                                 },
+                   "cobbled_deepslate":  {
+                                             "behavior":  "solid",
+                                             "material":  "stone",
+                                             "mass_per_placement":  4,
+                                             "height_per_placement_m":  0.25,
+                                             "angle_of_repose_degrees":  90,
+                                             "mobility":  0,
+                                             "textures":  {
+                                                              "albedo":  "textures/block/cobbled_deepslate.png",
+                                                              "normal":  null,
+                                                              "specular":  null,
+                                                              "texture_scale_m":  1,
+                                                              "parallax_depth_scale":  0.055,
+                                                              "parallax_layers":  12,
+                                                              "pbr_format":  "old_pbr",
+                                                              "normal_map_y_flip":  false,
+                                                              "fallback_color_srgba":  [
+                                                                                           0.26,
+                                                                                           0.27,
+                                                                                           0.29,
+                                                                                           1
+                                                                                       ],
+                                                              "parallax_relief_steps":  12
+                                                          },
+                                             "terrain":  {
+                                                             "category":  "rock",
+                                                             "generation_role":  "rock",
+                                                             "placement":  "both"
+                                                         }
+                                         },
+                   "tuff":  {
+                                "behavior":  "solid",
+                                "material":  "stone",
+                                "mass_per_placement":  4,
+                                "height_per_placement_m":  0.25,
+                                "angle_of_repose_degrees":  90,
+                                "mobility":  0,
+                                "textures":  {
+                                                 "albedo":  "textures/block/tuff.png",
+                                                 "normal":  null,
+                                                 "specular":  null,
+                                                 "texture_scale_m":  1,
+                                                 "parallax_depth_scale":  0.055,
+                                                 "parallax_layers":  12,
+                                                 "pbr_format":  "old_pbr",
+                                                 "normal_map_y_flip":  false,
+                                                 "fallback_color_srgba":  [
+                                                                              0.39,
+                                                                              0.43,
+                                                                              0.36,
+                                                                              1
+                                                                          ],
+                                                 "parallax_relief_steps":  12
+                                             },
+                                "terrain":  {
+                                                "category":  "rock",
+                                                "generation_role":  "rock",
+                                                "placement":  "both"
+                                            }
+                            },
+                   "calcite":  {
+                                   "behavior":  "solid",
+                                   "material":  "stone",
+                                   "mass_per_placement":  4,
+                                   "height_per_placement_m":  0.25,
+                                   "angle_of_repose_degrees":  90,
+                                   "mobility":  0,
+                                   "textures":  {
+                                                    "albedo":  "textures/block/calcite.png",
+                                                    "normal":  null,
+                                                    "specular":  null,
+                                                    "texture_scale_m":  1,
+                                                    "parallax_depth_scale":  0.055,
+                                                    "parallax_layers":  12,
+                                                    "pbr_format":  "old_pbr",
+                                                    "normal_map_y_flip":  false,
+                                                    "fallback_color_srgba":  [
+                                                                                 0.81,
+                                                                                 0.8,
+                                                                                 0.77,
+                                                                                 1
+                                                                             ],
+                                                    "parallax_relief_steps":  12
+                                                },
+                                   "terrain":  {
+                                                   "category":  "rock",
+                                                   "generation_role":  "rock",
+                                                   "placement":  "both"
+                                               }
+                               },
+                   "obsidian":  {
+                                    "behavior":  "solid",
+                                    "material":  "stone",
+                                    "mass_per_placement":  4,
+                                    "height_per_placement_m":  0.25,
+                                    "angle_of_repose_degrees":  90,
+                                    "mobility":  0,
+                                    "textures":  {
+                                                     "albedo":  "textures/block/obsidian.png",
+                                                     "normal":  "textures/block/obsidian_n.png",
+                                                     "specular":  "textures/block/obsidian_s.png",
+                                                     "texture_scale_m":  1,
+                                                     "parallax_depth_scale":  0.055,
+                                                     "parallax_layers":  12,
+                                                     "pbr_format":  "old_pbr",
+                                                     "normal_map_y_flip":  false,
+                                                     "fallback_color_srgba":  [
+                                                                                  0.12,
+                                                                                  0.1,
+                                                                                  0.18,
+                                                                                  1
+                                                                              ],
+                                                     "parallax_relief_steps":  12
+                                                 },
+                                    "terrain":  {
+                                                    "category":  "rock",
+                                                    "generation_role":  "rock",
+                                                    "placement":  "both"
+                                                }
+                                }
+               },
+    "selection_order":  [
+                            "dirt",
+                            "stone",
+                            "coarse_dirt",
+                            "sand",
+                            "gravel",
+                            "clay",
+                            "snow",
+                            "granite",
+                            "diorite",
+                            "andesite",
+                            "bedrock",
+                            "grass_block",
+                            "podzol",
+                            "mycelium",
+                            "red_sand",
+                            "cobblestone",
+                            "deepslate",
+                            "cobbled_deepslate",
+                            "tuff",
+                            "calcite",
+                            "obsidian"
+                        ]
 }

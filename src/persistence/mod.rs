@@ -111,6 +111,7 @@ fn save_world_on_f5(
     // overwrite their records below, while static authored cells remain manifest-owned.
     let mut snapshot = WorldStateFile::new(target.world_id.clone());
     snapshot.origin_m = origin.0.to_array();
+    snapshot.grid_cell_size_m = config.engine.grid.cell_size_world_units;
     // Keep body records for chunks that are currently streamed out. Live entities below
     // overwrite their own IDs with current runtime state.
     let static_ids = known_static_world_object_ids(&config);

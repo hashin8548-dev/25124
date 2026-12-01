@@ -4,9 +4,10 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BlockBehavior, BlockCatalog, BodyType, ChunkFile, ColliderShape, ComponentCatalog,
-    EngineSettings, GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, WorldGeneration,
-    WorldManifest,
+    AlphaMode, BigGlobeGridStackSettings, BigGlobeOverworldFieldSettings, BlockBehavior,
+    BlockCatalog, BlockPlacementAvailability, BodyType, ChunkFile, ColliderShape, ComponentCatalog,
+    EngineSettings, GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, TerrainGenerationRole,
+    TerrainMaterialCategory, WorldGeneration, WorldManifest,
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -53,6 +54,131 @@ fn validate_environment_settings(day_cycle_seconds: f64) -> Result<()> {
         day_cycle_seconds.is_finite() && (60.0..=86_400.0).contains(&day_cycle_seconds),
         "environment.day_cycle_seconds must be between 60 and 86400 seconds"
     );
+    Ok(())
+}
+
+fn validate_big_globe_grid_stack(
+    stack: &BigGlobeGridStackSettings,
+    label: &str,
+    paths: &mut HashSet<String>,
+) -> Result<()> {
+    ensure!(
+        !stack.layers.is_empty(),
+        "{label} must contain at least one layer"
+    );
+    for (index, layer) in stack.layers.iter().enumerate() {
+        ensure!(
+            layer.scale_x > 0 && layer.scale_z > 0,
+            "{label}.layers[{index}] scales must be positive"
+        );
+        ensure!(
+            layer.amplitude.is_finite() && layer.amplitude != 0.0,
+            "{label}.layers[{index}] amplitude must be nonzero and finite"
+        );
+        ensure!(
+            layer
+                .seed_path
+                .starts_with("dimensions.minecraft:overworld.generator.value.")
+                && layer.seed_path.ends_with(".salt")
+                && !layer.seed_path.contains(".."),
+            "{label}.layers[{index}] must preserve the source AutoCodec .salt path"
+        );
+        ensure!(
+            layer.seed_salt == super::schema::compute_big_globe_seed_from_path(&layer.seed_path),
+            "{label}.layers[{index}] explicit seed_salt does not match its source AutoCodec path"
+        );
+        ensure!(
+            paths.insert(layer.seed_path.clone()),
+            "{label}.layers[{index}] duplicates an automatic salt path"
+        );
+    }
+    Ok(())
+}
+
+fn validate_big_globe_field_settings(settings: &BigGlobeOverworldFieldSettings) -> Result<()> {
+    ensure!(
+        settings.sea_level_m.is_finite()
+            && settings.cliff_scale_m.is_finite()
+            && settings.cliff_scale_m > 0.0,
+        "Big Globe sea level must be finite and cliff_scale_m positive"
+    );
+    ensure!(
+        settings.temperature_height_lapse_per_m.is_finite()
+            && settings.temperature_height_lapse_per_m >= 0.0,
+        "Big Globe temperature height lapse must be finite and non-negative"
+    );
+    for (name, sigmoid) in [
+        ("hilliness", &settings.hilliness),
+        ("cliffiness", &settings.cliffiness),
+    ] {
+        ensure!(
+            sigmoid.min.is_finite()
+                && sigmoid.max.is_finite()
+                && sigmoid.min <= sigmoid.max
+                && sigmoid.exponent_scale.is_finite(),
+            "Big Globe {name} sigmoid settings must be finite and ordered"
+        );
+    }
+    ensure!(
+        settings.erosion.len() == 9,
+        "Big Globe preset must contain exactly nine signed erosion grids"
+    );
+    ensure!(
+        settings
+            .erosion
+            .iter()
+            .all(|entry| { entry.amplitude.is_finite() && entry.amplitude != 0.0 }),
+        "Big Globe erosion amplitudes must be nonzero and finite"
+    );
+    ensure!(
+        settings.shelf_height.curve_normalization.is_finite()
+            && settings.shelf_height.curve_normalization > 0.0,
+        "Big Globe shelf-height curve normalization must be positive and finite"
+    );
+    ensure!(
+        [
+            settings.snow_height.offset_m,
+            settings.snow_height.height_scale,
+            settings.snow_height.temperature_scale,
+            settings.snow_height.sea_level_blend_distance_m,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+            && settings.snow_height.sea_level_blend_distance_m > 0.0,
+        "Big Globe snow-height coefficients must be finite and the blend distance positive"
+    );
+
+    let mut paths = HashSet::new();
+    validate_big_globe_grid_stack(&settings.hilliness.base, "hilliness.base", &mut paths)?;
+    validate_big_globe_grid_stack(&settings.cliffiness.base, "cliffiness.base", &mut paths)?;
+    validate_big_globe_grid_stack(
+        &settings.shelf_height.layer1,
+        "shelf_height.layer1",
+        &mut paths,
+    )?;
+    validate_big_globe_grid_stack(
+        &settings.shelf_height.layer2,
+        "shelf_height.layer2",
+        &mut paths,
+    )?;
+    validate_big_globe_grid_stack(
+        &settings.shelf_height.layer3,
+        "shelf_height.layer3",
+        &mut paths,
+    )?;
+    validate_big_globe_grid_stack(
+        &settings.shelf_height.layer4,
+        "shelf_height.layer4",
+        &mut paths,
+    )?;
+    for (index, erosion) in settings.erosion.iter().enumerate() {
+        validate_big_globe_grid_stack(
+            &erosion.grid,
+            &format!("erosion[{index}].grid"),
+            &mut paths,
+        )?;
+    }
+    validate_big_globe_grid_stack(&settings.temperature, "temperature", &mut paths)?;
     Ok(())
 }
 
@@ -199,6 +325,55 @@ pub fn validate_all(
         }
         if let Some(occlusion) = &block.textures.occlusion {
             validate_asset_path(occlusion)?;
+        }
+        for (face, variant) in &block.textures.face_variants {
+            ensure!(
+                matches!(face.as_str(), "top" | "side"),
+                "block '{id}' has unsupported face variant '{face}'"
+            );
+            validate_asset_path(&variant.albedo)?;
+            if let Some(normal) = &variant.normal {
+                validate_asset_path(normal)?;
+            }
+            if let Some(specular) = &variant.specular {
+                validate_asset_path(specular)?;
+            }
+        }
+        if let Some(terrain) = &block.terrain {
+            let (expected_behavior, expected_category) = match terrain.generation_role {
+                TerrainGenerationRole::Surface => (
+                    BlockBehavior::Granular,
+                    matches!(
+                        terrain.category,
+                        TerrainMaterialCategory::Soil | TerrainMaterialCategory::Sediment
+                    ),
+                ),
+                TerrainGenerationRole::Rock => (
+                    BlockBehavior::Solid,
+                    terrain.category == TerrainMaterialCategory::Rock,
+                ),
+                TerrainGenerationRole::Boundary => (
+                    BlockBehavior::Solid,
+                    terrain.category == TerrainMaterialCategory::Boundary,
+                ),
+                TerrainGenerationRole::None => (block.behavior, true),
+            };
+            ensure!(
+                block.behavior == expected_behavior && expected_category,
+                "block '{id}' terrain category/role conflicts with its physical behavior"
+            );
+            match terrain.placement {
+                BlockPlacementAvailability::GeneratedOnly => ensure!(
+                    !selectable_blocks.contains(id),
+                    "generated-only block '{id}' must not appear in block selection order"
+                ),
+                BlockPlacementAvailability::Both | BlockPlacementAvailability::UserPlaceable => {
+                    ensure!(
+                        selectable_blocks.contains(id),
+                        "placeable terrain block '{id}' must appear in block selection order"
+                    );
+                }
+            }
         }
         ensure!(
             matches!(block.behavior, BlockBehavior::Granular) || block.mobility == 0.0,
@@ -490,6 +665,7 @@ pub fn validate_all(
 
     if let Some(WorldGeneration::NaturalTerrain {
         biomes,
+        big_globe_fields,
         chunk_size_cells,
         base_height_m,
         height_amplitude_m,
@@ -546,6 +722,12 @@ pub fn validate_all(
                 "biome '{}' soil_depth_m must be in [0.1, 8]",
                 biome.id
             );
+            ensure!(
+                biome.surface_materials.len() < usize::from(u16::MAX),
+                "biome '{}' may define at most {} weighted surface materials",
+                biome.id,
+                u16::MAX - 1
+            );
             let surface_block = blocks.blocks.get(&biome.surface_block_id).ok_or_else(|| {
                 anyhow::anyhow!(
                     "biome '{}' references unknown surface block '{}'",
@@ -572,14 +754,132 @@ pub fn validate_all(
                 biome.id,
                 biome.rock_block_id
             );
+            for rule in &biome.surface_materials {
+                let definition = blocks.blocks.get(&rule.block_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "biome '{}' surface profile references unknown block '{}'",
+                        biome.id,
+                        rule.block_id
+                    )
+                })?;
+                ensure!(
+                    definition.behavior == BlockBehavior::Granular
+                        && definition.terrain.as_ref().is_some_and(|metadata| {
+                            metadata.generation_role == TerrainGenerationRole::Surface
+                        }),
+                    "biome '{}' surface profile block '{}' must be tagged as a generated granular surface",
+                    biome.id,
+                    rule.block_id
+                );
+                ensure!(
+                    rule.weight.is_finite() && (0.001..=1000.0).contains(&rule.weight),
+                    "biome '{}' surface profile weight for '{}' must be in [0.001, 1000]",
+                    biome.id,
+                    rule.block_id
+                );
+                ensure!(
+                    rule.patch_scale_m.is_finite()
+                        && (4.0..=100_000.0).contains(&rule.patch_scale_m),
+                    "biome '{}' surface profile patch scale for '{}' must be in [4, 100000] m",
+                    biome.id,
+                    rule.block_id
+                );
+                for (name, range, bounds) in [
+                    (
+                        "temperature_range",
+                        rule.temperature_range,
+                        Some([-1.0, 1.0]),
+                    ),
+                    ("moisture_range", rule.moisture_range, Some([-1.0, 1.0])),
+                    ("elevation_range_m", rule.elevation_range_m, None),
+                    ("slope_range", rule.slope_range, Some([0.0, 8.0])),
+                ] {
+                    if let Some(range) = range {
+                        ensure!(
+                            range.iter().all(|value| value.is_finite())
+                                && range[0] <= range[1]
+                                && bounds.is_none_or(|[minimum, maximum]| {
+                                    range[0] >= minimum && range[1] <= maximum
+                                }),
+                            "biome '{}' surface profile '{}' for '{}' is invalid",
+                            biome.id,
+                            name,
+                            rule.block_id
+                        );
+                    }
+                }
+            }
+
+            let mut boundary_layers = 0_usize;
+            for rule in &biome.rock_layers {
+                let definition = blocks.blocks.get(&rule.block_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "biome '{}' geology profile references unknown block '{}'",
+                        biome.id,
+                        rule.block_id
+                    )
+                })?;
+                let expected_role = if rule.boundary {
+                    TerrainGenerationRole::Boundary
+                } else {
+                    TerrainGenerationRole::Rock
+                };
+                ensure!(
+                    definition.behavior == BlockBehavior::Solid
+                        && definition
+                            .terrain
+                            .as_ref()
+                            .is_some_and(|metadata| { metadata.generation_role == expected_role }),
+                    "biome '{}' geology block '{}' must be tagged as {:?}",
+                    biome.id,
+                    rule.block_id,
+                    expected_role
+                );
+                ensure!(
+                    rule.depth_range_m.iter().all(|value| value.is_finite())
+                        && rule.depth_range_m[0] >= 0.0
+                        && rule.depth_range_m[0] < rule.depth_range_m[1]
+                        && rule.depth_range_m[1] <= 512.0,
+                    "biome '{}' geology depth range for '{}' must be ordered within [0, 512] m",
+                    biome.id,
+                    rule.block_id
+                );
+                ensure!(
+                    rule.weight.is_finite() && (0.001..=1000.0).contains(&rule.weight),
+                    "biome '{}' geology weight for '{}' must be in [0.001, 1000]",
+                    biome.id,
+                    rule.block_id
+                );
+                ensure!(
+                    rule.patch_scale_m.is_finite()
+                        && (4.0..=100_000.0).contains(&rule.patch_scale_m),
+                    "biome '{}' geology patch scale for '{}' must be in [4, 100000] m",
+                    biome.id,
+                    rule.block_id
+                );
+                if rule.boundary {
+                    boundary_layers += 1;
+                    ensure!(
+                        rule.depth_range_m[0] >= 64.0,
+                        "biome '{}' geological boundary '{}' must begin at least 64 m below the rock top",
+                        biome.id,
+                        rule.block_id
+                    );
+                }
+            }
+            ensure!(
+                boundary_layers <= 1,
+                "biome '{}' may define at most one exclusive geological boundary layer",
+                biome.id
+            );
         }
         ensure!(
             *chunk_size_cells == 128,
             "natural-terrain chunk_size_cells must be 128 to match the terrain mesher"
         );
         ensure!(
-            (engine.grid.cell_size_world_units - 0.25).abs() <= 1.0e-9,
-            "natural terrain requires the 0.25-unit grid"
+            (engine.grid.cell_size_world_units - 1.0).abs() <= 1.0e-9,
+            "natural terrain requires the 1-unit grid"
         );
         ensure!(
             base_height_m.is_finite() && (8.0..=512.0).contains(base_height_m),
@@ -597,6 +897,9 @@ pub fn validate_all(
             erosion_strength.is_finite() && (0.0..=2.0).contains(erosion_strength),
             "natural terrain erosion_strength must be in [0, 2]"
         );
+        if let Some(fields) = big_globe_fields {
+            validate_big_globe_field_settings(fields)?;
+        }
         ensure!(
             world.regions.is_empty(),
             "procedural natural-terrain worlds cannot also declare authored voxel regions"

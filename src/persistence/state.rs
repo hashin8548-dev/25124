@@ -17,6 +17,9 @@ pub struct WorldStateFile {
     /// Absolute double-precision origin corresponding to local f32 coordinates in this save.
     #[serde(default)]
     pub origin_m: [f64; 3],
+    /// Horizontal terrain-cell size used by persisted block/excavation coordinates.
+    #[serde(default = "legacy_grid_cell_size_m")]
+    pub grid_cell_size_m: f64,
     pub bodies: BTreeMap<String, PersistedBodyState>,
     #[serde(default)]
     pub fractured: BTreeSet<String>,
@@ -75,12 +78,17 @@ pub struct PersistedFragmentState {
     pub angular_velocity_rad_s: [f32; 3],
 }
 
+fn legacy_grid_cell_size_m() -> f64 {
+    0.25
+}
+
 impl WorldStateFile {
     pub fn new(world_id: String) -> Self {
         Self {
-            format_version: 6,
+            format_version: 7,
             world_id,
             origin_m: [0.0; 3],
+            grid_cell_size_m: 1.0,
             bodies: BTreeMap::new(),
             fractured: BTreeSet::new(),
             broken_bonds: BTreeSet::new(),
@@ -92,14 +100,23 @@ impl WorldStateFile {
         }
     }
 
+    #[cfg(test)]
     pub fn load_or_default(path: &Path, expected_world_id: &str) -> Result<Self> {
+        Self::load_or_default_with_grid(path, expected_world_id, 1.0)
+    }
+
+    pub fn load_or_default_with_grid(
+        path: &Path,
+        expected_world_id: &str,
+        target_grid_cell_size_m: f64,
+    ) -> Result<Self> {
         let previous_path = previous_path(path);
         let backup_path = backup_path(path);
         let primary_result = load_valid_state(path, expected_world_id);
         let recover = || load_recovery_state([&previous_path, &backup_path], expected_world_id);
 
-        match primary_result {
-            Ok(Some(state)) => Ok(state),
+        let mut state = match primary_result {
+            Ok(Some(state)) => state,
             Ok(None) => match recover()? {
                 Some((state, recovered_from)) => {
                     eprintln!(
@@ -107,9 +124,13 @@ impl WorldStateFile {
                         expected_world_id,
                         recovered_from.display()
                     );
-                    Ok(state)
+                    state
                 }
-                None => Ok(Self::new(expected_world_id.to_owned())),
+                None => {
+                    let mut state = Self::new(expected_world_id.to_owned());
+                    state.grid_cell_size_m = target_grid_cell_size_m;
+                    state
+                }
             },
             Err(primary_error) => match recover() {
                 Ok(Some((state, recovered_from))) => {
@@ -119,15 +140,148 @@ impl WorldStateFile {
                         expected_world_id,
                         recovered_from.display()
                     );
-                    Ok(state)
+                    state
                 }
-                Ok(None) => Err(primary_error),
-                Err(recovery_error) => Err(anyhow!(
-                    "primary save '{}' is invalid ({primary_error:#}); recovery files are also invalid ({recovery_error:#})",
-                    path.display()
-                )),
+                Ok(None) => return Err(primary_error),
+                Err(recovery_error) => {
+                    return Err(anyhow!(
+                        "primary save '{}' is invalid ({primary_error:#}); recovery files are also invalid ({recovery_error:#})",
+                        path.display()
+                    ));
+                }
             },
+        };
+
+        let previous_grid_cell_size_m = state.grid_cell_size_m;
+        state.migrate_grid_cell_size(target_grid_cell_size_m)?;
+        if (previous_grid_cell_size_m - target_grid_cell_size_m).abs() > 1.0e-9 {
+            eprintln!(
+                "Migrated world '{}' terrain-grid data from {:.6} m to {:.6} m cells. The migration is in memory; save the world to persist it.",
+                expected_world_id, previous_grid_cell_size_m, target_grid_cell_size_m
+            );
         }
+        Ok(state)
+    }
+
+    fn migrate_grid_cell_size(&mut self, target_cell_size_m: f64) -> Result<()> {
+        ensure!(
+            target_cell_size_m.is_finite() && target_cell_size_m > 0.0,
+            "target terrain grid cell size must be positive and finite"
+        );
+        ensure!(
+            self.grid_cell_size_m.is_finite() && self.grid_cell_size_m > 0.0,
+            "save contains an invalid terrain grid cell size"
+        );
+
+        let source_cell_size_m = self.grid_cell_size_m;
+        if (source_cell_size_m - target_cell_size_m).abs() <= 1.0e-9 {
+            self.grid_cell_size_m = target_cell_size_m;
+            self.format_version = 7;
+            return Ok(());
+        }
+
+        let ratio = target_cell_size_m / source_cell_size_m;
+        let rounded_ratio = ratio.round();
+        ensure!(
+            ratio >= 1.0
+                && rounded_ratio <= i64::MAX as f64
+                && (ratio - rounded_ratio).abs() <= 1.0e-9,
+            "cannot losslessly coarsen saved terrain grid from {source_cell_size_m} m to {target_cell_size_m} m: the target must be an integer multiple"
+        );
+        let scale = rounded_ratio as i64;
+        let area = scale
+            .checked_mul(scale)
+            .ok_or_else(|| anyhow!("terrain grid migration area overflow"))?;
+
+        // A new cell represents area old cells. Summing their material masses preserves
+        // areal density once block mass_per_placement is scaled by the same area factor.
+        let mut old_columns: BTreeMap<(i64, i64), Vec<PersistedBlockCell>> = BTreeMap::new();
+        for parcel in self.block_cells.drain(..) {
+            old_columns
+                .entry((parcel.coordinate_xz[0], parcel.coordinate_xz[1]))
+                .or_default()
+                .push(parcel);
+        }
+
+        let mut masses_by_column: BTreeMap<(i64, i64), BTreeMap<String, f64>> = BTreeMap::new();
+        let mut top_votes_by_column: BTreeMap<(i64, i64), BTreeMap<String, u64>> = BTreeMap::new();
+        for ((old_x, old_z), parcels) in old_columns {
+            let coordinate = (old_x.div_euclid(scale), old_z.div_euclid(scale));
+            if let Some(top) = parcels.last() {
+                let votes = top_votes_by_column.entry(coordinate).or_default();
+                let count = votes.entry(top.block_id.clone()).or_default();
+                *count = count.saturating_add(1);
+            }
+            let masses = masses_by_column.entry(coordinate).or_default();
+            for parcel in parcels {
+                let total_mass = masses.entry(parcel.block_id).or_default();
+                *total_mass += parcel.mass_units;
+                ensure!(
+                    total_mass.is_finite(),
+                    "terrain grid migration overflowed material mass at {coordinate:?}"
+                );
+            }
+        }
+
+        let mut migrated_cells = Vec::new();
+        for (coordinate, masses) in masses_by_column {
+            let top_block_id = top_votes_by_column.get(&coordinate).and_then(|votes| {
+                votes
+                    .iter()
+                    .max_by(|(left_id, left_count), (right_id, right_count)| {
+                        left_count
+                            .cmp(right_count)
+                            .then_with(|| left_id.cmp(right_id))
+                    })
+                    .map(|(block_id, _)| block_id.clone())
+            });
+
+            for (block_id, mass_units) in &masses {
+                if Some(block_id) != top_block_id.as_ref() {
+                    migrated_cells.push(PersistedBlockCell {
+                        coordinate_xz: [coordinate.0, coordinate.1],
+                        block_id: block_id.clone(),
+                        mass_units: *mass_units,
+                    });
+                }
+            }
+            if let Some(top_block_id) = top_block_id {
+                if let Some(mass_units) = masses.get(&top_block_id) {
+                    migrated_cells.push(PersistedBlockCell {
+                        coordinate_xz: [coordinate.0, coordinate.1],
+                        block_id: top_block_id,
+                        mass_units: *mass_units,
+                    });
+                }
+            }
+        }
+        self.block_cells = migrated_cells;
+
+        // Excavation is an area-averaged heightfield displacement, not additive depth.
+        let mut excavation_totals: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        for excavation in self.block_excavations.drain(..) {
+            let coordinate = (
+                excavation.coordinate_xz[0].div_euclid(scale),
+                excavation.coordinate_xz[1].div_euclid(scale),
+            );
+            let total_depth_m = excavation_totals.entry(coordinate).or_default();
+            *total_depth_m += f64::from(excavation.depth_m);
+            ensure!(
+                total_depth_m.is_finite(),
+                "terrain grid migration overflowed excavation depth at {coordinate:?}"
+            );
+        }
+        self.block_excavations = excavation_totals
+            .into_iter()
+            .map(|((x, z), total_depth_m)| PersistedTerrainExcavation {
+                coordinate_xz: [x, z],
+                depth_m: (total_depth_m / area as f64) as f32,
+            })
+            .collect();
+
+        self.grid_cell_size_m = target_cell_size_m;
+        self.format_version = 7;
+        Ok(())
     }
 
     pub fn write_atomic(&self, path: &Path) -> Result<()> {
@@ -147,7 +301,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         .with_context(|| format!("invalid save file '{}'", path.display()))?;
 
     ensure!(
-        (1..=6).contains(&state.format_version),
+        (1..=7).contains(&state.format_version),
         "unsupported save format version {} in '{}'",
         state.format_version,
         path.display()
@@ -162,6 +316,10 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
     ensure!(
         state.origin_m.iter().all(|value| value.is_finite()),
         "save contains a non-finite world origin"
+    );
+    ensure!(
+        state.grid_cell_size_m.is_finite() && state.grid_cell_size_m > 0.0,
+        "save contains an invalid terrain grid cell size"
     );
 
     for (id, body) in &mut state.bodies {
@@ -218,7 +376,6 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
             "save contains invalid progressive damage for bond '{id}'"
         );
     }
-    state.format_version = 6;
     for (id, fragment) in &mut state.fragments {
         ensure!(!id.trim().is_empty(), "save contains an empty fragment id");
         ensure!(
@@ -646,6 +803,58 @@ mod tests {
     }
 
     #[test]
+    fn quarter_metre_save_coarsens_block_mass_and_area_averages_excavation() {
+        let path = unique_save_path("quarter-metre-grid-migration");
+        let mut legacy = WorldStateFile::new("test-world".to_owned());
+        legacy.format_version = 6;
+        legacy.grid_cell_size_m = 0.25;
+
+        for x in 0..4 {
+            for z in 0..4 {
+                legacy.block_cells.push(PersistedBlockCell {
+                    coordinate_xz: [x, z],
+                    block_id: "dirt".to_owned(),
+                    mass_units: 0.25,
+                });
+            }
+        }
+        for x in -4..0 {
+            for z in 0..4 {
+                legacy.block_cells.push(PersistedBlockCell {
+                    coordinate_xz: [x, z],
+                    block_id: "dirt".to_owned(),
+                    mass_units: 0.25,
+                });
+            }
+        }
+        legacy.block_excavations.push(PersistedTerrainExcavation {
+            coordinate_xz: [-1, 0],
+            depth_m: 0.25,
+        });
+        legacy.block_inventory.insert("dirt".to_owned(), 0.5);
+        legacy
+            .write_atomic(&path)
+            .expect("legacy save should write");
+
+        let migrated = WorldStateFile::load_or_default_with_grid(&path, "test-world", 1.0)
+            .expect("quarter-metre save should migrate to one-metre cells");
+
+        assert_eq!(migrated.format_version, 7);
+        assert_eq!(migrated.grid_cell_size_m, 1.0);
+        assert_eq!(migrated.block_cells.len(), 2);
+        assert_eq!(migrated.block_cells[0].coordinate_xz, [-1, 0]);
+        assert_eq!(migrated.block_cells[0].mass_units, 4.0);
+        assert_eq!(migrated.block_cells[1].coordinate_xz, [0, 0]);
+        assert_eq!(migrated.block_cells[1].mass_units, 4.0);
+        assert_eq!(migrated.block_inventory["dirt"], 0.5);
+        assert_eq!(migrated.block_excavations.len(), 1);
+        assert_eq!(migrated.block_excavations[0].coordinate_xz, [-1, 0]);
+        assert!((migrated.block_excavations[0].depth_m - 0.015625).abs() < 1.0e-7);
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
     fn malformed_persisted_block_parcels_are_rejected() {
         for (field, invalid_value) in [
             ("mass_units", serde_json::json!(0.0)),
@@ -677,11 +886,12 @@ mod tests {
         legacy["format_version"] = serde_json::json!(4);
         legacy.as_object_mut().unwrap().remove("block_inventory");
         legacy.as_object_mut().unwrap().remove("block_excavations");
+        legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-four save should load with an empty material inventory");
-        assert_eq!(loaded.format_version, 6);
+        assert_eq!(loaded.format_version, 7);
         assert!(loaded.block_inventory.is_empty());
         assert!(loaded.block_excavations.is_empty());
 
@@ -715,11 +925,12 @@ mod tests {
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
         legacy["format_version"] = serde_json::json!(5);
         legacy.as_object_mut().unwrap().remove("block_excavations");
+        legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-five save should migrate with empty terrain excavation");
-        assert_eq!(loaded.format_version, 6);
+        assert_eq!(loaded.format_version, 7);
         assert!(loaded.block_excavations.is_empty());
 
         cleanup_save_files(&path);
@@ -732,11 +943,12 @@ mod tests {
         legacy["format_version"] = serde_json::json!(1);
         legacy.as_object_mut().unwrap().remove("damaged_bonds");
         legacy.as_object_mut().unwrap().remove("block_excavations");
+        legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 6);
+        assert_eq!(loaded.format_version, 7);
         assert!(loaded.damaged_bonds.is_empty());
         assert!(loaded.block_excavations.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);

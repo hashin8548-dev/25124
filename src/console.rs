@@ -420,10 +420,17 @@ mod tests {
     use super::world_metre_range_to_cells;
 
     #[test]
-    fn metre_fill_bounds_expand_to_all_quarter_metre_cells() {
+    fn metre_fill_bounds_support_arbitrary_configured_cell_sizes() {
         assert_eq!(world_metre_range_to_cells(0, 0, 0.0, 0.25), Ok((0, 3)));
         assert_eq!(world_metre_range_to_cells(-1, 0, 0.0, 0.25), Ok((-4, 3)));
         assert_eq!(world_metre_range_to_cells(1, 2, 0.5, 0.25), Ok((2, 9)));
+    }
+
+    #[test]
+    fn metre_fill_bounds_match_the_one_metre_natural_terrain_grid() {
+        assert_eq!(world_metre_range_to_cells(0, 0, 0.0, 1.0), Ok((0, 0)));
+        assert_eq!(world_metre_range_to_cells(-1, 0, 0.0, 1.0), Ok((-1, 0)));
+        assert_eq!(world_metre_range_to_cells(1, 2, 0.0, 1.0), Ok((1, 2)));
     }
 
     #[test]

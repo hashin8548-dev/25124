@@ -1,0 +1,51 @@
+{
+  "block_id": "diorite",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "255 - oldPBR normal alpha; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 9,
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/diorite.png",
+    "normal": "textures/block/diorite_n.png",
+    "specular": "textures/block/diorite_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "8930ff556960e5db:1003514",
+    "normal": "1d5b321a8e3aea25:1367534",
+    "specular": "60cfbdf5fb5c2719:466145"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/diorite.png",
+    "fallback_color_srgba": [
+      0.68,
+      0.67,
+      0.63,
+      1
+    ],
+    "normal": "textures/block/diorite_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.07,
+    "parallax_layers": 10,
+    "parallax_relief_steps": 10,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/diorite_s.png",
+    "texture_scale_m": 1.0
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "block_id": "coarse_dirt",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "255 - oldPBR normal alpha; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 9,
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/coarse_dirt.png",
+    "normal": "textures/block/coarse_dirt_n.png",
+    "specular": "textures/block/coarse_dirt_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "1259991b4ff9bdb9:2366621",
+    "normal": "b53b6348cc4a25e0:2901693",
+    "specular": "8ba21fe58c42eb45:1266303"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/coarse_dirt.png",
+    "fallback_color_srgba": [
+      0.32,
+      0.21,
+      0.12,
+      1
+    ],
+    "normal": "textures/block/coarse_dirt_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.07,
+    "parallax_layers": 12,
+    "parallax_relief_steps": 12,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/coarse_dirt_s.png",
+    "texture_scale_m": 1.0
+  }
+}

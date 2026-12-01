@@ -2,12 +2,16 @@
 
 The block catalogue references optional texture files under the Bevy asset root:
 
-| Block | Base color | Normal + height | Specular |
-|---|---|---|---|
-| Dirt | `assets/textures/block/dirt.png` | `assets/textures/block/dirt_n.png` | `assets/textures/block/dirt_s.png` |
-| Stone | `assets/textures/block/stone.png` | `assets/textures/block/stone_n.png` | `assets/textures/block/stone_s.png` |
+| Block IDs | Project-owned source texture sets |
+|---|---|
+| dirt, stone | Existing albedo, `_n`, `_s` maps |
+| coarse_dirt, sand, gravel, clay, snow | Albedo, `_n`, `_s` maps where supplied |
+| granite, diorite, andesite, bedrock | Albedo, `_n`, `_s` maps where supplied |
+| grass_block | Face-specific `grass_block_top` and `grass_block_side` map variants |
+| podzol | Face-specific `podzol_top` and `podzol_side` map variants |
+| remaining requested materials | Explicit source paths and optional PBR companions in `data/blocks.json` |
 
-Each terrain top face is a 0.25 m grid cell. Top-face and vertical cut-wall UVs use the block's configured `texture_scale_m` as a world-space repeat period, with a shared world-aligned phase so texture scale and parallax displacement remain consistent across cells and chunk boundaries. Compatible same-material top faces share render vertices at grid intersections (including across cells with matching surface offsets), while material boundaries and height steps remain separate.
+Each terrain top face is a 1 m grid cell. Top-face and vertical cut-wall UVs use the block's configured `texture_scale_m` as a world-space repeat period, with a shared world-aligned phase so texture scale and parallax displacement remain consistent across cells and chunk boundaries. Compatible same-material top faces share render vertices at grid intersections (including across cells with matching surface offsets), while material boundaries and height steps remain separate.
 
 The runtime resolves these paths relative to the configured Bevy asset root. The checked-in source maps live at:
 
@@ -23,7 +27,7 @@ assets/
       stone_s.png
 ```
 
-The six authored PNG maps are included in this repository. Source PNGs and compiled KTX2 maps are tracked with Git LFS; install Git LFS before cloning, then run git lfs pull if the working tree contains pointer files rather than image data. The runtime prefers assets/textures/compiled/<block-id>/ when a compiled albedo exists and otherwise loads the authored source PNGs. The portable Windows package includes the source and compiled maps.
+The project-owned source maps live under `assets/textures/block` and are included in repository/package workflows according to the project owner's asset policy. The installer accepts an explicit source texture directory and copies only allowlisted filenames. The runtime prefers `assets/textures/compiled/<block-id>/` when a compiled albedo exists and otherwise loads the source PNGs.
 
 The catalogue explicitly loads each block's albedo, normal, and specular maps. It does not parse OptiFine `ctm`, `cem`, random-texture rules, `texture.properties`, or shader-pack programs; those features are separate from the oldPBR map decoder. Keep the paths in `data/blocks.json` synchronized with the files you are authorized to use.
 
@@ -31,7 +35,7 @@ Albedo, normal/height, specular, and optional occlusion inputs are handled indep
 
 ## Texture provenance and storage
 
-The project owner has confirmed redistribution rights for the checked-in source texture files. The original PNG maps and derived GPU-compressed KTX2 maps are included in the repository; Git LFS stores the binary payloads outside ordinary Git objects. The compiler preserves the source PNGs and emits deterministic, manifest-backed KTX2 outputs. The compiler manifests record project-relative source paths, not machine-specific absolute paths.
+The project owner has confirmed that the configured terrain source maps are their own assets. The source PNGs and derived GPU-compressed KTX2 maps may be tracked and packaged as project-owned assets. The compiler preserves source PNGs and emits deterministic, manifest-backed KTX2 outputs. Compiler manifests record project-relative source paths, not machine-specific absolute paths.
 ## Channel interpretation
 
 Iris documents two common Minecraft PBR conventions. The supplied maps are consistent with **oldPBR / seusPBR**, rather than LabPBR:
@@ -42,7 +46,7 @@ Iris documents two common Minecraft PBR conventions. The supplied maps are consi
 
 This identification is an evidence-based inference from the image channels, not a pack-authored format declaration. `data/blocks.json` makes the selected decoder explicit as `old_pbr`. LabPBR has a distinct layout and must not be decoded with the oldPBR path.
 
-The Y orientation of the supplied tangent-space normal maps is not declared by the archive. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted. A source-pixel reconstruction audit found that the R/G-derived Z direction differs from the authored blue component by about 0.91° mean / 1.38° RMS for Dirt and 0.07° mean for Stone, before BC5 block-compression error. This supports the two-channel normal encoding but does not replace a rendered shading comparison. A channel audit of the configured maps found non-flat height data in `dirt_n.png` (alpha 58–254) and `stone_n.png` (alpha 94–178).
+The Y orientation of the supplied tangent-space normal maps is not declared by the source assets. It is therefore a per-material setting (`normal_map_y_flip`) rather than a hidden global assumption. The supplied configuration currently sets it to `false`; inspect a rendered test surface and flip it if the normal lighting is inverted. A source-pixel reconstruction audit found that the R/G-derived Z direction differs from the authored blue component by about 0.91° mean / 1.38° RMS for Dirt and 0.07° mean for Stone, before BC5 block-compression error. This supports the two-channel normal encoding but does not replace a rendered shading comparison. A channel audit of the configured maps found non-flat height data in `dirt_n.png` (alpha 58–254) and `stone_n.png` (alpha 94–178).
 
 oldPBR does not define a dedicated ambient-occlusion channel. The block texture schema supports an optional separate linear-space RGBA8 `occlusion` map for sources that actually provide one; the runtime uploads it as Bevy's `occlusion_texture` with a linear mip chain. The supplied map set has no separate AO file, so the Dirt and Stone definitions leave this option unset rather than guessing at an unused alpha channel.
 
@@ -54,7 +58,7 @@ Top-face and side-wall UVs are normalized by each block's `texture_scale_m` in t
 
 Texture samplers use linear filtering, repeat addressing, mip chains, and 16x anisotropy to improve oblique-angle detail retention. Albedo and normal sampling can select lower mip levels as the surface recedes. The compiled normal-map processor uses CTT's triangle mip filter and BC5 encoding; Bevy reconstructs tangent-space Z from R/G and normalizes the final world-space normal. The source-PNG fallback keeps all three authored normal RGB components and generates its normal mips with the runtime's tangent-normal filter. Bevy 0.20.1's parallax shader explicitly samples the depth map at mip level 0 inside its relief loop, so the height field stays at source resolution even at distance; this preserves fine relief but can alias/shimmer when the 1024px cell becomes subpixel. A derivative-aware custom parallax shader or a deliberately lower-resolution depth map would be a separate optimization, not something the current mip chain automatically solves.
 
-The depth map is generated by inverting oldPBR normal alpha: the compiler assumes the conventional height-map polarity (white = high), while Bevy's parallax shader treats white as deeper/bottom. Iris documents the channel assignment but the pack does not declare height polarity, so this inversion remains a rendering assumption to verify on a test surface. Startup logs report authored albedo path, dimensions, GPU/source format, mip count, every configured normal/specular/occlusion path, and whether each map is active. Compiled KTX2 logs also report the loaded GPU format and mip count. Procedural fallback paths report their 128×128 generated PBR maps. Use these messages to distinguish an asset-root/load problem from a rendering issue. Visual confirmation under grazing angles is still required before treating texture rendering as fully validated.
+The depth map is generated by inverting oldPBR normal alpha: the compiler assumes the conventional height-map polarity (white = high), while Bevy's parallax shader treats white as deeper/bottom. Iris documents the channel assignment but the supplied source assets do not declare height polarity, so this inversion remains a rendering assumption to verify on a test surface. Startup logs report authored albedo path, dimensions, GPU/source format, mip count, every configured normal/specular/occlusion path, and whether each map is active. Compiled KTX2 logs also report the loaded GPU format and mip count. Procedural fallback paths report their 128×128 generated PBR maps. Use these messages to distinguish an asset-root/load problem from a rendering issue. Visual confirmation under grazing angles is still required before treating texture rendering as fully validated.
 
 
 ## Offline compilation and GPU streaming
@@ -71,6 +75,40 @@ The compiler writes final `.ktx2` files directly into `assets/textures/compiled/
 
 The compiler creates the mip chains before block compression so each semantic uses an appropriate filter: sRGB albedo is averaged in linear light; tangent normals are decoded to XY, Z is reconstructed, vectors are averaged and renormalized before storing two channels; roughness/metallic and emissive values are averaged in linear space. Bevy reconstructs tangent-space normal Z from the BC5 R/G samples and normalizes the transformed result in its PBR shader. Depth intentionally contains only mip level 0 because Bevy 0.20.1's Relief shader samples height using an explicit LOD-0 lookup in its ray-march loop; additional depth mips would consume storage without being sampled. This preserves the full-resolution height source but means distant Relief Mapping can alias and remain expensive. BCn is block-compressed and **not mathematically lossless**. The compiler validates each KTX2 identifier, width/height, Vulkan format and mip count, and manifests are reused only when source hashes and all material texture settings still match. The actual Dirt/Stone compile produced nine 1024×1024 KTX2 maps (11 mips for albedo/normal/MR/emissive, one depth level); their aggregate file size is about 10.8 MB. Visual fidelity and Relief appearance still require rendered comparison on the target GPU.
 
-The repository tracks source PNGs and compiled KTX2 maps with Git LFS. The portable packaging script includes both directories, so packaged builds use the compiled GPU textures by default and retain the source maps for future recompilation. Procedural fallback remains available when a project has no authored or compiled texture assets.
+Project-owned source PNGs and compiled KTX2 maps are eligible for Git tracking and portable packaging. Procedural fallback remains available for any material whose configured source or compiled map is genuinely absent.
 
 For a local frame-time benchmark, launch the executable with `--diagnostics`. It reports five-second windows containing average frame time, average FPS, p99 frame time, estimated 1% low FPS (1000 ms divided by p99 frame time), and worst frame time. The flag is off by default and has no production overhead when omitted.
+
+## Expanded material and face-variant source integration
+
+The requested natural-terrain catalogue now includes Grass Block, Coarse Dirt, Podzol, Mycelium, Sand, Red Sand, Gravel, Clay, Mud, Cobblestone, Deepslate, Cobbled Deepslate, Granite, Diorite, Andesite, Tuff, Calcite, Obsidian and Bedrock. Existing catalogue entries are reused; Mud remains generated-only and Dirt is unchanged.
+
+Grass Block uses generic top and side face variants: `grass_block_top` supplies the upper face, and `grass_block_side` supplies vertical faces. Podzol similarly uses `podzol_top` and `podzol_side`. These are project-owned source paths declared in `data/blocks.json`; the renderer applies each face's albedo and optional normal/specular maps through the same PBR decoder as base textures.
+
+### Project-owned source map installation
+
+The installer accepts an explicit directory containing the project owner's source PNG files:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-source-block-textures.ps1 -SourceTextureRoot "C:\path\to\owned\textures\block" -DryRun
+
+Remove `-DryRun` to copy only explicitly named source files into `assets/textures/block`. The importer performs exact filename matching, rejects path escapes and duplicate destinations, and reports present/missing diffuse, normal and specular maps. Missing files are reported against the explicitly supplied directory only; no claim is made about other source locations.
+
+### Verified project-owned source directory inventory (2026-12-01)
+
+The source directory referenced by the repository's existing compiled texture manifests is:
+
+    [local project-owner-supplied source directory]
+
+This is a directory of project-owner supplied source files. The source audit and installer use this directory directly; the unrelated ZIP is not the source of the imported files and its README does not govern these project-owned assets.
+
+The importer checked 66 explicit diffuse/normal/specular entries: 45 exact source files were present, 44 were installable, 21 were absent, and one present Grass Block overlay diffuse was not installable because the renderer has no alpha-overlay material layer. Twenty files were copied into the repository's asset directory during the initial import; 24 pre-existing destination files were retained. SHA-256 comparison matched all 44 present, installable destination maps against the manifest-referenced source directory.
+
+Complete diffuse/normal/specular triplets are present for Coarse Dirt, Sand, Red Sand, Gravel, Clay, Cobblestone, Granite, Diorite, Andesite, Obsidian and Bedrock. Grass Block has complete top and side triplets. Podzol has a complete top triplet and side diffuse/normal maps; `podzol_side_s.png` is absent. `grass_block_side_overlay.png` is present, while its normal/specular companions are absent; the renderer does not currently composite the overlay.
+
+No separate source maps are present in this directory for Calcite, Cobbled Deepslate, Deepslate, Mud, Mycelium or Tuff. Mud deliberately retains the existing Dirt-map fallback. Calcite, Cobbled Deepslate, Deepslate, Mycelium and Tuff use the configured procedural/runtime fallback until their project-owned source maps are supplied. These statements describe this exact source directory, not all possible owner source locations.
+
+The local installer was run against this directory and wrote `assets/textures/block/source-texture-inventory.txt`. It leaves existing maps untouched unless `-Force` is passed, and its dry-run does not write files.
+
+### Offline compiler validation
+
+Running `cargo run --offline --profile ci --jobs 1 --bin compile_terrain_textures -- --source-root assets --config data/blocks.json --asset-root assets` completed successfully. It compiled 13 material sets, reused two unchanged sets (Dirt and Stone), and verified 63 KTX2 outputs. Grass Block and Podzol were skipped by the single-base-texture compiler because their face variants are loaded by the runtime. Five blocks without source albedo (Calcite, Cobbled Deepslate, Deepslate, Mycelium and Tuff) were correctly left on fallback materials. The compiler did not modify source PNGs.

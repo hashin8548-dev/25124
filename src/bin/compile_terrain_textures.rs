@@ -70,6 +70,8 @@ fn main() -> Result<()> {
 
     let mut compiled = 0usize;
     let mut cached = 0usize;
+    let mut skipped_faces = 0usize;
+    let mut skipped_missing_albedo = 0usize;
     for (block_id, definition) in blocks {
         let textures = definition
             .get("textures")
@@ -83,6 +85,28 @@ fn main() -> Result<()> {
             format == "old_pbr",
             "block '{block_id}' uses unsupported compiler format '{format}'"
         );
+
+        let has_face_variants = textures
+            .get("face_variants")
+            .and_then(Value::as_object)
+            .is_some_and(|variants| !variants.is_empty());
+        if has_face_variants {
+            println!(
+                "Block '{block_id}': face variants are loaded by the runtime face-material path; source PNGs were left untouched"
+            );
+            skipped_faces += 1;
+            continue;
+        }
+
+        let albedo_relative = safe_relative_path(texture_path(textures, "albedo")?)?;
+        if !source_root.join(&albedo_relative).is_file() {
+            println!(
+                "Block '{block_id}': local albedo '{}' is absent; procedural/runtime fallback remains active",
+                albedo_relative.display()
+            );
+            skipped_missing_albedo += 1;
+            continue;
+        }
 
         if compile_block(block_id, textures, &source_root, &asset_root)
             .with_context(|| format!("failed to compile block '{block_id}'"))?
@@ -98,7 +122,12 @@ fn main() -> Result<()> {
         "Compiled {compiled} terrain material set(s); reused {cached} unchanged set(s); verified {verified} offline BCn KTX2 texture(s) in {}",
         asset_root.join("textures").join("compiled").display()
     );
-    println!("Source PNGs were read-only; only local, Git-ignored KTX2 derivatives were written.");
+    println!(
+        "Skipped {skipped_faces} face-variant block(s) for runtime face loading and {skipped_missing_albedo} block(s) without a local albedo source."
+    );
+    println!(
+        "Source PNGs were read-only; local KTX2 derivatives were written under the configured asset root."
+    );
     Ok(())
 }
 
@@ -267,6 +296,16 @@ fn safe_relative_path(value: &str) -> Result<PathBuf> {
     let path = Path::new(value);
     ensure!(!path.as_os_str().is_empty(), "asset path cannot be empty");
     ensure!(!path.is_absolute(), "asset paths must be relative: {value}");
+    ensure!(
+        !value.contains(':') && !value.contains('\0'),
+        "asset paths cannot contain drive or alternate-stream syntax: {value}"
+    );
+    for component in value.split(['/', '\\']) {
+        ensure!(
+            !component.is_empty() && component != "." && component != "..",
+            "asset paths cannot contain empty, parent, or current-directory components: {value}"
+        );
+    }
     for component in path.components() {
         ensure!(
             matches!(component, Component::Normal(_)),
@@ -988,8 +1027,30 @@ mod tests {
     use super::{
         BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
         bevy_depth_from_old_pbr_height, block_outputs_are_current, compile_semantic_png_to_ktx2,
-        load_optional_map, old_pbr_specular_to_roughness_metallic, source_fingerprint, verify_ktx2,
+        load_optional_map, old_pbr_specular_to_roughness_metallic, safe_relative_path,
+        source_fingerprint, verify_ktx2,
     };
+
+    #[test]
+    fn source_texture_paths_are_relative_and_reject_traversal() {
+        assert_eq!(
+            safe_relative_path("textures/block/grass_block_top.png").unwrap(),
+            std::path::PathBuf::from("textures/block/grass_block_top.png")
+        );
+        for unsafe_path in [
+            "",
+            "../outside.png",
+            "textures/../../outside.png",
+            "/absolute/texture.png",
+            "C:\\outside.png",
+            "textures/./block.png",
+        ] {
+            assert!(
+                safe_relative_path(unsafe_path).is_err(),
+                "unsafe source path was accepted: {unsafe_path}"
+            );
+        }
+    }
 
     #[test]
     fn ktx2_header_verification_reads_format_dimensions_and_mips() {

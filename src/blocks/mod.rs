@@ -224,7 +224,7 @@ impl BlockWorld {
         let available_mass = self.inventory.get(block_id).copied().unwrap_or(0.0);
         // Reuse returned material only when the inventory can fund a whole placement.
         // A partial inventory balance must not be silently consumed while also creating
-        // a full 0.25-unit placement from the player's external supply.
+        // a full placement from the player's external supply.
         if available_mass >= placement_mass {
             let remaining_inventory = available_mass - placement_mass;
             if remaining_inventory > 0.0 {
@@ -407,6 +407,7 @@ enum BlockTextureHandles {
 #[derive(Resource, Default)]
 struct PendingBlockTextures {
     sources: BTreeMap<String, BlockTextureHandles>,
+    face_sources: BTreeMap<String, SourceTextureHandles>,
     started: bool,
     completed: bool,
 }
@@ -450,7 +451,8 @@ fn begin_texture_loads(
             .join(id);
         let compiled_albedo_path = compiled_root.join("albedo.ktx2");
 
-        let handles = if compiled_albedo_path.is_file() {
+        let has_face_variants = !definition.textures.face_variants.is_empty();
+        let handles = if compiled_albedo_path.is_file() && !has_face_variants {
             let asset_path = |filename: &str| format!("textures/compiled/{id}/{filename}");
             let optional_map = |filename: &str| {
                 compiled_root
@@ -467,51 +469,66 @@ fn begin_texture_loads(
                 emissive: optional_map("emissive.ktx2"),
             })
         } else {
-            let handles = SourceTextureHandles {
-                albedo: asset_server
-                    .load_builder()
-                    .with_settings(|settings: &mut ImageLoaderSettings| {
-                        settings.is_srgb = true;
-                        settings.asset_usage =
-                            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(definition.textures.albedo.clone()),
-                normal: definition.textures.normal.as_ref().map(|path| {
-                    asset_server
-                        .load_builder()
-                        .with_settings(|settings: &mut ImageLoaderSettings| {
-                            settings.is_srgb = false;
-                            settings.asset_usage =
-                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                        })
-                        .load(path.clone())
-                }),
-                specular: definition.textures.specular.as_ref().map(|path| {
-                    asset_server
-                        .load_builder()
-                        .with_settings(|settings: &mut ImageLoaderSettings| {
-                            settings.is_srgb = false;
-                            settings.asset_usage =
-                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                        })
-                        .load(path.clone())
-                }),
-                occlusion: definition.textures.occlusion.as_ref().map(|path| {
-                    asset_server
-                        .load_builder()
-                        .with_settings(|settings: &mut ImageLoaderSettings| {
-                            settings.is_srgb = false;
-                            settings.asset_usage =
-                                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-                        })
-                        .load(path.clone())
-                }),
-            };
-            BlockTextureHandles::Source(handles)
+            BlockTextureHandles::Source(load_source_texture_handles(
+                &asset_server,
+                &definition.textures.albedo,
+                definition.textures.normal.as_deref(),
+                definition.textures.specular.as_deref(),
+                definition.textures.occlusion.as_deref(),
+            ))
         };
         pending.sources.insert(id.clone(), handles);
+
+        for (face, variant) in &definition.textures.face_variants {
+            let key = format!("{id}::{face}");
+            pending.face_sources.insert(
+                key,
+                load_source_texture_handles(
+                    &asset_server,
+                    &variant.albedo,
+                    variant.normal.as_deref(),
+                    variant.specular.as_deref(),
+                    None,
+                ),
+            );
+        }
     }
     pending.started = true;
+}
+
+fn load_source_texture_handles(
+    asset_server: &AssetServer,
+    albedo_path: &str,
+    normal_path: Option<&str>,
+    specular_path: Option<&str>,
+    occlusion_path: Option<&str>,
+) -> SourceTextureHandles {
+    let load_srgb = |path: &str| {
+        asset_server
+            .load_builder()
+            .with_settings(|settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = true;
+                settings.asset_usage =
+                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+            })
+            .load(path.to_owned())
+    };
+    let load_linear = |path: &str| {
+        asset_server
+            .load_builder()
+            .with_settings(|settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = false;
+                settings.asset_usage =
+                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+            })
+            .load(path.to_owned())
+    };
+    SourceTextureHandles {
+        albedo: load_srgb(albedo_path),
+        normal: normal_path.map(load_linear),
+        specular: specular_path.map(load_linear),
+        occlusion: occlusion_path.map(load_linear),
+    }
 }
 
 fn sync_block_world(
@@ -580,6 +597,16 @@ fn complete_texture_loads(
                     .as_ref()
                     .is_some_and(|handle| !is_resolved(handle.id()))
         }
+    }) || pending.face_sources.values().any(|handles| {
+        !is_resolved(handles.albedo.id())
+            || handles
+                .normal
+                .as_ref()
+                .is_some_and(|handle| !is_resolved(handle.id()))
+            || handles
+                .specular
+                .as_ref()
+                .is_some_and(|handle| !is_resolved(handle.id()))
     }) {
         return;
     }
@@ -834,9 +861,36 @@ fn complete_texture_loads(
         output.materials.insert(id.clone(), material);
     }
 
+    for (key, handles) in &pending.face_sources {
+        let Some((block_id, face)) = key.split_once("::") else {
+            continue;
+        };
+        let Some(definition) = config.blocks.blocks.get(block_id) else {
+            continue;
+        };
+        let material = source_face_standard_material(
+            block_id,
+            face,
+            definition,
+            handles,
+            &mut image_assets,
+            &mut standard_materials,
+        )
+        .or_else(|| {
+            warn!(
+                "Block '{block_id}' {face} face texture is unavailable; using the block's base material"
+            );
+            output.materials.get(block_id).cloned()
+        });
+        if let Some(material) = material {
+            output.materials.insert(key.clone(), material);
+        }
+    }
+
     // Release source companion handles after their channel data has been converted. The
     // StandardMaterial keeps only the derived GPU inputs; retaining the originals wastes CPU RAM.
     pending.sources.clear();
+    pending.face_sources.clear();
     output.ready = true;
     pending.completed = true;
     info!(
@@ -891,6 +945,145 @@ fn source_rgba8_map(
         return None;
     }
     Some(bytes.clone())
+}
+
+fn source_face_standard_material(
+    block_id: &str,
+    face: &str,
+    definition: &BlockDefinition,
+    handles: &SourceTextureHandles,
+    image_assets: &mut Assets<Image>,
+    standard_materials: &mut Assets<StandardMaterial>,
+) -> Option<Handle<StandardMaterial>> {
+    {
+        let mut albedo = image_assets.get_mut(&handles.albedo)?;
+        if !ensure_rgba8_mip_chain(
+            &mut albedo,
+            MipSemantic::SrgbColor,
+            TextureFormat::Rgba8UnormSrgb,
+        ) {
+            warn!(
+                "Block '{block_id}' {face} face albedo is not RGBA8 sRGB; retaining authored image without generated mipmaps"
+            );
+            albedo.sampler = terrain_texture_sampler();
+        }
+    }
+    let (width, height) = image_assets.get(&handles.albedo).map(|image| {
+        (
+            image.texture_descriptor.size.width,
+            image.texture_descriptor.size.height,
+        )
+    })?;
+    let dimensions = (width, height);
+    let normal_bytes = source_rgba8_map(
+        image_assets,
+        handles.normal.as_ref(),
+        dimensions,
+        block_id,
+        &format!("{face} face normal/height"),
+    );
+    let specular_bytes = source_rgba8_map(
+        image_assets,
+        handles.specular.as_ref(),
+        dimensions,
+        block_id,
+        &format!("{face} face specular"),
+    );
+    let (decoded_normal, decoded_specular) = match definition.textures.pbr_format {
+        PbrTextureFormat::OldPbr => (
+            normal_bytes.as_deref().and_then(decode_old_pbr_normal_map),
+            specular_bytes
+                .as_deref()
+                .and_then(decode_old_pbr_specular_map),
+        ),
+        PbrTextureFormat::LabPbr => {
+            warn!(
+                "Block '{block_id}' {face} face uses unsupported LabPBR; authored albedo is retained and companion maps are omitted"
+            );
+            (None, None)
+        }
+    };
+
+    let extent = Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+    let normal_map = decoded_normal.as_ref().map(|decoded| {
+        image_assets.add(image_with_rgba8_mip_chain(
+            extent,
+            decoded.normal.clone(),
+            TextureFormat::Rgba8Unorm,
+            MipSemantic::TangentNormal,
+            usage,
+        ))
+    });
+    let depth_map = decoded_normal
+        .as_ref()
+        .map(|decoded| image_assets.add(image_with_r8_depth(extent, decoded.depth.clone(), usage)));
+    let metallic_roughness_map = decoded_specular.as_ref().map(|decoded| {
+        image_assets.add(image_with_rgba8_mip_chain(
+            extent,
+            decoded.metallic_roughness.clone(),
+            TextureFormat::Rgba8Unorm,
+            MipSemantic::Linear,
+            usage,
+        ))
+    });
+    let emissive_map = decoded_specular.as_ref().and_then(|decoded| {
+        decoded
+            .emissive
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3].iter().any(|channel| *channel != 0))
+            .then(|| {
+                image_assets.add(image_with_rgba8_mip_chain(
+                    extent,
+                    decoded.emissive.clone(),
+                    TextureFormat::Rgba8Unorm,
+                    MipSemantic::Linear,
+                    usage,
+                ))
+            })
+    });
+    let has_depth = depth_map.is_some();
+    let has_metallic_roughness = metallic_roughness_map.is_some();
+    let has_emissive = emissive_map.is_some();
+    info!(
+        "Block '{block_id}' {face} face PBR maps resolved independently: normal={}, specular={}",
+        has_depth, has_metallic_roughness
+    );
+    Some(standard_materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(handles.albedo.clone()),
+        normal_map_texture: normal_map,
+        flip_normal_map_y: definition.textures.normal_map_y_flip,
+        metallic_roughness_texture: metallic_roughness_map,
+        emissive: if has_emissive {
+            bevy::color::LinearRgba::WHITE
+        } else {
+            bevy::color::LinearRgba::BLACK
+        },
+        emissive_texture: emissive_map,
+        metallic: if has_metallic_roughness { 1.0 } else { 0.0 },
+        perceptual_roughness: 1.0,
+        reflectance: 0.5,
+        depth_map,
+        parallax_depth_scale: effective_parallax_depth_scale(
+            definition.textures.parallax_depth_scale,
+        ),
+        parallax_mapping_method: if has_depth {
+            ParallaxMappingMethod::Relief {
+                max_steps: definition.textures.parallax_relief_steps,
+            }
+        } else {
+            ParallaxMappingMethod::default()
+        },
+        max_parallax_layer_count: definition.textures.parallax_layers,
+        ..default()
+    }))
 }
 
 fn compiled_standard_material(
@@ -1207,6 +1400,28 @@ fn fallback_cubic_interpolate(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32
     ((a * t + b) * t + c) * t + p1
 }
 
+fn cycled_block_id<'a>(
+    catalog: &'a crate::config::schema::BlockCatalog,
+    current_block_id: &str,
+    direction: isize,
+) -> Option<&'a str> {
+    let selection_count = if catalog.selection_order.is_empty() {
+        catalog.blocks.len()
+    } else {
+        catalog.selection_order.len()
+    };
+    if selection_count == 0 {
+        return None;
+    }
+
+    let current_index = (0..selection_count)
+        .find(|index| catalog.selectable_block_id(*index) == Some(current_block_id))
+        .unwrap_or(0);
+    let next_index =
+        (current_index as isize + direction).rem_euclid(selection_count as isize) as usize;
+    catalog.selectable_block_id(next_index)
+}
+
 fn choose_active_block(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<AppMode>>,
@@ -1231,10 +1446,22 @@ fn choose_active_block(
     ]
     .iter()
     .position(|key| keys.just_pressed(*key));
-    if let Some(id) = selected_index
+    let cycle_direction = if keys.just_pressed(KeyCode::BracketRight) {
+        Some(1)
+    } else if keys.just_pressed(KeyCode::BracketLeft) {
+        Some(-1)
+    } else {
+        None
+    };
+    let selected_id = selected_index
         .and_then(|index| config.blocks.selectable_block_id(index))
-        .filter(|id| config.blocks.blocks.contains_key(*id))
-    {
+        .or_else(|| {
+            cycle_direction.and_then(|direction| {
+                cycled_block_id(&config.blocks, &world.active_block_id, direction)
+            })
+        })
+        .filter(|id| config.blocks.blocks.contains_key(*id));
+    if let Some(id) = selected_id {
         world.active_block_id = id.to_owned();
         info!("Selected terrain block '{id}'");
     }
@@ -1283,10 +1510,13 @@ fn interact_with_terrain(
 
     // The terrain is a deterministic heightfield. A bounded ray march avoids allocating a
     // collider query per cell and resolves the exact absolute grid coordinate for placement.
+    const MAX_RAY_DISTANCE_M: f64 = 1_024.0;
+    let ray_step_m = grid.cell_size_world_units();
+    let ray_steps = (MAX_RAY_DISTANCE_M / ray_step_m).ceil() as usize;
     let mut hit = None;
     let mut previous_clearance = f64::INFINITY;
-    for step in 0..=4_096 {
-        let distance = step as f64 * 0.25;
+    for step in 0..=ray_steps {
+        let distance = (step as f64 * ray_step_m).min(MAX_RAY_DISTANCE_M);
         let point = absolute_origin + direction * distance;
         let Ok(cell) = grid.world_to_cell(point) else {
             break;
@@ -1465,6 +1695,8 @@ fn settle_granular_blocks(
     let active_min_x = camera_cell.x.saturating_sub(active_radius_cells);
     let active_max_x = camera_cell.x.saturating_add(active_radius_cells);
 
+    let cell_size_m = grid.cell_size_world_units() as f32;
+
     const NEIGHBORS: [(i64, i64); 8] = [
         (-1, 0),
         (1, 0),
@@ -1536,7 +1768,12 @@ fn settle_granular_blocks(
                 .unwrap_or(0.0);
                 let target_height = target_base as f32 - world.excavation_depth(nx, nz)
                     + column_height_from_snapshot(snapshot, (nx, nz), &config);
-                let distance = if dx != 0 && dz != 0 { 0.3535534 } else { 0.25 };
+                let distance = cell_size_m
+                    * if dx != 0 && dz != 0 {
+                        std::f32::consts::SQRT_2
+                    } else {
+                        1.0
+                    };
                 let excess = slope_excess_height(
                     source_height,
                     target_height,
@@ -2025,12 +2262,12 @@ mod tests {
             + world.inventory.values().sum::<f64>();
 
         let removed = world.remove_top((0, 0), &catalog.blocks).unwrap();
-        assert!((removed.mass_units - 0.25).abs() < 1.0e-12);
+        assert!((removed.mass_units - 4.0).abs() < 1.0e-12);
         world.add_to_inventory(removed);
 
-        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
-        assert_eq!(world.inventory.get("dirt"), Some(&0.25));
-        assert_eq!(world.to_persisted_inventory().get("dirt"), Some(&0.25));
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 4.0).abs() < 1.0e-12);
+        assert_eq!(world.inventory.get("dirt"), Some(&4.0));
+        assert_eq!(world.to_persisted_inventory().get("dirt"), Some(&4.0));
 
         world.deposit((1, 0), &dirt, "dirt");
         assert_eq!(world.inventory.get("dirt"), None);
@@ -2042,7 +2279,7 @@ mod tests {
             .sum::<f64>()
             + world.inventory.values().sum::<f64>();
         assert!((total_after - total_before).abs() < 1.0e-12);
-        assert!((world.column(1, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
+        assert!((world.column(1, 0).unwrap()[0].mass_units - 4.0).abs() < 1.0e-12);
     }
 
     #[test]
@@ -2077,7 +2314,7 @@ mod tests {
         world.deposit((0, 0), &dirt, "dirt");
 
         assert_eq!(world.inventory.get("dirt"), Some(&0.1));
-        assert!((world.column(0, 0).unwrap()[0].mass_units - 0.25).abs() < 1.0e-12);
+        assert!((world.column(0, 0).unwrap()[0].mass_units - 4.0).abs() < 1.0e-12);
     }
 
     #[test]
@@ -2308,8 +2545,133 @@ mod tests {
         assert_eq!(catalog.blocks["stone"].behavior, BlockBehavior::Solid);
         assert!(catalog.blocks["dirt"].textures.occlusion.is_none());
         assert!(catalog.blocks["stone"].textures.occlusion.is_none());
-        assert!((catalog.blocks["dirt"].mass_per_placement - 0.25).abs() < f32::EPSILON);
-        assert!((catalog.blocks["stone"].mass_per_placement - 0.25).abs() < f32::EPSILON);
+        assert!((catalog.blocks["dirt"].mass_per_placement - 4.0).abs() < f32::EPSILON);
+        assert!((catalog.blocks["stone"].mass_per_placement - 4.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn block_catalog_exposes_all_requested_terrain_materials_without_duplicates() {
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let requested = [
+            "grass_block",
+            "coarse_dirt",
+            "podzol",
+            "mycelium",
+            "sand",
+            "red_sand",
+            "gravel",
+            "clay",
+            "mud",
+            "cobblestone",
+            "deepslate",
+            "cobbled_deepslate",
+            "granite",
+            "diorite",
+            "andesite",
+            "tuff",
+            "calcite",
+            "obsidian",
+            "bedrock",
+        ];
+
+        let unique_ids = catalog
+            .blocks
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique_ids.len(), catalog.blocks.len());
+        let selection_ids = catalog
+            .selection_order
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(selection_ids.len(), catalog.selection_order.len());
+        for block_id in requested {
+            let definition = catalog
+                .blocks
+                .get(block_id)
+                .unwrap_or_else(|| panic!("requested terrain material '{block_id}' is absent"));
+            assert!((definition.mass_per_placement - 4.0).abs() < f32::EPSILON);
+            assert!(
+                definition.terrain.is_some(),
+                "{block_id} must declare its terrain role"
+            );
+        }
+
+        let legacy_source_sets = [
+            "coarse_dirt",
+            "sand",
+            "gravel",
+            "clay",
+            "granite",
+            "diorite",
+            "andesite",
+            "bedrock",
+        ];
+        for block_id in legacy_source_sets {
+            let definition = &catalog.blocks[block_id];
+            assert!(
+                definition.textures.normal.is_some(),
+                "{block_id} normal map"
+            );
+            assert!(
+                definition.textures.specular.is_some(),
+                "{block_id} specular map"
+            );
+        }
+
+        assert_eq!(
+            catalog.blocks["grass_block"].textures.face_variants["top"].albedo,
+            "textures/block/grass_block_top.png"
+        );
+        assert_eq!(
+            catalog.blocks["grass_block"].textures.face_variants["side"].albedo,
+            "textures/block/grass_block_side.png"
+        );
+        assert_eq!(
+            catalog.blocks["podzol"].textures.face_variants["top"].albedo,
+            "textures/block/podzol_top.png"
+        );
+        assert_eq!(
+            catalog.blocks["podzol"].textures.face_variants["side"].albedo,
+            "textures/block/podzol_side.png"
+        );
+        assert!(
+            catalog.blocks["podzol"].textures.face_variants["side"]
+                .specular
+                .is_none()
+        );
+        assert!(
+            catalog.blocks["grass_block"]
+                .textures
+                .face_variants
+                .contains_key("top")
+        );
+        assert!(
+            !catalog.blocks["grass_block"]
+                .textures
+                .face_variants
+                .contains_key("side_overlay")
+        );
+        assert_eq!(
+            catalog.blocks["mud"].terrain.as_ref().unwrap().placement,
+            crate::config::schema::BlockPlacementAvailability::GeneratedOnly
+        );
+        assert_eq!(
+            catalog.blocks["dirt"].terrain.is_none(),
+            true,
+            "the existing dirt definition is not reclassified by this change"
+        );
+        assert_eq!(
+            catalog.blocks["dirt"].textures.albedo,
+            "textures/block/dirt.png"
+        );
+
+        assert_eq!(catalog.selectable_block_id(2), Some("coarse_dirt"));
+        assert_eq!(catalog.selectable_block_id(3), Some("sand"));
+        assert_eq!(catalog.selectable_block_id(10), Some("bedrock"));
+        assert_eq!(cycled_block_id(&catalog, "stone", 1), Some("coarse_dirt"));
+        assert_eq!(cycled_block_id(&catalog, "dirt", -1), Some("obsidian"));
+        assert!(!catalog.selection_order.iter().any(|id| id == "mud"));
     }
 
     #[test]
@@ -2344,19 +2706,19 @@ mod tests {
             (-7, 11),
             BlockParcel {
                 block_id: "dirt".to_owned(),
-                mass_units: 0.4,
+                mass_units: 4.4,
             },
         );
 
         let first = world.remove_top((-7, 11), &catalog.blocks).unwrap();
-        assert!((first.mass_units - 0.25).abs() < 1.0e-12);
+        assert!((first.mass_units - 4.0).abs() < 1.0e-12);
         world.add_to_inventory(first);
         let second = world.remove_top((-7, 11), &catalog.blocks).unwrap();
-        assert!((second.mass_units - 0.15).abs() < 1.0e-12);
+        assert!((second.mass_units - 0.4).abs() < 1.0e-12);
         world.add_to_inventory(second);
 
         assert!(world.column(-7, 11).is_none());
-        assert!((world.inventory["dirt"] - 0.4).abs() < 1.0e-12);
+        assert!((world.inventory["dirt"] - 4.4).abs() < 1.0e-12);
         assert!(world.remove_top((-7, 11), &catalog.blocks).is_none());
     }
 
@@ -2391,7 +2753,7 @@ mod tests {
     #[test]
     fn repose_threshold_is_stable_for_cardinal_and_diagonal_neighbors() {
         let angle = 34.0_f32;
-        let cardinal_distance = 0.25_f32;
+        let cardinal_distance = 1.0_f32;
         let diagonal_distance = std::f32::consts::SQRT_2 * cardinal_distance;
         let cardinal_drop = angle.to_radians().tan() * cardinal_distance;
         let diagonal_drop = angle.to_radians().tan() * diagonal_distance;
@@ -2484,6 +2846,6 @@ mod tests {
         let records = state.to_persisted_cells();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].coordinate_xz, [10, -4]);
-        assert!((records[0].mass_units - 0.25).abs() < f64::EPSILON);
+        assert!((records[0].mass_units - 4.0).abs() < f64::EPSILON);
     }
 }

@@ -1,0 +1,75 @@
+Project-owned terrain source texture inventory
+Source directory: local project-owner-supplied texture directory (absolute path intentionally omitted)
+Generated: 2026-12-01T15:34:37.2054450-06:00
+Only the explicit allowlist in scripts/install-source-block-textures.ps1 was considered.
+Missing files are reported against this source directory only; no ownership/licensing inference is made.
+
+
+Block             Face         Map      File                           Status
+-----             ----         ---      ----                           ------
+andesite          all          diffuse  andesite.png                   kept existing
+andesite          all          normal   andesite_n.png                 kept existing
+andesite          all          specular andesite_s.png                 kept existing
+bedrock           all          diffuse  bedrock.png                    kept existing
+bedrock           all          normal   bedrock_n.png                  kept existing
+bedrock           all          specular bedrock_s.png                  kept existing
+calcite           all          diffuse  calcite.png                    missing (renderer fallback)
+calcite           all          normal   calcite_n.png                  missing (renderer fallback)
+calcite           all          specular calcite_s.png                  missing (renderer fallback)
+clay              all          diffuse  clay.png                       kept existing
+clay              all          normal   clay_n.png                     kept existing
+clay              all          specular clay_s.png                     kept existing
+coarse_dirt       all          diffuse  coarse_dirt.png                kept existing
+coarse_dirt       all          normal   coarse_dirt_n.png              kept existing
+coarse_dirt       all          specular coarse_dirt_s.png              kept existing
+cobbled_deepslate all          diffuse  cobbled_deepslate.png          missing (renderer fallback)
+cobbled_deepslate all          normal   cobbled_deepslate_n.png        missing (renderer fallback)
+cobbled_deepslate all          specular cobbled_deepslate_s.png        missing (renderer fallback)
+cobblestone       all          diffuse  cobblestone.png                kept existing
+cobblestone       all          normal   cobblestone_n.png              kept existing
+cobblestone       all          specular cobblestone_s.png              kept existing
+deepslate         all          diffuse  deepslate.png                  missing (renderer fallback)
+deepslate         all          normal   deepslate_n.png                missing (renderer fallback)
+deepslate         all          specular deepslate_s.png                missing (renderer fallback)
+diorite           all          diffuse  diorite.png                    kept existing
+diorite           all          normal   diorite_n.png                  kept existing
+diorite           all          specular diorite_s.png                  kept existing
+granite           all          diffuse  granite.png                    kept existing
+granite           all          normal   granite_n.png                  kept existing
+granite           all          specular granite_s.png                  kept existing
+grass_block       side         diffuse  grass_block_side.png           kept existing
+grass_block       side         normal   grass_block_side_n.png         kept existing
+grass_block       side         specular grass_block_side_s.png         kept existing
+grass_block       side_overlay diffuse  grass_block_side_overlay.png   found (renderer overlay unsupported; not installed)
+grass_block       side_overlay normal   grass_block_side_overlay_n.png missing (renderer fallback)
+grass_block       side_overlay specular grass_block_side_overlay_s.png missing (renderer fallback)
+grass_block       top          diffuse  grass_block_top.png            kept existing
+grass_block       top          normal   grass_block_top_n.png          kept existing
+grass_block       top          specular grass_block_top_s.png          kept existing
+gravel            all          diffuse  gravel.png                     kept existing
+gravel            all          normal   gravel_n.png                   kept existing
+gravel            all          specular gravel_s.png                   kept existing
+mud               all          diffuse  mud.png                        missing (renderer fallback)
+mud               all          normal   mud_n.png                      missing (renderer fallback)
+mud               all          specular mud_s.png                      missing (renderer fallback)
+mycelium          all          diffuse  mycelium.png                   missing (renderer fallback)
+mycelium          all          normal   mycelium_n.png                 missing (renderer fallback)
+mycelium          all          specular mycelium_s.png                 missing (renderer fallback)
+obsidian          all          diffuse  obsidian.png                   kept existing
+obsidian          all          normal   obsidian_n.png                 kept existing
+obsidian          all          specular obsidian_s.png                 kept existing
+podzol            side         diffuse  podzol_side.png                kept existing
+podzol            side         normal   podzol_side_n.png              kept existing
+podzol            side         specular podzol_side_s.png              missing (renderer fallback)
+podzol            top          diffuse  podzol_top.png                 kept existing
+podzol            top          normal   podzol_top_n.png               kept existing
+podzol            top          specular podzol_top_s.png               kept existing
+red_sand          all          diffuse  red_sand.png                   kept existing
+red_sand          all          normal   red_sand_n.png                 kept existing
+red_sand          all          specular red_sand_s.png                 kept existing
+sand              all          diffuse  sand.png                       kept existing
+sand              all          normal   sand_n.png                     kept existing
+sand              all          specular sand_s.png                     kept existing
+tuff              all          diffuse  tuff.png                       missing (renderer fallback)
+tuff              all          normal   tuff_n.png                     missing (renderer fallback)
+tuff              all          specular tuff_s.png                     missing (renderer fallback)

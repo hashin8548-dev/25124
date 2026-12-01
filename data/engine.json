@@ -21,7 +21,7 @@
     "sleep_after_seconds": 0.5
   },
   "grid": {
-    "cell_size_world_units": 0.25,
+    "cell_size_world_units": 1.0,
     "origin_absolute_world_units": [0.0, 0.0, 0.0]
   },
   "camera": {
