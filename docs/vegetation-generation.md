@@ -65,11 +65,15 @@ See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the r
 
 ## Verification snapshot
 
-- `cargo fmt --all -- --check`: passed.
-- `cargo check --offline --profile ci --jobs 1`: passed.
-- `git diff --check`: passed (the working tree emits line-ending conversion warnings for pre-existing LF files).
-- Focused adjacent-chunk generation test: passed; adjacent chunks generated in forward and reverse order produce identical vegetation payloads.
-- Full `cargo test --offline --profile ci --jobs 1 -- --test-threads=1`: 8 texture-compiler tests passed; 362 of 373 main-crate tests passed. All 16 vegetation-specific tests passed. Eleven unrelated/shared-WIP failures remained: one material catalog ordering assertion, two Big Globe field-reference assertions, seven Big Globe lake/water feature assertions (five generated-chunk panics caused by indexing an empty biome array, plus lake ice/sugar-cane reference mismatches), and one geological-sidewall material-strata assertion. These failures are outside the vegetation feature module; investigate the active material/world-generation WIP before treating the complete project suite as green.
-- In-game visual review was not performed: no game process was running during the audit and none of the nine vegetation diffuse textures was installed.
+- The terrain/vegetation generator integration at parent commit `c481069` passed `cargo fmt --all -- --check` and `cargo check --offline --profile ci --jobs 1` in the connected working tree.
+- A subsequent local full run at that integration point reported 374 application tests and 8 texture-compiler tests passing. That working tree also contained separate, uncommitted liquid-simulation WIP, so this is not a clean validation result for the terrain branch alone.
+- Follow-up commit `81182d8` adds material schema, validation, procedural alpha silhouettes, and renderer alpha-mode wiring. It has **not** been compiled or tested after those changes. GitHub Actions reports no workflow run for that commit.
+- No in-game visual review has been performed. The MIEJOJO source images remain absent; the runtime fallback paths need rendered inspection before visual acceptance.
 
-The full-suite result above is the captured run before the final one-metre halo margin was raised from 12 m to 13 m to include the maximum half-leaf-card extent in spacing-conflict reconstruction. After that final change, `cargo test --offline --profile ci --jobs 1 vegetation -- --test-threads=1` passed all 16 matching tests.
+Reproduce against the published branch with:
+
+    cargo fmt --all -- --check
+    cargo check --offline --profile ci --jobs 1
+    cargo test --offline --profile ci --jobs 1 -- --test-threads=1
+
+The procedural-alpha regression test verifies determinism, transparent/opaque coverage, and that legacy opaque fallback remains unchanged.

@@ -22,7 +22,7 @@ All nine entries currently use the existing `timber` physical-material profile a
 
 - `oak_log` declares generic `side` and `top` face variants. The renderer emits bark sides using the base/side material and exposed log ends through `oak_log::top`.
 - `alpha_cutoff` is an optional block-texture setting. The terrain vegetation renderer derives cutout use and threshold from this setting instead of duplicating a list of material IDs.
-- `procedural_alpha_shape` selects a deterministic fallback silhouette (leaf cluster, flower, mushroom, or sapling) when an authored albedo is absent. The fallback retains binary alpha through the sRGB mip chain. Legacy blocks without this setting remain opaque.
+- `procedural_alpha_shape` selects a deterministic fallback silhouette (leaf cluster, flower, mushroom, or sapling) when an authored albedo is absent. The base fallback texels are transparent or opaque; normal sRGB mip filtering can create intermediate edge alpha, and the configured `AlphaMode::Mask` cutoff is applied when those levels are sampled. Legacy blocks without this setting remain opaque.
 - Authored texture paths are configured, but the corresponding MIEJOJO archive textures have not been copied into the repository. Its README restricts redistribution without permission, so no extracted pixels are committed or packaged. Until separately licensed assets are supplied at those paths, startup uses generated procedural PBR maps.
 
 The configured file names are expected future asset paths, not evidence that the source files are presently installed. Do not substitute `oak_leave.png` for `oak_leaves.png`, or `red_mushroom_block.png` for the small red mushroom, without explicit asset authorization and visual verification.
