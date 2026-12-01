@@ -2361,14 +2361,17 @@ enum HumanSmokeStage {
 
 const HUMAN_SMOKE_GROUND_SETTLE_TIMEOUT_S: f32 = 2.0;
 const HUMAN_SMOKE_BARRIER_WALK_FRACTION: f32 = 0.20;
-const HUMAN_SMOKE_BARRIER_HALF_WIDTH_M: f32 = 1.25;
-const HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M: f32 = 1.5;
-const HUMAN_SMOKE_BARRIER_HALF_DEPTH_M: f32 = 0.10;
+const HUMAN_SMOKE_BARRIER_WIDTH_M: f32 = 1.25;
+const HUMAN_SMOKE_BARRIER_DEPTH_M: f32 = 0.10;
 const HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M: f32 = 0.10;
+
+fn human_smoke_barrier_height_m(capsule_height_m: f32, capsule_radius_m: f32) -> f32 {
+    capsule_height_m + 2.0 * capsule_radius_m
+}
 
 fn human_smoke_barrier_offset_m(capsule_radius_m: f32, baseline_walk_distance_m: f32) -> f32 {
     capsule_radius_m
-        + HUMAN_SMOKE_BARRIER_HALF_DEPTH_M
+        + HUMAN_SMOKE_BARRIER_DEPTH_M
         + baseline_walk_distance_m * HUMAN_SMOKE_BARRIER_WALK_FRACTION
 }
 
@@ -3025,16 +3028,22 @@ fn run_human_smoke_test(
             let barrier_forward = barrier_rotation * Vec3::NEG_Z;
             let barrier_offset =
                 human_smoke_barrier_offset_m(config.player.capsule_radius_m, state.walk_distance_m);
+            let barrier_height_m = human_smoke_barrier_height_m(
+                config.player.capsule_height_m,
+                config.player.capsule_radius_m,
+            );
             let mut barrier_translation =
                 player_transform.translation + barrier_forward * barrier_offset;
             barrier_translation.y = player_transform.translation.y;
             commands.spawn((
                 Name::new("Human smoke-test collision barrier"),
                 RigidBody::Static,
+                // Avian's cuboid arguments are full extents; span the complete capsule
+                // and extend one radius beyond both tips so it cannot slide underneath.
                 Collider::cuboid(
-                    HUMAN_SMOKE_BARRIER_HALF_WIDTH_M,
-                    HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M,
-                    HUMAN_SMOKE_BARRIER_HALF_DEPTH_M,
+                    HUMAN_SMOKE_BARRIER_WIDTH_M,
+                    barrier_height_m,
+                    HUMAN_SMOKE_BARRIER_DEPTH_M,
                 ),
                 Transform {
                     translation: barrier_translation,
@@ -3043,6 +3052,10 @@ fn run_human_smoke_test(
                 },
                 GlobalTransform::default(),
             ));
+            println!(
+                "HUMAN_SMOKE_BARRIER_EXTENTS_M={:.3},{:.3},{:.3}",
+                HUMAN_SMOKE_BARRIER_WIDTH_M, barrier_height_m, HUMAN_SMOKE_BARRIER_DEPTH_M
+            );
 
             state.movement_start = Some(player_transform.translation);
             keys.press(KeyCode::KeyW);
@@ -3136,8 +3149,7 @@ fn run_human_smoke_test(
                 report_human_smoke_failure(
                     &format!(
                         "player did not settle on the streamed natural-terrain collider (center_y={:.3}, expected_center_y={expected_center_height:.3}, surface_y={surface_y:.3}, vertical_speed_m_s={:.3}, vertical_error_m={vertical_error:.3})",
-                        player_transform.translation.y,
-                        motion.vertical_speed
+                        player_transform.translation.y, motion.vertical_speed
                     ),
                     &mut exit,
                 );
@@ -6725,7 +6737,7 @@ mod spawn_safety_tests {
     use bevy::math::DVec3;
 
     use super::{
-        HUMAN_SMOKE_BARRIER_HALF_DEPTH_M, PLAYER_SPAWN_CLEARANCE_M,
+        HUMAN_SMOKE_BARRIER_DEPTH_M, PLAYER_SPAWN_CLEARANCE_M,
         generated_natural_terrain_surface_y_at_spawn, generated_platform_surface_y_at_spawn,
         human_smoke_barrier_max_distance_m, human_smoke_barrier_offset_m,
         resolve_player_spawn_position, safe_spawn_feet_y,
@@ -6735,13 +6747,22 @@ mod spawn_safety_tests {
     #[test]
     fn human_smoke_barrier_intercepts_within_the_measured_walk_window() {
         let capsule_radius_m = 0.32;
+        let capsule_height_m = 2.0;
         let baseline_walk_distance_m = 0.144;
+        let barrier_height_m = human_smoke_barrier_height_m(capsule_height_m, capsule_radius_m);
+        let barrier_half_height_m = barrier_height_m * 0.5;
+        let capsule_half_height_m = capsule_height_m * 0.5;
+        let vertical_margin_m = barrier_half_height_m - capsule_half_height_m;
         let offset_m = human_smoke_barrier_offset_m(capsule_radius_m, baseline_walk_distance_m);
         // Avian's Collider::cuboid arguments are full extents, not half extents.
-        let barrier_half_depth_m = HUMAN_SMOKE_BARRIER_HALF_DEPTH_M * 0.5;
+        let barrier_half_depth_m = HUMAN_SMOKE_BARRIER_DEPTH_M * 0.5;
         let clearance_m = offset_m - barrier_half_depth_m - capsule_radius_m;
         let maximum_distance_m = human_smoke_barrier_max_distance_m(baseline_walk_distance_m);
 
+        assert!(
+            vertical_margin_m >= capsule_radius_m,
+            "barrier must extend beyond both capsule tips by at least one radius"
+        );
         assert!(
             clearance_m > 0.0,
             "barrier must not overlap the idle capsule"
