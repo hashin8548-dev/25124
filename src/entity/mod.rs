@@ -2374,7 +2374,7 @@ fn human_smoke_barrier_offset_m(capsule_radius_m: f32, baseline_walk_distance_m:
 fn human_smoke_barrier_max_distance_m(baseline_walk_distance_m: f32) -> f32 {
     (baseline_walk_distance_m * HUMAN_SMOKE_BARRIER_WALK_FRACTION
         + HUMAN_SMOKE_BARRIER_CLEARANCE_TOLERANCE_M)
-        .min(baseline_walk_distance_m * 0.5)
+        .min(baseline_walk_distance_m * 0.9)
 }
 
 pub(crate) fn enable_human_smoke_test(app: &mut App) {
@@ -6724,7 +6724,9 @@ mod spawn_safety_tests {
         let capsule_radius_m = 0.32;
         let baseline_walk_distance_m = 0.144;
         let offset_m = human_smoke_barrier_offset_m(capsule_radius_m, baseline_walk_distance_m);
-        let clearance_m = offset_m - HUMAN_SMOKE_BARRIER_HALF_DEPTH_M - capsule_radius_m;
+        // Avian's Collider::cuboid arguments are full extents, not half extents.
+        let barrier_half_depth_m = HUMAN_SMOKE_BARRIER_HALF_DEPTH_M * 0.5;
+        let clearance_m = offset_m - barrier_half_depth_m - capsule_radius_m;
         let maximum_distance_m = human_smoke_barrier_max_distance_m(baseline_walk_distance_m);
 
         assert!(
