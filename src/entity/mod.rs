@@ -3411,7 +3411,10 @@ fn run_human_smoke_test(
                     state.stage_elapsed,
                     dt,
                     state.total_elapsed,
-                    clock.active_action.as_ref().map_or("none", |action| action.name.as_str()),
+                    clock
+                        .active_action
+                        .as_ref()
+                        .map_or("none", |action| action.name.as_str()),
                     clock.clip,
                     clock.phase,
                     state.action_started,
@@ -5172,11 +5175,7 @@ fn update_player_controller(
                 }
                 info!(
                     "Starting player animation action '{}' (clip='{}', dt={:.4}s, phase={:.3}, falling={})",
-                    requested.name,
-                    requested.clip,
-                    dt,
-                    clock.phase,
-                    falling
+                    requested.name, requested.clip, dt, clock.phase, falling
                 );
                 action_events.write(AnimationActionEvent {
                     player: player_entity,
