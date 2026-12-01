@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use avian3d::{
-    dynamics::rigid_body::forces::{Forces, ReadRigidBodyForces, WriteRigidBodyForces},
+    dynamics::rigid_body::forces::{ConstantLinearAcceleration, Forces, ReadRigidBodyForces, WriteRigidBodyForces},
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
         Collider, CustomPositionIntegration, Gravity, GravityScale, LinearDamping, LinearVelocity,
@@ -141,7 +141,7 @@ type PlayerMovementQuery<'w, 's> = Query<
         &'static mut RootMotionIntent,
         &'static mut PlayerMotion,
         &'static mut LinearVelocity,
-        Forces,
+        &'static mut ConstantLinearAcceleration,
     ),
     With<PlayerCharacter>,
 >;
@@ -3953,6 +3953,7 @@ fn spawn_player(
             LockedAxes::ROTATION_LOCKED,
             LinearDamping(0.0),
             GravityScale(1.0),
+            ConstantLinearAcceleration(Vec3::ZERO),
             Mass(config.player.mass_kg),
             // capsule_height_m is the total tip-to-tip height; Avian's second argument is the
             // cylindrical segment height excluding the two hemispherical caps.
@@ -5336,10 +5337,11 @@ fn move_player_with_root_motion(
         mut intent,
         mut motion,
         mut linear_velocity,
-        mut forces,
+        mut ground_acceleration,
     ) in &mut players
     {
         if motion.fly_enabled {
+            ground_acceleration.0 = Vec3::ZERO;
             // MoveAndSlide is deliberately flight-only. Flight owns its velocity and
             // custom position integration; ballistic movement never enters this branch.
             let requested_velocity = intent.0 / dt + Vec3::Y * linear_velocity.y;
@@ -5409,12 +5411,16 @@ fn move_player_with_root_motion(
         // component while the previous frame and current probe both confirm walkable support.
         // Normal gravity, jump impulses, airborne motion, and deliberate downhill root motion
         // remain under their existing Avian/controller paths.
-        if motion.grounded && grounded {
-            if let Some(normal) = walkable_ground_normal {
-                let tangent_gravity = ground_tangent_gravity(gravity.0, normal);
-                forces.apply_linear_acceleration(-tangent_gravity);
-            }
-        }
+        // ConstantLinearAcceleration persists through each fixed physics step, even when
+        // the render/update rate is lower than the configured physics rate. Clear it whenever
+        // support is lost so jumping and ballistic falling retain the full gravity vector.
+        ground_acceleration.0 = if motion.grounded && grounded {
+            walkable_ground_normal.map_or(Vec3::ZERO, |normal| {
+                -ground_tangent_gravity(gravity.0, normal)
+            })
+        } else {
+            Vec3::ZERO
+        };
 
         motion.grounded = grounded;
         motion.vertical_speed = linear_velocity.y;
