@@ -2537,6 +2537,25 @@ fn begin_human_smoke_movement(state: &mut HumanSmokeTest, keys: &mut ButtonInput
     apply_human_smoke_case_input(keys, movement);
 }
 
+fn human_smoke_terrain_slope(
+    runtime: &RuntimeConfig,
+    origin: DVec3,
+    position: Vec3,
+) -> Option<(Vec2, f32)> {
+    const SAMPLE_OFFSET_M: f64 = 0.5;
+    let x = f64::from(position.x) + origin.x;
+    let z = f64::from(position.z) + origin.z;
+    let west = crate::terrain::sample_surface_height(runtime, x - SAMPLE_OFFSET_M, z)?;
+    let east = crate::terrain::sample_surface_height(runtime, x + SAMPLE_OFFSET_M, z)?;
+    let north = crate::terrain::sample_surface_height(runtime, x, z - SAMPLE_OFFSET_M)?;
+    let south = crate::terrain::sample_surface_height(runtime, x, z + SAMPLE_OFFSET_M)?;
+    let gradient = Vec2::new(
+        ((east - west) / (2.0 * SAMPLE_OFFSET_M)) as f32,
+        ((south - north) / (2.0 * SAMPLE_OFFSET_M)) as f32,
+    );
+    Some((gradient, gradient.length().atan().to_degrees()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_human_smoke_test(
     mut commands: Commands,
@@ -2747,21 +2766,45 @@ fn run_human_smoke_test(
             let actual_travel =
                 Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.y).normalize_or_zero();
             let travel_alignment = actual_travel.dot(expected_travel);
+            let mut expected_body_yaw = (-expected_travel.x).atan2(-expected_travel.z);
+            if movement.face_opposite_travel {
+                expected_body_yaw += std::f32::consts::PI;
+            }
             if travel_alignment < 0.80 {
+                let terrain_slope = human_smoke_terrain_slope(
+                    &world.runtime,
+                    world.origin.0,
+                    start,
+                )
+                .map(|(gradient, angle)| {
+                    format!(
+                        "terrain_gradient=({:.3},{:.3}) terrain_slope_deg={angle:.1}",
+                        gradient.x, gradient.y
+                    )
+                })
+                .unwrap_or_else(|| "terrain_gradient=unavailable".to_owned());
+                let heading_error = shortest_angle(clock.body_yaw, expected_body_yaw)
+                    .to_degrees();
                 report_human_smoke_failure(
                     &format!(
-                        "{} moved in the wrong direction (alignment={travel_alignment:.3})",
-                        movement.name
+                        "{} moved in the wrong direction (alignment={travel_alignment:.3}, actual=({:.3},{:.3}), expected=({:.3},{:.3}), heading_error_deg={heading_error:.1}, start=({:.2},{:.2},{:.2}), end=({:.2},{:.2},{:.2}), {terrain_slope})",
+                        movement.name,
+                        actual_travel.x,
+                        actual_travel.z,
+                        expected_travel.x,
+                        expected_travel.z,
+                        start.x,
+                        start.y,
+                        start.z,
+                        player_transform.translation.x,
+                        player_transform.translation.y,
+                        player_transform.translation.z,
                     ),
                     &mut exit,
                 );
                 return;
             }
 
-            let mut expected_body_yaw = (-expected_travel.x).atan2(-expected_travel.z);
-            if movement.face_opposite_travel {
-                expected_body_yaw += std::f32::consts::PI;
-            }
             let facing_error = shortest_angle(clock.body_yaw, expected_body_yaw).abs();
             if facing_error > 0.25 {
                 report_human_smoke_failure(
@@ -3530,10 +3573,7 @@ impl Plugin for EntityPlugin {
             .insert_resource(controller)
             .insert_resource(animations)
             .add_systems(Startup, spawn_crosshair)
-            .add_systems(
-                Update,
-                spawn_player.run_if(in_state(AppMode::Simulation)),
-            )
+            .add_systems(Update, spawn_player.run_if(in_state(AppMode::Simulation)))
             .add_systems(OnExit(AppMode::Simulation), despawn_player)
             .add_systems(
                 Update,
