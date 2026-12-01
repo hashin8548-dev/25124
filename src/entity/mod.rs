@@ -6,7 +6,9 @@ use std::{
 
 use anyhow::{Result, ensure};
 use avian3d::{
-    dynamics::rigid_body::forces::{ConstantLinearAcceleration, Forces, ReadRigidBodyForces, WriteRigidBodyForces},
+    dynamics::rigid_body::forces::{
+        ConstantLinearAcceleration, Forces, ReadRigidBodyForces, WriteRigidBodyForces,
+    },
     math::{ToF32Precision as _, ToRealPrecision as _},
     prelude::{
         Collider, CustomPositionIntegration, Gravity, GravityScale, LinearDamping, LinearVelocity,
@@ -5393,9 +5395,8 @@ fn move_player_with_root_motion(
         let walkable_ground_normal = ground_hit
             .filter(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot)
             .map(|hit| hit.normal1);
-        let grounded = walkable_ground_normal.is_some_and(|_| {
-            ground_probe_confirms_ground(true, linear_velocity.y)
-        });
+        let grounded = walkable_ground_normal
+            .is_some_and(|_| ground_probe_confirms_ground(true, linear_velocity.y));
 
         // Ground locomotion is authored root motion converted to horizontal velocity.
         // Once airborne, this system does not write velocity or position: Avian alone
@@ -6584,7 +6585,10 @@ mod tests {
         assert!(tangent.length() > 1.0);
         assert!(tangent.dot(normal).abs() <= 1.0e-4);
         assert!(tangent.z < 0.0, "gravity should pull downhill toward -Z");
-        assert!(tangent.y < 0.0, "the downhill tangent follows the descending slope");
+        assert!(
+            tangent.y < 0.0,
+            "the downhill tangent follows the descending slope"
+        );
         let correction = -tangent;
         assert!((correction + tangent).length() <= 1.0e-5);
     }
