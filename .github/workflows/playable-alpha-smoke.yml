@@ -61,7 +61,7 @@ jobs:
 
           set +e
           # Software Vulkan may run below real time; retain the gameplay-time assertions.
-          timeout --signal=TERM 180s xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" \
+          timeout --signal=TERM 360s xvfb-run --auto-servernum --server-args="-screen 0 800x450x24" \
             env XDG_RUNTIME_DIR="$RUNTIME_DIR" WGPU_BACKEND=vulkan LIBGL_ALWAYS_SOFTWARE=1 \
               RUST_LOG=info,wgpu_core=warn,wgpu_hal=warn,naga=warn \
               ./target/ci/physics_sandbox --human-smoke-test >"$LOG" 2>&1

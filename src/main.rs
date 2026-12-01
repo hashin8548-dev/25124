@@ -19,6 +19,7 @@ use bevy::{
     asset::{AssetMode, AssetPlugin},
     math::DVec3,
     prelude::*,
+    window::{PresentMode, WindowPlugin, WindowResolution},
 };
 
 use crate::{
@@ -59,18 +60,35 @@ fn run() -> Result<()> {
     }
     let asset_root = config.paths.assets_dir.to_string_lossy().into_owned();
 
+    let default_plugins = DefaultPlugins.set(AssetPlugin {
+        file_path: asset_root,
+        // Material KTX2 assets are compiled offline and loaded directly.
+        // Do not copy or recompress them through the runtime AssetProcessor.
+        mode: AssetMode::Unprocessed,
+        ..default()
+    });
+    // llvmpipe is CPU-bound on the full game viewport. Keep the gameplay smoke deterministic
+    // and fast enough to exercise the entire scenario without changing the player's world,
+    // simulation timestep, assets, or production window defaults.
+    let default_plugins = if human_smoke_test {
+        default_plugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                resolution: WindowResolution::new(640, 360).with_scale_factor_override(1.0),
+                present_mode: PresentMode::AutoNoVsync,
+                ..default()
+            }),
+            ..default()
+        })
+    } else {
+        default_plugins
+    };
+
     let mut app = App::new();
     app.insert_resource(config)
         .insert_resource(library)
         .insert_resource(world_state)
         .insert_resource(world_origin)
-        .add_plugins(DefaultPlugins.set(AssetPlugin {
-            file_path: asset_root,
-            // Material KTX2 assets are compiled offline and loaded directly.
-            // Do not copy or recompress them through the runtime AssetProcessor.
-            mode: AssetMode::Unprocessed,
-            ..default()
-        }))
+        .add_plugins(default_plugins)
         .add_plugins(EnginePlugin);
 
     if diagnostics_enabled {
