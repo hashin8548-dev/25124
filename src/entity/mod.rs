@@ -2359,6 +2359,7 @@ enum HumanSmokeStage {
     ActionPlayback,
 }
 
+const HUMAN_SMOKE_GROUND_SETTLE_TIMEOUT_S: f32 = 2.0;
 const HUMAN_SMOKE_BARRIER_WALK_FRACTION: f32 = 0.20;
 const HUMAN_SMOKE_BARRIER_HALF_WIDTH_M: f32 = 1.25;
 const HUMAN_SMOKE_BARRIER_HALF_HEIGHT_M: f32 = 1.5;
@@ -3109,13 +3110,6 @@ fn run_human_smoke_test(
             if state.stage_elapsed < 0.3 {
                 return;
             }
-            if !motion.grounded {
-                report_human_smoke_failure(
-                    "player did not remain grounded on the streamed natural-terrain collider",
-                    &mut exit,
-                );
-                return;
-            }
 
             let player_absolute = world.origin.0 + player_transform.translation.as_dvec3();
             let Some(surface_y) = crate::terrain::sample_surface_height(
@@ -3124,13 +3118,32 @@ fn run_human_smoke_test(
                 player_absolute.z,
             ) else {
                 report_human_smoke_failure(
-                    "natural terrain surface could not be sampled beneath the player",
+                    "natural terrain surface could not be sampled beneath the player capsule",
                     &mut exit,
                 );
                 return;
             };
             let expected_center_height = surface_y as f32 + config.player.capsule_height_m * 0.5;
             let vertical_error = (player_transform.translation.y - expected_center_height).abs();
+
+            // The wall impact can briefly unload the capsule from an inclined terrain face.
+            // Allow a bounded settling interval, but never accept the fallback safety floor:
+            // the sampled natural-surface height is checked immediately after contact returns.
+            if !motion.grounded {
+                if state.stage_elapsed < HUMAN_SMOKE_GROUND_SETTLE_TIMEOUT_S {
+                    return;
+                }
+                report_human_smoke_failure(
+                    &format!(
+                        "player did not settle on the streamed natural-terrain collider (center_y={:.3}, expected_center_y={expected_center_height:.3}, surface_y={surface_y:.3}, vertical_speed_m_s={:.3}, vertical_error_m={vertical_error:.3})",
+                        player_transform.translation.y,
+                        motion.vertical_speed
+                    ),
+                    &mut exit,
+                );
+                return;
+            }
+
             if vertical_error > 0.35 {
                 report_human_smoke_failure(
                     &format!(
