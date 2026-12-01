@@ -2136,6 +2136,7 @@ struct HumanSmokeTest {
     action_event_invalid: bool,
     action_head_motion_verified: bool,
     action_head_delta_rad: f32,
+    action_debug_elapsed_second: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -2478,7 +2479,11 @@ fn prepare_human_smoke_action_input(
     keys.press(KeyCode::KeyN);
     state.stage = HumanSmokeStage::ActionPlayback;
     state.stage_elapsed = 0.0;
-    println!("HUMAN_SMOKE_STAGE=nod_trigger key=N");
+    state.action_debug_elapsed_second = 0;
+    println!(
+        "HUMAN_SMOKE_STAGE=nod_input_prepared key_n_just_pressed={}",
+        keys.just_pressed(KeyCode::KeyN)
+    );
 }
 
 fn capture_human_smoke_action_events(
@@ -2493,6 +2498,10 @@ fn capture_human_smoke_action_events(
             state.action_event_invalid = true;
             continue;
         }
+        println!(
+            "HUMAN_SMOKE_STAGE=nod_event status={:?} player={:?} clip={}",
+            event.status, event.player, event.clip
+        );
         match event.status {
             AnimationActionEventStatus::Started => state.action_started = true,
             AnimationActionEventStatus::Completed => state.action_completed = true,
@@ -3388,11 +3397,28 @@ fn run_human_smoke_test(
             state.action_event_invalid = false;
             state.action_head_motion_verified = false;
             state.action_head_delta_rad = 0.0;
+            state.action_debug_elapsed_second = 0;
             state.stage = HumanSmokeStage::ActionTrigger;
             state.stage_elapsed = 0.0;
         }
         HumanSmokeStage::ActionTrigger => {}
         HumanSmokeStage::ActionPlayback => {
+            let elapsed_second = state.stage_elapsed.floor() as u32;
+            if elapsed_second > state.action_debug_elapsed_second {
+                state.action_debug_elapsed_second = elapsed_second;
+                println!(
+                    "HUMAN_SMOKE_STAGE=nod_heartbeat elapsed_s={:.2} dt_s={:.4} total_s={:.2} active_action={} clock_clip={} phase={:.3} action_started={} action_completed={} head_delta_deg={:.2}",
+                    state.stage_elapsed,
+                    dt,
+                    state.total_elapsed,
+                    clock.active_action.as_ref().map_or("none", |action| action.name.as_str()),
+                    clock.clip,
+                    clock.phase,
+                    state.action_started,
+                    state.action_completed,
+                    state.action_head_delta_rad.to_degrees(),
+                );
+            }
             if state.action_event_invalid {
                 report_human_smoke_failure(
                     "nod action emitted an event for an unexpected animation clip",
@@ -5144,6 +5170,14 @@ fn update_player_controller(
                         status: AnimationActionEventStatus::Interrupted,
                     });
                 }
+                info!(
+                    "Starting player animation action '{}' (clip='{}', dt={:.4}s, phase={:.3}, falling={})",
+                    requested.name,
+                    requested.clip,
+                    dt,
+                    clock.phase,
+                    falling
+                );
                 action_events.write(AnimationActionEvent {
                     player: player_entity,
                     action: requested.name.clone(),
