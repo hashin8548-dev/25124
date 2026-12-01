@@ -34,6 +34,16 @@ impl TerrainChunkRoot {
     pub(crate) fn has_render_surface(&self) -> bool {
         !self.surface_entities.is_empty()
     }
+
+    pub(crate) fn covers_world_position(&self, position: DVec3, grid: GridSpec) -> bool {
+        let Ok(cell) = grid.world_to_cell(position) else {
+            return false;
+        };
+        [
+            cell.x.div_euclid(CHUNK_CELLS),
+            cell.z.div_euclid(CHUNK_CELLS),
+        ] == self.coord
+    }
 }
 
 #[derive(Clone, Debug)]
