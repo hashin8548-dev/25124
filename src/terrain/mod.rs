@@ -460,13 +460,15 @@ fn stream_terrain_chunks(
         for (block_id, mesh) in
             vegetation_render::build_vegetation_meshes(&data.vegetation, &config)
         {
-            let uses_cutout = matches!(
-                block_id.as_str(),
-                "oak_leaves" | "dandelion" | "poppy" | "brown_mushroom" | "red_mushroom"
-            );
-            let material = if uses_cutout {
+            let alpha_cutoff = config
+                .blocks
+                .blocks
+                .get(&block_id)
+                .and_then(|definition| definition.textures.alpha_cutoff);
+            let material = if let Some(alpha_cutoff) = alpha_cutoff {
                 vegetation_render::cutout_material(
                     &block_id,
+                    alpha_cutoff,
                     &block_materials,
                     &mut standard_materials,
                     &mut vegetation_materials.cutout,

@@ -669,7 +669,244 @@
                                                     "generation_role":  "rock",
                                                     "placement":  "both"
                                                 }
+                                },
+                    "oak_log": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/oak_log.png",
+                            "normal": "textures/block/oak_log_n.png",
+                            "specular": "textures/block/oak_log_s.png",
+                            "face_variants": {
+                                "side": {
+                                    "albedo": "textures/block/oak_log.png",
+                                    "normal": "textures/block/oak_log_n.png",
+                                    "specular": "textures/block/oak_log_s.png"
+                                },
+                                "top": {
+                                    "albedo": "textures/block/oak_log_top.png",
+                                    "normal": "textures/block/oak_log_top_n.png",
+                                    "specular": "textures/block/oak_log_top_s.png"
                                 }
+                            },
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.39,
+                                0.23,
+                                0.12,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0.035,
+                            "parallax_layers": 10,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "oak_planks": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/oak_planks.png",
+                            "normal": "textures/block/oak_planks_n.png",
+                            "specular": "textures/block/oak_planks_s.png",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.55,
+                                0.36,
+                                0.18,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0.025,
+                            "parallax_layers": 10,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "oak_leaves": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/oak_leaves.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "leaf_cluster",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.19,
+                                0.38,
+                                0.11,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "oak_sapling": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/oak_sapling.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "sapling",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.22,
+                                0.43,
+                                0.13,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "dandelion": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/dandelion.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "flower",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.91,
+                                0.77,
+                                0.12,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "poppy": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/poppy.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "flower",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.72,
+                                0.07,
+                                0.1,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "brown_mushroom": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/brown_mushroom.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "mushroom",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.4,
+                                0.23,
+                                0.13,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "red_mushroom": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/red_mushroom.png",
+                            "alpha_cutoff": 0.45,
+                            "procedural_alpha_shape": "mushroom",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.72,
+                                0.08,
+                                0.07,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0,
+                            "parallax_layers": 8,
+                            "parallax_relief_steps": 8
+                        }
+                    },
+                    "sponge": {
+                        "behavior": "solid",
+                        "material": "timber",
+                        "mass_per_placement": 4,
+                        "height_per_placement_m": 0.25,
+                        "angle_of_repose_degrees": 90,
+                        "mobility": 0,
+                        "textures": {
+                            "albedo": "textures/block/sponge.png",
+                            "normal": "textures/block/sponge_n.png",
+                            "specular": "textures/block/sponge_s.png",
+                            "pbr_format": "old_pbr",
+                            "fallback_color_srgba": [
+                                0.76,
+                                0.7,
+                                0.29,
+                                1
+                            ],
+                            "normal_map_y_flip": false,
+                            "texture_scale_m": 1,
+                            "parallax_depth_scale": 0.035,
+                            "parallax_layers": 10,
+                            "parallax_relief_steps": 8
+                        }
+                    }
                },
     "selection_order":  [
                             "dirt",
@@ -692,6 +929,10 @@
                             "cobbled_deepslate",
                             "tuff",
                             "calcite",
-                            "obsidian"
+                            "obsidian",
+                            "oak_log",
+                            "oak_planks",
+                            "oak_sapling",
+                            "sponge"
                         ]
 }

@@ -413,6 +413,15 @@ pub struct BlockFaceTextureDefinition {
     pub specular: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProceduralAlphaShape {
+    LeafCluster,
+    Flower,
+    Mushroom,
+    Sapling,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockTextureDefinition {
@@ -430,6 +439,12 @@ pub struct BlockTextureDefinition {
     /// independently inherits the block's PBR decoder, UV scale and parallax settings.
     #[serde(default)]
     pub face_variants: BTreeMap<String, BlockFaceTextureDefinition>,
+    /// Optional alpha-mask cutoff for foliage and small plant materials.
+    #[serde(default)]
+    pub alpha_cutoff: Option<f32>,
+    /// Shape used only when an authored albedo is unavailable and a procedural fallback is built.
+    #[serde(default)]
+    pub procedural_alpha_shape: Option<ProceduralAlphaShape>,
     pub pbr_format: PbrTextureFormat,
     /// Fallback base color used only when this block's configured texture set is unavailable.
     pub fallback_color_srgba: [f32; 4],

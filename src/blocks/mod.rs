@@ -22,6 +22,13 @@ fn effective_parallax_depth_scale(configured: f32) -> f32 {
     configured * PARALLAX_DEPTH_BOOST
 }
 
+fn configured_alpha_mode(definition: &BlockDefinition) -> AlphaMode {
+    definition
+        .textures
+        .alpha_cutoff
+        .map_or(AlphaMode::Opaque, AlphaMode::Mask)
+}
+
 /// One indivisible placement mass. The amount is persisted independently of its rendered height.
 #[derive(Clone, Debug)]
 pub(crate) struct BlockParcel {
@@ -779,6 +786,7 @@ fn complete_texture_loads(
         let has_occlusion = occlusion_map.is_some();
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
+        alpha_mode: configured_alpha_mode(definition),
             base_color_texture: Some(handles.albedo.clone()),
             normal_map_texture: normal_map,
             flip_normal_map_y: definition.textures.normal_map_y_flip,
@@ -1057,6 +1065,7 @@ fn source_face_standard_material(
     );
     Some(standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
+        alpha_mode: configured_alpha_mode(definition),
         base_color_texture: Some(handles.albedo.clone()),
         normal_map_texture: normal_map,
         flip_normal_map_y: definition.textures.normal_map_y_flip,
@@ -1144,6 +1153,7 @@ fn compiled_standard_material(
     let has_depth = depth.is_some();
     let material = standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
+        alpha_mode: configured_alpha_mode(definition),
         base_color_texture: Some(albedo),
         normal_map_texture: normal,
         flip_normal_map_y: definition.textures.normal_map_y_flip,
@@ -1244,8 +1254,11 @@ fn procedural_fallback_material(
     image_assets: &mut Assets<Image>,
     standard_materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
-    let (albedo_bytes, normal_bytes, depth_bytes) =
-        generate_procedural_block_maps(id, definition.textures.fallback_color_srgba);
+    let (albedo_bytes, normal_bytes, depth_bytes) = generate_procedural_block_maps_with_alpha(
+        id,
+        definition.textures.fallback_color_srgba,
+        definition.textures.procedural_alpha_shape,
+    );
     let extent = Extent3d {
         width: FALLBACK_TEXTURE_EDGE as u32,
         height: FALLBACK_TEXTURE_EDGE as u32,
@@ -1275,6 +1288,7 @@ fn procedural_fallback_material(
     );
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
+        alpha_mode: configured_alpha_mode(definition),
         base_color_texture: Some(albedo),
         normal_map_texture: Some(normal),
         flip_normal_map_y: definition.textures.normal_map_y_flip,
@@ -1301,6 +1315,14 @@ fn bevy_depth_from_height(height: f32) -> u8 {
 fn generate_procedural_block_maps(
     id: &str,
     base_color_srgba: [f32; 4],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    generate_procedural_block_maps_with_alpha(id, base_color_srgba, None)
+}
+
+fn generate_procedural_block_maps_with_alpha(
+    id: &str,
+    base_color_srgba: [f32; 4],
+    alpha_shape: Option<crate::config::schema::ProceduralAlphaShape>,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let seed = id.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
@@ -1331,7 +1353,15 @@ fn generate_procedural_block_maps(
                 let base = base_color.clamp(0.0, 1.0);
                 albedo.push((base * pigment * 255.0).round().clamp(0.0, 255.0) as u8);
             }
-            albedo.push((base_color_srgba[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+            let visible = alpha_shape.map_or(true, |shape| {
+                procedural_alpha_shape_contains(shape, x, y, edge)
+            });
+            let alpha = if visible {
+                base_color_srgba[3].clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            albedo.push((alpha * 255.0).round() as u8);
         }
     }
 
@@ -1354,6 +1384,68 @@ fn generate_procedural_block_maps(
     }
 
     (albedo, normal, depth)
+}
+
+fn procedural_alpha_shape_contains(
+    shape: crate::config::schema::ProceduralAlphaShape,
+    x: usize,
+    y: usize,
+    edge: usize,
+) -> bool {
+    let u = (x as f32 + 0.5) / edge as f32;
+    let v = (y as f32 + 0.5) / edge as f32;
+    let ellipse = |center: [f32; 2], radii: [f32; 2]| {
+        let dx = (u - center[0]) / radii[0];
+        let dy = (v - center[1]) / radii[1];
+        dx * dx + dy * dy <= 1.0
+    };
+    let rect = |bounds: [f32; 4]| {
+        (bounds[0]..=bounds[2]).contains(&u) && (bounds[1]..=bounds[3]).contains(&v)
+    };
+
+    use crate::config::schema::ProceduralAlphaShape;
+    match shape {
+        ProceduralAlphaShape::LeafCluster => [
+            ([0.34, 0.35], [0.22, 0.21]),
+            ([0.62, 0.34], [0.23, 0.22]),
+            ([0.48, 0.55], [0.24, 0.23]),
+            ([0.28, 0.68], [0.18, 0.19]),
+            ([0.72, 0.66], [0.18, 0.19]),
+        ]
+        .into_iter()
+        .any(|(center, radii)| ellipse(center, radii)),
+        ProceduralAlphaShape::Flower => {
+            rect([0.475, 0.30, 0.525, 0.98])
+                || ellipse([0.37, 0.72], [0.15, 0.06])
+                || ellipse([0.63, 0.62], [0.15, 0.06])
+                || [
+                    ([0.50, 0.16], [0.13, 0.11]),
+                    ([0.64, 0.24], [0.12, 0.11]),
+                    ([0.59, 0.39], [0.12, 0.11]),
+                    ([0.41, 0.39], [0.12, 0.11]),
+                    ([0.36, 0.24], [0.12, 0.11]),
+                    ([0.50, 0.28], [0.09, 0.09]),
+                ]
+                .into_iter()
+                .any(|(center, radii)| ellipse(center, radii))
+        }
+        ProceduralAlphaShape::Mushroom => {
+            rect([0.455, 0.48, 0.545, 0.91])
+                || ellipse([0.50, 0.35], [0.34, 0.20])
+        }
+        ProceduralAlphaShape::Sapling => {
+            rect([0.48, 0.43, 0.52, 0.98])
+                || [
+                    ([0.36, 0.40], [0.20, 0.09]),
+                    ([0.64, 0.31], [0.20, 0.09]),
+                    ([0.35, 0.60], [0.18, 0.09]),
+                    ([0.65, 0.51], [0.18, 0.09]),
+                    ([0.50, 0.20], [0.17, 0.11]),
+                ]
+                .into_iter()
+                .any(|(center, radii)| ellipse(center, radii))
+        }
+    }
 }
 
 /// Periodic bicubic noise. All supported scales divide the texture edge, so repeat sampling
@@ -2134,6 +2226,49 @@ mod tests {
     }
 
     #[test]
+    fn procedural_alpha_shapes_are_deterministic_and_have_transparent_pixels() {
+        use crate::config::schema::ProceduralAlphaShape;
+
+        for (id, shape) in [
+            ("oak_leaves", ProceduralAlphaShape::LeafCluster),
+            ("oak_sapling", ProceduralAlphaShape::Sapling),
+            ("dandelion", ProceduralAlphaShape::Flower),
+            ("brown_mushroom", ProceduralAlphaShape::Mushroom),
+        ] {
+            let first = generate_procedural_block_maps_with_alpha(
+                id,
+                [0.3, 0.4, 0.2, 1.0],
+                Some(shape),
+            )
+            .0;
+            let second = generate_procedural_block_maps_with_alpha(
+                id,
+                [0.3, 0.4, 0.2, 1.0],
+                Some(shape),
+            )
+            .0;
+            assert_eq!(first, second, "{id} alpha fallback must be deterministic");
+            let mut transparent = 0;
+            let mut opaque = 0;
+            for pixel in first.chunks_exact(4) {
+                match pixel[3] {
+                    0 => transparent += 1,
+                    255 => opaque += 1,
+                    alpha => panic!("{id} mask generated non-binary alpha {alpha}"),
+                }
+            }
+            assert!(transparent > 0, "{id} must have transparent pixels");
+            assert!(opaque > 0, "{id} must retain visible pixels");
+        }
+
+        let opaque = generate_procedural_block_maps("stone", [0.3, 0.3, 0.3, 1.0]).0;
+        assert!(
+            opaque.chunks_exact(4).all(|pixel| pixel[3] == 255),
+            "legacy solid materials must remain opaque"
+        );
+    }
+
+    #[test]
     fn srgba_mipmaps_filter_in_linear_light() {
         let base = [
             0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
@@ -2672,6 +2807,93 @@ mod tests {
         assert_eq!(cycled_block_id(&catalog, "stone", 1), Some("coarse_dirt"));
         assert_eq!(cycled_block_id(&catalog, "dirt", -1), Some("obsidian"));
         assert!(!catalog.selection_order.iter().any(|id| id == "mud"));
+    }
+
+    #[test]
+    fn vegetation_catalog_registers_materials_and_keeps_generated_plants_out_of_selection() {
+        use crate::config::schema::ProceduralAlphaShape;
+
+        let catalog: crate::config::schema::BlockCatalog =
+            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+        let requested = [
+            "oak_log",
+            "oak_planks",
+            "oak_leaves",
+            "oak_sapling",
+            "dandelion",
+            "poppy",
+            "brown_mushroom",
+            "red_mushroom",
+            "sponge",
+        ];
+        let unique_ids = catalog
+            .blocks
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique_ids.len(), catalog.blocks.len());
+
+        for id in requested {
+            let definition = catalog
+                .blocks
+                .get(id)
+                .unwrap_or_else(|| panic!("vegetation material '{id}' is absent"));
+            assert_eq!(definition.behavior, BlockBehavior::Solid);
+            assert_eq!(definition.material, "timber");
+            assert!((definition.mass_per_placement - 4.0).abs() < f32::EPSILON);
+            assert!((definition.height_per_placement_m - 0.25).abs() < f32::EPSILON);
+            assert_eq!(definition.angle_of_repose_degrees, 90.0);
+            assert_eq!(definition.mobility, 0.0);
+        }
+
+        for id in ["oak_log", "oak_planks", "oak_sapling", "sponge"] {
+            assert!(
+                catalog.selection_order.iter().any(|selected| selected == id),
+                "{id} must be available as a placeable material"
+            );
+        }
+        for id in ["oak_leaves", "dandelion", "poppy", "brown_mushroom", "red_mushroom"] {
+            assert!(
+                !catalog.selection_order.iter().any(|selected| selected == id),
+                "{id} is generated geometry, not a placeable column material"
+            );
+        }
+
+        assert_eq!(
+            catalog.blocks["oak_log"].textures.face_variants["side"].albedo,
+            "textures/block/oak_log.png"
+        );
+        assert_eq!(
+            catalog.blocks["oak_log"].textures.face_variants["top"].albedo,
+            "textures/block/oak_log_top.png"
+        );
+        assert_eq!(
+            catalog.blocks["oak_log"].textures.face_variants["top"].normal.as_deref(),
+            Some("textures/block/oak_log_top_n.png")
+        );
+
+        let expected_shapes = [
+            ("oak_leaves", ProceduralAlphaShape::LeafCluster),
+            ("oak_sapling", ProceduralAlphaShape::Sapling),
+            ("dandelion", ProceduralAlphaShape::Flower),
+            ("poppy", ProceduralAlphaShape::Flower),
+            ("brown_mushroom", ProceduralAlphaShape::Mushroom),
+            ("red_mushroom", ProceduralAlphaShape::Mushroom),
+        ];
+        for (id, shape) in expected_shapes {
+            assert_eq!(
+                catalog.blocks[id].textures.alpha_cutoff,
+                Some(0.45),
+                "{id} requires a binary cutout"
+            );
+            assert_eq!(
+                catalog.blocks[id].textures.procedural_alpha_shape,
+                Some(shape),
+                "{id} requires an authored-shape procedural fallback"
+            );
+        }
+        assert_eq!(catalog.blocks["oak_log"].textures.alpha_cutoff, None);
+        assert_eq!(catalog.blocks["sponge"].textures.alpha_cutoff, None);
+        assert_eq!(catalog.blocks["sponge"].textures.procedural_alpha_shape, None);
     }
 
     #[test]

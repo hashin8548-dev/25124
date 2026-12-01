@@ -316,6 +316,17 @@ pub fn validate_all(
                 .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel)),
             "block '{id}' fallback_color_srgba channels must be finite and in [0, 1]"
         );
+        if let Some(alpha_cutoff) = block.textures.alpha_cutoff {
+            ensure!(
+                alpha_cutoff.is_finite() && (0.0..=1.0).contains(&alpha_cutoff),
+                "block '{id}' alpha_cutoff must be finite and in [0, 1]"
+            );
+        }
+        ensure!(
+            block.textures.procedural_alpha_shape.is_none()
+                || block.textures.alpha_cutoff.is_some(),
+            "block '{id}' procedural_alpha_shape requires alpha_cutoff"
+        );
         validate_asset_path(&block.textures.albedo)?;
         if let Some(normal) = &block.textures.normal {
             validate_asset_path(normal)?;

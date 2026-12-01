@@ -61,7 +61,7 @@ The trunk collision cylinders are appended to the existing static terrain chunk 
 
 ## Material/texture handoff
 
-See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the nine-ID manifest, project-owned source inventory, map availability, face-variant requirements, and alpha-cutout requirement. The audited source directory is project-owner supplied and is eligible for the normal repository and packaging workflow. Exact-name gaps in that directory remain open; do not substitute mushroom-block, foliage, or other unrelated textures for the small-plant assets.
+See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the registered nine-ID manifest, face-variant and alpha-cutout requirements, placeable/generated-only split, and deferred mechanics. The MIEJOJO archive's redistribution restrictions are respected: no archive pixels are committed or packaged. Expected authored texture paths remain configured, and deterministic procedural PBR/alpha silhouettes fill the gap until separately authorized assets are supplied. Do not substitute unrelated foliage or mushroom-block textures.
 
 ## Verification snapshot
 

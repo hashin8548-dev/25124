@@ -58,6 +58,7 @@ pub(super) fn build_vegetation_meshes(
 
 pub(super) fn cutout_material(
     block_id: &str,
+    alpha_cutoff: f32,
     block_materials: &crate::blocks::BlockMaterials,
     standard_materials: &mut Assets<StandardMaterial>,
     cache: &mut HashMap<String, (Handle<StandardMaterial>, Handle<StandardMaterial>)>,
@@ -69,7 +70,7 @@ pub(super) fn cutout_material(
         }
     }
     let mut material = standard_materials.get(base)?.clone();
-    material.alpha_mode = AlphaMode::Mask(0.45);
+    material.alpha_mode = AlphaMode::Mask(alpha_cutoff);
     let cutout = standard_materials.add(material);
     cache.insert(block_id.to_owned(), (base.clone(), cutout.clone()));
     Some(cutout)
