@@ -2744,17 +2744,6 @@ fn run_human_smoke_test(
                 player_transform.translation.z - start.z,
             );
             let distance = horizontal_delta.length();
-            if distance < 0.05 {
-                report_human_smoke_failure(
-                    &format!(
-                        "{} produced no measurable animation-derived displacement",
-                        movement.name
-                    ),
-                    &mut exit,
-                );
-                return;
-            }
-
             let Some((_, camera, _)) = cameras.iter().next() else {
                 report_human_smoke_failure("third-person camera was not present", &mut exit);
                 return;
@@ -2769,6 +2758,39 @@ fn run_human_smoke_test(
             let mut expected_body_yaw = (-expected_travel.x).atan2(-expected_travel.z);
             if movement.face_opposite_travel {
                 expected_body_yaw += std::f32::consts::PI;
+            }
+
+            if distance < 0.05 {
+                let terrain_slope =
+                    human_smoke_terrain_slope(&world.runtime, world.origin.0, start)
+                        .map(|(gradient, angle)| {
+                            format!(
+                                "terrain_gradient=({:.3},{:.3}) terrain_slope_deg={angle:.1}",
+                                gradient.x, gradient.y
+                            )
+                        })
+                        .unwrap_or_else(|| "terrain_gradient=unavailable".to_owned());
+                let heading_error = shortest_angle(clock.body_yaw, expected_body_yaw).to_degrees();
+                report_human_smoke_failure(
+                    &format!(
+                        "{} produced no measurable animation-derived displacement (distance={distance:.3}, delta=({:.3},{:.3}), alignment={travel_alignment:.3}, actual=({:.3},{:.3}), expected=({:.3},{:.3}), heading_error_deg={heading_error:.1}, start=({:.2},{:.2},{:.2}), end=({:.2},{:.2},{:.2}), {terrain_slope})",
+                        movement.name,
+                        horizontal_delta.x,
+                        horizontal_delta.y,
+                        actual_travel.x,
+                        actual_travel.z,
+                        expected_travel.x,
+                        expected_travel.z,
+                        start.x,
+                        start.y,
+                        start.z,
+                        player_transform.translation.x,
+                        player_transform.translation.y,
+                        player_transform.translation.z,
+                    ),
+                    &mut exit,
+                );
+                return;
             }
             if travel_alignment < 0.80 {
                 let terrain_slope =
