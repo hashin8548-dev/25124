@@ -31,6 +31,7 @@ use crate::{
         BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file,
     },
     engine::AppMode,
+    grid::GridSpec,
     terrain::TerrainChunkRoot,
     ui::MenuState,
     world::WorldOrigin,
@@ -3529,7 +3530,10 @@ impl Plugin for EntityPlugin {
             .insert_resource(controller)
             .insert_resource(animations)
             .add_systems(Startup, spawn_crosshair)
-            .add_systems(OnEnter(AppMode::Simulation), spawn_player)
+            .add_systems(
+                Update,
+                spawn_player.run_if(in_state(AppMode::Simulation)),
+            )
             .add_systems(OnExit(AppMode::Simulation), despawn_player)
             .add_systems(
                 Update,
@@ -3818,9 +3822,32 @@ fn spawn_player(
     cameras: Query<&FreeFlyCamera>,
     origin: Res<WorldOrigin>,
     asset_server: Res<AssetServer>,
+    grid: Res<GridSpec>,
+    players: Query<Entity, With<PlayerCharacter>>,
+    terrain_chunks: Query<(&TerrainChunkRoot, &Collider)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    if !players.is_empty() {
+        return;
+    }
+
+    // Natural terrain is streamed asynchronously. Do not let gravity start acting on the
+    // character until the chunk containing its configured spawn point has a real Avian
+    // collider in the ECS world. Sampling a future surface height alone is not support.
+    if matches!(
+        runtime.world.generation.as_ref(),
+        Some(WorldGeneration::NaturalTerrain { .. })
+    ) {
+        let spawn_position = DVec3::from_array(config.player.spawn_position_m.map(f64::from));
+        let collision_ready = terrain_chunks
+            .iter()
+            .any(|(terrain, _collider)| terrain.covers_world_position(spawn_position, *grid));
+        if !collision_ready {
+            return;
+        }
+    }
+
     if animations.clips.is_empty() {
         error!("Cannot spawn the human player because no action JSONs were loaded.");
         return;
