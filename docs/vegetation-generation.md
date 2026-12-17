@@ -1,6 +1,9 @@
 # Procedural vegetation generation
 
-Status: vegetation generation and chunk rendering are integrated. Vegetation block registration/source-texture installation and in-game visual acceptance remain pending. The project-owned source directory is referenced by the existing compiled texture manifests.
+> **Current VoxelTerrain status (2026-12-17):** This document is a historical implementation record for the earlier WorldGeneration::NaturalTerrain pipeline. The active branch now uses WorldGeneration::VoxelTerrain; src/terrain/mod.rs does not currently produce or install the vegetation payloads described below. The registered vegetation block definitions and material fallback metadata are retained, but procedural tree/ground-cover generation, vegetation rendering, trunk collision integration, and in-game visual acceptance are **not active in the current VoxelTerrain path**. Treat the sections below as prior-architecture reference, not as proof of current runtime capability. A VoxelTerrain-native port remains separate work.
+
+
+Historical status at the time this design was written: vegetation generation and chunk rendering were integrated in the earlier NaturalTerrain path. The nine material definitions are now registered, but authored source-texture installation and in-game visual acceptance remain pending; this path is not wired into current VoxelTerrain. The project-owned source directory is referenced by the existing compiled texture manifests.
 
 ## Generation ownership
 
@@ -61,15 +64,19 @@ The trunk collision cylinders are appended to the existing static terrain chunk 
 
 ## Material/texture handoff
 
-See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the nine-ID manifest, project-owned source inventory, map availability, face-variant requirements, and alpha-cutout requirement. The audited source directory is project-owner supplied and is eligible for the normal repository and packaging workflow. Exact-name gaps in that directory remain open; do not substitute mushroom-block, foliage, or other unrelated textures for the small-plant assets.
+See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the registered nine-ID manifest, face-variant and alpha-cutout requirements, placeable/generated-only split, and deferred mechanics. The MIEJOJO archive's redistribution restrictions are respected: no archive pixels are committed or packaged. Expected authored texture paths remain configured, and deterministic procedural PBR/alpha silhouettes fill the gap until separately authorized assets are supplied. Do not substitute unrelated foliage or mushroom-block textures.
 
 ## Verification snapshot
 
-- `cargo fmt --all -- --check`: passed.
-- `cargo check --offline --profile ci --jobs 1`: passed.
-- `git diff --check`: passed (the working tree emits line-ending conversion warnings for pre-existing LF files).
-- Focused adjacent-chunk generation test: passed; adjacent chunks generated in forward and reverse order produce identical vegetation payloads.
-- Full `cargo test --offline --profile ci --jobs 1 -- --test-threads=1`: 8 texture-compiler tests passed; 362 of 373 main-crate tests passed. All 16 vegetation-specific tests passed. Eleven unrelated/shared-WIP failures remained: one material catalog ordering assertion, two Big Globe field-reference assertions, seven Big Globe lake/water feature assertions (five generated-chunk panics caused by indexing an empty biome array, plus lake ice/sugar-cane reference mismatches), and one geological-sidewall material-strata assertion. These failures are outside the vegetation feature module; investigate the active material/world-generation WIP before treating the complete project suite as green.
-- In-game visual review was not performed: no game process was running during the audit and none of the nine vegetation diffuse textures was installed.
+- The terrain/vegetation generator integration at parent commit `c481069` passed `cargo fmt --all -- --check` and `cargo check --offline --profile ci --jobs 1` in the connected working tree.
+- A subsequent local full run at that integration point reported 374 application tests and 8 texture-compiler tests passing. That working tree also contained separate, uncommitted liquid-simulation WIP, so this is not a clean validation result for the terrain branch alone.
+- Follow-up commit `81182d8` adds material schema, validation, procedural alpha silhouettes, and renderer alpha-mode wiring. It has **not** been compiled or tested after those changes. GitHub Actions reports no workflow run for that commit.
+- No in-game visual review has been performed. The MIEJOJO source images remain absent; the runtime fallback paths need rendered inspection before visual acceptance.
 
-The full-suite result above is the captured run before the final one-metre halo margin was raised from 12 m to 13 m to include the maximum half-leaf-card extent in spacing-conflict reconstruction. After that final change, `cargo test --offline --profile ci --jobs 1 vegetation -- --test-threads=1` passed all 16 matching tests.
+Reproduce against the published branch with:
+
+    cargo fmt --all -- --check
+    cargo check --offline --profile ci --jobs 1
+    cargo test --offline --profile ci --jobs 1 -- --test-threads=1
+
+The procedural-alpha regression test verifies determinism, transparent/opaque coverage, and that legacy opaque fallback remains unchanged.

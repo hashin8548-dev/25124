@@ -4,8 +4,9 @@ use anyhow::{Result, ensure};
 
 use super::load::ChunkSource;
 use super::schema::{
-    AlphaMode, BlockBehavior, BlockCatalog, BodyType, ChunkFile, ColliderShape, ComponentCatalog,
-    EngineSettings, GridSettings, MAX_CHUNK_DIMENSION, MaterialCatalog, VoxelTerrainSettings,
+    AlphaMode, BlockBehavior, BlockCatalog, BlockPlacementAvailability, BodyType, ChunkFile,
+    ColliderShape, ComponentCatalog, EngineSettings, GridSettings, MAX_CHUNK_DIMENSION,
+    MaterialCatalog, TerrainGenerationRole, TerrainMaterialCategory, VoxelTerrainSettings,
     WorldDimension, WorldGeneration, WorldManifest,
 };
 
@@ -293,6 +294,53 @@ pub fn validate_all(
                 .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel)),
             "block '{id}' fallback_color_srgba channels must be finite and in [0, 1]"
         );
+        if let Some(alpha_cutoff) = block.textures.alpha_cutoff {
+            ensure!(
+                alpha_cutoff.is_finite() && (0.0..=1.0).contains(&alpha_cutoff),
+                "block '{id}' alpha_cutoff must be finite and in [0, 1]"
+            );
+        }
+        ensure!(
+            block.textures.procedural_alpha_shape.is_none()
+                || block.textures.alpha_cutoff.is_some(),
+            "block '{id}' procedural_alpha_shape requires alpha_cutoff"
+        );
+        if let Some(terrain) = &block.terrain {
+            let (expected_behavior, expected_category) = match terrain.generation_role {
+                TerrainGenerationRole::Surface => (
+                    BlockBehavior::Granular,
+                    matches!(
+                        terrain.category,
+                        TerrainMaterialCategory::Soil | TerrainMaterialCategory::Sediment
+                    ),
+                ),
+                TerrainGenerationRole::Rock => (
+                    BlockBehavior::Solid,
+                    terrain.category == TerrainMaterialCategory::Rock,
+                ),
+                TerrainGenerationRole::Boundary => (
+                    BlockBehavior::Solid,
+                    terrain.category == TerrainMaterialCategory::Boundary,
+                ),
+                TerrainGenerationRole::None => (block.behavior, true),
+            };
+            ensure!(
+                block.behavior == expected_behavior && expected_category,
+                "block '{id}' terrain category/role conflicts with its physical behavior"
+            );
+            match terrain.placement {
+                BlockPlacementAvailability::GeneratedOnly => ensure!(
+                    !selectable_blocks.contains(id),
+                    "generated-only block '{id}' must not appear in block selection order"
+                ),
+                BlockPlacementAvailability::Both | BlockPlacementAvailability::UserPlaceable => {
+                    ensure!(
+                        selectable_blocks.contains(id),
+                        "placeable terrain block '{id}' must appear in block selection order"
+                    );
+                }
+            }
+        }
         validate_asset_path(&block.textures.albedo)?;
         if let Some(normal) = &block.textures.normal {
             validate_asset_path(normal)?;
