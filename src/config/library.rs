@@ -8,6 +8,8 @@ use anyhow::{Context, Result, ensure};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 
+use super::schema::WorldGeneration;
+
 #[derive(Clone, Debug)]
 pub struct WorldLibraryEntry {
     pub id: String,
@@ -43,6 +45,10 @@ struct WorldSummary {
     regions: Vec<String>,
     #[serde(default)]
     objects: Vec<serde_json::Value>,
+    /// Parse the generation discriminator while building the library so manifests for retired
+    /// or unknown production modes do not appear as selectable worlds.
+    #[serde(default)]
+    generation: Option<WorldGeneration>,
 }
 
 fn default_world_schema_version() -> u32 {
@@ -135,6 +141,10 @@ impl WorldLibrary {
                     ));
                     continue;
                 }
+
+                // RuntimeConfig loads the full manifest later; parsing this same tagged enum
+                // here filters manifests for removed generation modes from the selectable library.
+                let _generation = summary.generation;
 
                 let preview_asset = match summary.preview_asset {
                     Some(asset) if is_safe_preview_asset(&asset) => Some(asset),

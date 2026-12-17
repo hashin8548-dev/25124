@@ -1,0 +1,670 @@
+{
+  "schema_version": 1,
+  "project": "25124",
+  "phase": "A",
+  "scope": "Canonical 1 metre editable voxel world; excludes Phase B world-generation algorithms and liquid-solver completion.",
+  "status_vocabulary": [
+    "authored_not_executed",
+    "blocked_on_agent_contract",
+    "manual_approval_required",
+    "benchmark_baseline_pending",
+    "partial_source_not_executed",
+    "source_wired_manual_acceptance_required"
+  ],
+  "invariants": {
+    "semantic_identity": "Canonical namespaced BlockStateKey and properties at absolute integer XYZ.",
+    "ownership": "VoxelWorldOwner is the loaded live authority; VoxelEditLedger is an in-memory world-scoped overlay retained across stream unload only while the process runs.",
+    "disk_durability": "Only a successful F5 save serializes the overlay; unsaved edits are session state.",
+    "derived_products": "Initial generation and async source-chunk rebuilds use the revision-aware render/full-collider/partial-collider builders with one captured owner revision and require identical per-chunk identity maps. Installed products retain target/cardinal revision and content fingerprints plus stable world/registry/shape/origin/layout provenance. Strict whole-region snapshot validation prevents stale worker inputs; final install re-derives the current target identity from a fresh owner/halo snapshot.",
+    "save_isolation": "Use temporary copied fixtures; never modify the original world/save/recovery chain.",
+    "model_acceptance": "PBR material rendering with substituted cube geometry is not official model/state parity.",
+    "production_integration": "The production input and generation hooks are source-wired. The live terrain scheduler calls all three revision-aware builders, requires exact identity-map parity, stores builder identities on installed products, revalidates rebuilt products against a fresh owner/halo snapshot, filters unloaded cache/halo data, gates spawn and player movement, catches loaded region owners up to the per-world edit-ledger cursor, and routes adjacent cross-region placement through a coordinated two-owner/session-overlay transaction after destination product readiness. A pinned 1.19.2 namespaced item registry and separate VoxelInventory resource are source-wired; the inventory has independent schema-1 WorldStateFile serialization, load validation and F5 snapshot preflight. These changes remain uncompiled/unexecuted; private Bevy scheduling, mining progression, drops, item UI and runtime physics/render acceptance remain open.",
+    "harness_boundary": "The Agent 6 test crate includes src/voxel/mod.rs and src/persistence/state.rs by path. It does not import src/main.rs, src/terrain/mod.rs, src/persistence/mod.rs or src/ui.rs; private Bevy input, streaming/install and F5/startup paths require explicit manual acceptance or a later approved public harness."
+  },
+  "requirements": [
+    {
+      "id": "VOXEL-001",
+      "gate": "Canonical representation",
+      "test": "phase_a_voxel_state_is_canonical_absolute_xyz_and_true_3d_occupancy",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "Distinct Y cells round-trip at absolute XYZ; unedited positions are AIR; revisions increment on changed states.",
+      "failure": "Aliased vertical occupancy, incorrect coordinate identity, or palette index used as semantic state.",
+      "evidence": [
+        "src/voxel/id.rs",
+        "src/voxel/chunk.rs",
+        "src/voxel/section.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-002",
+      "gate": "Negative coordinates",
+      "test": "phase_a_voxel_negative_chunk_and_section_coordinates_use_euclidean_ownership",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "Negative block coordinates map to floor-divided source chunks/sections and local coordinates 0..15.",
+      "failure": "Mirrored ownership or lost negative-coordinate edits.",
+      "evidence": [
+        "src/voxel/chunk.rs",
+        "src/voxel/edit_ledger.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-003",
+      "gate": "Dimension bounds",
+      "test": "phase_a_voxel_state_is_canonical_absolute_xyz_and_true_3d_occupancy plus explicit invalid-write case",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "Lower bound inclusive; upper bound exclusive; invalid Y rejected.",
+      "failure": "Off-by-one access at min/max Y.",
+      "evidence": [
+        "src/voxel/chunk.rs",
+        "src/terrain/generation/voxel_terrain.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-004",
+      "gate": "16m source-chunk seam",
+      "test": "phase_a_voxel_16m_chunk_edge_15_16_is_two_owned_neighbors_in_one_region",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "X15 belongs to chunk0/local15; X16 belongs to chunk1/local0; both source chunks owned by one region.",
+      "failure": "Duplicate/missing chunk ownership or seam address error.",
+      "evidence": [
+        "src/voxel/chunk.rs",
+        "src/voxel/region.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-005",
+      "gate": "128m region seam and cross-owner placement",
+      "test": "phase_a_voxel_128m_region_edge_127_128_has_single_chunk_ownership; phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overlay; cross_owner_placement_commits_destination_owner_and_ledger_together; cross_owner_placement_guard_failure_publishes_neither_owner_nor_overlay; cross_owner_placement_ledger_overflow_rejects_before_publication; cross_owner_placement_rejects_divergent_owner_overlay_cursors; cross_owner_placement_rejects_divergent_absolute_rebase_origins; cross_owner_placement_uses_stable_lock_order_when_source_address_is_second",
+      "type": "source_contract_plus_cross_system",
+      "status": "authored_not_executed",
+      "expected": "X127 is owned by the west region and X128 by the east region; a face-adjacent placement advances only the destination owner and the shared overlay cursor, while a rejected guard leaves both owners and the overlay unchanged.",
+      "failure": "Duplicate ownership, inconsistent owner/overlay cursors, partial cross-region publication, stale boundary face/collider or lost edit.",
+      "evidence": [
+        "src/voxel/region.rs",
+        "src/voxel/owner_epoch.rs",
+        "src/terrain/mod.rs",
+        "tests/phase_a_voxel_integration.rs"
+      ],
+      "manual_acceptance": "On an approved foreground session, place/break on both sides of X=127/128 across two live region owners; confirm the destination owner transaction, one owner per source chunk, current cardinal-neighbour products and no boundary crack/collider mismatch."
+    },
+    {
+      "id": "VOXEL-006",
+      "gate": "Negative-region replay",
+      "test": "phase_a_voxel_negative_region_owns_minus_one_and_replays_negative_xyz",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "XYZ(-1,-17,-1) belongs to region(-1,-1) and replays unchanged.",
+      "failure": "Incorrect region index or edit omitted on replay.",
+      "evidence": [
+        "src/voxel/chunk.rs",
+        "src/voxel/region.rs",
+        "src/voxel/edit_ledger.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-007",
+      "gate": "World-scoped overlay",
+      "test": "phase_a_voxel_overlay_replay_preserves_explicit_air_and_world_scope",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "AIR break and Granite placement replay into generated owned chunks; other world IDs remain separate.",
+      "failure": "AIR edit dropped, cross-world leakage or replay divergence.",
+      "evidence": [
+        "src/voxel/edit_ledger.rs",
+        "src/terrain/mod.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-008",
+      "gate": "DDA targeting",
+      "test": "phase_a_voxel_dda_returns_exact_cell_and_registered_selection_face",
+      "type": "source_contract",
+      "status": "partial_source_not_executed",
+      "expected": "The Agent 6 test asserts DDA cell/face against a synthetic full-cube selection fixture. P1-24 separately adds an unrun ambiguous partial-selection-corner regression; the Agent 6 test does not itself cover a non-default registered selection shape.",
+      "failure": "Wrong cell/face or ray passes through unloaded data.",
+      "evidence": [
+        "src/voxel/interaction.rs",
+        "src/voxel/owner_epoch.rs"
+      ],
+      "dependency": "Extend/execute a source-level fixture using a registered non-cube SelectionShape, tie/edge/corner cases and unavailable-chunk behavior; foreground camera/input remains private to terrain/mod.rs.",
+      "manual_acceptance": "After approval and candidate admission, exercise a registered partial selection shape through real camera targeting; cover face/edge/corner/tie and unavailable-chunk behavior. The current Agent 6 fixture is full-cube only."
+    },
+    {
+      "id": "VOXEL-009",
+      "gate": "Owner break/stale target",
+      "test": "phase_a_voxel_owner_break_commits_with_session_overlay_and_event",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "Successful break publishes AIR and a newer owner/chunk revision; old hit is rejected.",
+      "failure": "Double commit or stale-target mutation.",
+      "evidence": [
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/interface.rs"
+      ],
+      "dependency": "The prior matrix name was stale. This is a direct owner-plus-ledger API fixture, not a call through the private Bevy player input system."
+    },
+    {
+      "id": "VOXEL-010",
+      "gate": "Placement",
+      "test": "phase_a_voxel_owner_places_and_records_the_exact_adjacent_face_cell",
+      "type": "source_contract_plus_contract",
+      "status": "authored_not_executed",
+      "expected": "Exact face-adjacent XYZ succeeds; occupied/non-replaceable, unloaded, out-of-bounds, invalid-state and player-overlap cases reject without mutation.",
+      "failure": "Wrong destination, illegal overwrite or player embedded in placed block.",
+      "evidence": [
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/overlap.rs",
+        "src/voxel/block.rs"
+      ],
+      "dependency": "The prior matrix name was stale. This fixture's placement guard returns true; invalid destination permutations and the real player-capsule overlap query are not covered by this Agent 6 test."
+    },
+    {
+      "id": "VOXEL-011",
+      "gate": "Atomic owner plus session-overlay success path",
+      "test": "phase_a_voxel_owner_break_commits_with_session_overlay_and_event; phase_a_voxel_owner_places_and_records_the_exact_adjacent_face_cell",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "One public owner edit call returns a commit result whose owner epoch, chunk/feed revisions and edit-ledger revision agree; the in-memory world-scoped overlay contains the exact canonical state including explicit AIR; stale-hit rejection advances neither side.",
+      "failure": "Owner publication succeeds without a matching in-memory overlay value or event, or the commit result reports inconsistent revisions.",
+      "evidence": [
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/edit_ledger.rs"
+      ],
+      "dependency": "P1-25 source report describes production owner-plus-ledger transactions and the Agent 6 tests call those public owner methods directly. They remain uncompiled/unexecuted; this does not prove the private input-system wiring."
+    },
+    {
+      "id": "VOXEL-026",
+      "gate": "Owner plus overlay failure atomicity",
+      "test": "ledger_revision_failure_leaves_the_live_owner_unmodified; PhaseA-OwnerOverlay-FailureInjection",
+      "type": "cross_system_failure_injection",
+      "status": "partial_source_not_executed",
+      "expected": "Force the per-world ledger revision cursor to u64::MAX; the owner transaction rejects before publishing and owner epoch, chunk state, owner event cursor, ledger revision and entries remain unchanged.",
+      "failure": "A partial owner publication, ledger cursor change or ledger entry mutation after revision-overflow rejection.",
+      "evidence": [
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/edit_ledger.rs"
+      ],
+      "dependency": "P1-25 adds a narrow ledger-revision-overflow rejection fixture. It does not provide general fault injection for arbitrary ledger-record/owner publication failures; this case remains source-only and unexecuted."
+    },
+    {
+      "id": "VOXEL-027",
+      "gate": "Production interaction uses atomic edit API",
+      "test": "PhaseA-ProductionInteraction-AtomicEdit (source-wired private Bevy handler; manual foreground acceptance)",
+      "type": "cross_system_integration",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "The live player input path calls the owner-plus-ledger methods and reports success only from VoxelEditCommitResult; it no longer calls a test-only compatibility method and separately records the overlay.",
+      "failure": "Foreground input continues the old owner-then-ledger dual write, despite an atomic owner API being present.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/edit_ledger.rs"
+      ],
+      "dependency": "P1-25 report/read-back says handle_voxel_interaction_input calls break_target_with_ledger/place_target_with_ledger and emits success only after VoxelEditCommitResult. The Agent 6 harness cannot invoke this private Bevy system; verify break/place, feedback and failure behavior in a foreground session or later approved public harness.",
+      "manual_acceptance": "Observe the private handle_voxel_interaction_input system in a foreground session: break/place call the atomic owner+ledger API, stale/invalid requests reject, capsule guard runs, and user feedback occurs only after a successful VoxelEditCommitResult."
+    },
+    {
+      "id": "VOXEL-012",
+      "gate": "Ordered lifecycle events",
+      "test": "owner_edit_commit_publishes_one_owner_overlay_and_lifecycle_revision; versioned_read_cache_carries_cursors_without_false_chunk_revisions; PhaseA-OwnerEvent-Monotonicity",
+      "type": "cross_system_race",
+      "status": "partial_source_not_executed",
+      "expected": "Owner epoch, world revision, chunk revision and event-feed sequence remain consistent and monotonic; missed feed history requires resync.",
+      "failure": "Out-of-order or silently lost read-store lifecycle state.",
+      "evidence": [
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/interface.rs"
+      ],
+      "dependency": "P1-25 source adds owner/ledger/event cursors and bounded history/resnapshot behavior. Agent 6 and P1-25 sources have not executed; concurrent edit ordering, history-overrun detection and consumer resynchronization still need a deterministic race fixture."
+    },
+    {
+      "id": "VOXEL-013",
+      "gate": "Stale worker completion",
+      "test": "PhaseA-StaleWorker-Rejection",
+      "type": "cross_system_failure_injection",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "A build whose captured owner/registry/origin/layout and target/cardinal revision/content identities differ from the current owner/halo snapshot installs nothing. The same revision-aware identity map must be returned by render, full-collider and partial-collider builders.",
+      "failure": "Old worker result replaces newer geometry/collision.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/terrain/voxel_mesh.rs",
+        "src/terrain/voxel_collision.rs"
+      ],
+      "dependency": "The sole-agent continuation now wires the revision-aware render/full-collider/partial-collider builders into initial generation and async rebuilds, requires their identity maps to match, and compares the worker key to a freshly re-derived target/cardinal key immediately before install. The private Bevy worker-completion boundary remains unavailable to this harness; all source regressions and compilation are still unexecuted.",
+      "manual_acceptance": "Trigger a target, cardinal-neighbor, owner-unload, registry/origin or overlay change while a region or chunk worker is in flight; observe discard before install and a fresh retry."
+    },
+    {
+      "id": "VOXEL-014",
+      "gate": "Stale previously-installed pair",
+      "test": "PhaseA-InstalledPair-StaleRecovery",
+      "type": "cross_system_failure_injection",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "Installed render/collider identities are compared separately with the current owner geometry frame and per-chunk target/cardinal identity. Stale collider is removed immediately, at most a stale visual render fallback remains, and spawn/interaction/player movement stay gated until the loaded source-chunk set is coherent.",
+      "failure": "New owner state is targetable while old collider/render pair is silently treated current.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/terrain/voxel_mesh.rs",
+        "src/terrain/voxel_collision.rs"
+      ],
+      "dependency": "The sole-agent continuation wires exact builder identities into installed render/collider products, removes stale colliders, computes readiness from the current owner-loaded set and gates the target/input/player movement. The five-attempt bounded retry path remains source-only. This harness cannot inspect private ECS products or physics state.",
+      "manual_acceptance": "In the foreground runtime, edit after a render/collider pair is installed; inspect actual desired/installed identities, confirm stale collider is removed, target and movement are gated, no stale render is marked Current, then observe recovery or terminal degraded status."
+    },
+    {
+      "id": "VOXEL-015",
+      "gate": "Mesh/collider failure injection",
+      "test": "rebuild_failures_have_bounded_attempts_and_terminal_status; PhaseA-ProductFailure-MeshAndCollider",
+      "type": "cross_system_failure_injection",
+      "status": "partial_source_not_executed",
+      "expected": "Mesh, material preflight and collider failures remain identifiable; no mixed-current pair; stale status and bounded retry/terminal degradation visible.",
+      "failure": "Partial update, physics hole or permanent stale pair with no signal.",
+      "evidence": [
+        "src/terrain/voxel_mesh.rs",
+        "src/terrain/voxel_collision.rs",
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "P1-25 source covers bounded retry and terminal degraded status. Separate deterministic injections for mesh, material preflight, full-collider and partial-collider failures are not all evidenced; no private build/install failure scenario was executed.",
+      "manual_acceptance": "With approved fault injection, fail mesh, material preflight, full-collider and partial-collider builds independently; confirm no mixed-current pair and finite retry/terminal status."
+    },
+    {
+      "id": "VOXEL-016",
+      "gate": "Cardinal neighbor invalidation",
+      "test": "product_invalidation_crosses_region_and_negative_coordinate_boundaries; PhaseA-CardinalInvalidation-Fanout",
+      "type": "cross_system_dependency",
+      "status": "partial_source_not_executed",
+      "expected": "Only target and affected cardinal face-neighbours receive new product identities; diagonal/unrelated chunks stay unchanged.",
+      "failure": "Cracked faces or unnecessary whole-region rebuild.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/terrain/voxel_mesh.rs"
+      ],
+      "dependency": "The sole-agent continuation stores per-chunk identities using only global geometry provenance plus target/cardinal revisions and serialized-content fingerprints; a CPU source regression asserts an unrelated owned-chunk edit preserves the target identity. Strict whole-region content fingerprints remain worker-snapshot validation, not a dependency of all 64 installed products. Exact bounded scheduler fan-out counters and queue measurements remain unexposed.",
+      "manual_acceptance": "Instrument a single internal cell edit on each source-chunk face and record exact target/cardinal products scheduled; prove unrelated/diagonal chunks are not scheduled."
+    },
+    {
+      "id": "VOXEL-017",
+      "gate": "In-process stream unload/reload",
+      "test": "PhaseA-Streaming-UnloadReload",
+      "type": "cross_system_integration",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "Same-process regenerated region replays latest in-memory overlay including explicit AIR before first product build.",
+      "failure": "Edit disappears or stale generation snapshot overwrites authored state.",
+      "evidence": [
+        "src/voxel/edit_ledger.rs",
+        "src/terrain/mod.rs",
+        "src/terrain/generation/voxel_terrain.rs"
+      ],
+      "dependency": "The production dispatcher calls generate_chunk_with_edit_snapshot and revalidates overlay/owner/cardinal inputs before installation. Loaded region owners now catch up their bounded owned/cardinal edit overlay to the latest per-world ledger cursor before further edits. Owner-unloaded source chunks are removed from rendered/collider/read-store products and stale generator halo bytes are excluded. The Bevy unload/reload scheduler is private and remains unexecuted; perform same-process acceptance with explicit AIR and placement at signed/chunk/region boundaries.",
+      "manual_acceptance": "One-process Bevy session: edit to AIR and place a state, unload/reload target and cardinal-neighbor regions in both orders, and verify overlay replay before first new mesh/collider build."
+    },
+    {
+      "id": "VOXEL-018",
+      "gate": "F5 active-world save",
+      "test": "PhaseA-F5-ActiveWorld-Only (manual private-system acceptance; no Agent 6 test invokes save_world_on_f5)",
+      "type": "source_test_plus_manual",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "Only successful F5 serializes the active world's absolute XYZ edit overlay; failed save is not reported as durable.",
+      "failure": "False success or cross-world serialization.",
+      "evidence": [
+        "src/persistence/mod.rs",
+        "src/persistence/state.rs"
+      ],
+      "dependency": "P1-26 reports save_world_on_f5 serializes the active world's in-memory overlay through the atomic writer. The Agent 6 harness imports state.rs, not private persistence/mod.rs/F5; manually verify active-world filtering plus success/failure feedback only on disposable copied save paths.",
+      "manual_acceptance": "Use an isolated copied world/save path. Verify F5 serializes only the active world's overlay after a successful write; force/observe failure and confirm no durable-success feedback. Do not use the original save."
+    },
+    {
+      "id": "VOXEL-019",
+      "gate": "Genuine process restart",
+      "test": "PhaseA-ProcessRestart-Restore (manual genuine new-process acceptance; no Agent 6 app/startup harness)",
+      "type": "manual_runtime_acceptance",
+      "status": "manual_approval_required",
+      "expected": "New process loads the last successful F5 snapshot and restores placed/AIR edits before first render/collider build; unsaved session edits are not promised.",
+      "failure": "Lost saved edit or wrong world ID/path.",
+      "evidence": [
+        "src/main.rs",
+        "src/persistence/state.rs",
+        "src/terrain/generation/voxel_terrain.rs"
+      ],
+      "dependency": "The real startup and selected-world restore paths are in src/main.rs/src/ui.rs and are not part of the included test modules. Requires a genuine new-process restart against a disposable copied world/save after successful F5; unsaved edits must not be asserted durable.",
+      "manual_acceptance": "After successful F5 on a disposable copy, close the app and launch a genuine new process with the same world ID/path; verify saved XYZ/AIR edits restore before first product build. Unsaved changes must not be expected to persist."
+    },
+    {
+      "id": "VOXEL-020",
+      "gate": "Format-7 migration",
+      "test": "phase_a_voxel_format7_migration_preserves_legacy_world_records",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "Version advances to current; parcels, inventory, excavation, bodies and destruction data persist; absent voxel_edits stays empty.",
+      "failure": "Legacy material/object data lost or interpreted as 3D blocks.",
+      "evidence": [
+        "src/persistence/state.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-021",
+      "gate": "Current-format save and overlay-schema compatibility",
+      "test": "phase_a_voxel_current_format_round_trip_persists_absolute_xyz_and_air",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "The current declared world-state version and independent voxel-edit overlay schema round-trip canonical absolute XYZ state keys and explicit AIR without pinning the fixture to a historical version number.",
+      "failure": "Coordinate/state identity drift, overlay schema loss or test fixture silently lagging the current save format.",
+      "evidence": [
+        "src/persistence/state.rs",
+        "src/voxel/id.rs"
+      ]
+    },
+    {
+      "id": "VOXEL-022",
+      "gate": "Recovery files",
+      "test": "corrupted_primary_recovers_from_valid_backup; interrupted_replacement_with_valid_primary_is_recoverable_at_every_stage; interrupted_save_after_backup_recovery_preserves_known_good_backup; staged_previous_save_is_recovered_before_older_backup",
+      "type": "failure_injection_plus_manual",
+      "status": "authored_not_executed",
+      "expected": "Corrupt primary falls back to validated same-world .prev/.bak; valid recovery evidence and primary are retained.",
+      "failure": "Wrong-world fallback or loss of only valid recovery copy.",
+      "evidence": [
+        "src/persistence/state.rs"
+      ],
+      "dependency": "P1-26 adds recovery/fault-stage source tests in src/persistence/state.rs, which is included by path by the Agent 6 test crate. These are source fixtures only and have not been compiled or run; no F5/Bevy save integration is implied."
+    },
+    {
+      "id": "VOXEL-023",
+      "gate": "Existing user save preservation",
+      "test": "PhaseA-ExistingSave-Preservation on a disposable copy only (manual)",
+      "type": "manual_acceptance_on_copy",
+      "status": "manual_approval_required",
+      "expected": "Semantic before/after inventory preserves bodies, fragments, destruction/provenance, parcels, inventory, excavation, mass/material and recovery files; original hash unchanged.",
+      "failure": "Any lost/altered legacy record or mutation of original.",
+      "evidence": [
+        "src/persistence/state.rs",
+        "src/persistence/mod.rs"
+      ],
+      "dependency": "P1-26 migration finalization and explicit copy-only procedure.",
+      "manual_acceptance": "Copy the selected source save plus .prev/.bak chain. Compare all legacy body/fragment/destruction/provenance/parcel/inventory/excavation/mass/material/recovery fields before/after migration and save; verify original path/hash unchanged."
+    },
+    {
+      "id": "VOXEL-024",
+      "gate": "Official model/state GPU parity",
+      "test": "PhaseA-OfficialGranite-ModelReadback (manual GPU acceptance after admission)",
+      "type": "gpu_acceptance",
+      "status": "manual_approval_required",
+      "expected": "Admitted Granite official selector/model/geometry/transforms/face/UV/cull/material expectations pass production-path readback.",
+      "failure": "Mistaking PBR material-only test-cube render for model parity.",
+      "evidence": [
+        "src/terrain/voxel_mesh.rs",
+        "src/terrain/voxel_state_cache.rs",
+        "P1-21A"
+      ],
+      "dependency": "P1-23 reports an authored CPU-only official Granite selector/model graph and production-builder fixture. Granite remains unresolved in P1-22, and actual production GPU/readback acceptance is still gated on catalogue admission plus separate GPU approval.",
+      "manual_acceptance": "Only after Granite is admitted and GPU approval granted, render the official 1.19.2 selector/model graph through the production VoxelTerrain pipeline and capture the P1-23 readback predicates. CPU fixture is not GPU evidence."
+    },
+    {
+      "id": "VOXEL-025",
+      "gate": "Foreground playable acceptance",
+      "test": "PhaseA-Foreground-EditableWorld (manual real-app acceptance)",
+      "type": "manual_runtime_acceptance",
+      "status": "manual_approval_required",
+      "expected": "Player targets/breaks/places, sees selection, collides consistently, crosses X15/16, streams, successfully saves and restarts with exact same saved XYZ state.",
+      "failure": "Unit/source tests pass while runtime or physics diverges.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/voxel/interaction.rs",
+        "src/persistence/mod.rs"
+      ],
+      "dependency": "P1-22..P1-26 integration, candidate admission and separate app/save/GPU approvals.",
+      "manual_acceptance": "Foreground runtime sequence: target, break, place, capsule-overlap rejection, highlight, render/collider coherence, X=15/16 and X=127/128, stream unload/reload, successful F5, new-process restart and legacy-save preservation on disposable data."
+    },
+    {
+      "id": "VOXEL-028",
+      "gate": "Data-driven block behavior proposal lifecycle",
+      "test": "PhaseA-BehaviorProposal-Determinism-And-OwnerCommit",
+      "type": "source_contract_plus_cross_system",
+      "status": "partial_source_not_executed",
+      "expected": "Static/dynamic behavior handlers are registered from canonical capability data; evaluators produce bounded deterministic proposals from pinned world inputs; owner validates/commits accepted mutations; no behavior handler mutates a render/cache/ledger side channel.",
+      "failure": "Block-ID special cases, nondeterministic output, unbounded work, or behavior writes bypassing canonical ownership.",
+      "evidence": [
+        "src/voxel/behavior.rs",
+        "src/voxel/block.rs",
+        "src/voxel/owner_epoch.rs"
+      ],
+      "dependency": "P1-22 provides BlockBehaviorWrite proposal evaluators/handler registry and P1-25 provides commit_behavior_writes for atomic owner commits. No scheduled/random/neighbor behavior scheduler is wired; P1-22 reports 800 Blocked, 0 Implemented behavior identities, and its contract document's BlockBehaviorIntent name still differs from source BlockBehaviorWrite."
+    },
+    {
+      "id": "VOXEL-029",
+      "gate": "Cross-region owner edit-ledger cursor catch-up",
+      "test": "remote_edit_ledger_catch_up_replays_cardinal_halo_and_advances_owner_cursor",
+      "type": "source_contract_plus_cross_system",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "After an edit advances the world-scoped ledger in one terrain tile, every other loaded owner replays only its bounded 8x8 owned region plus cardinal halo, advances its ledger cursor, and accepts a later local edit. Halo-only changes do not emit owned-chunk geometry revisions.",
+      "failure": "A second edit in another loaded terrain owner is rejected as ledger-divergent or its cardinal halo remains stale.",
+      "evidence": [
+        "src/voxel/edit_ledger.rs",
+        "src/voxel/owner_epoch.rs",
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "The sole-agent continuation adds owner cursor synchronization and a source regression for a remote west-halo edit followed by a successful local edit. This test has not been compiled or executed; concurrent cursor changes and owner races still require authorized stress acceptance."
+    },
+    {
+      "id": "VOXEL-030",
+      "gate": "Owner-unload availability across render, collision, halo and read store",
+      "test": "collision_readiness_tracks_the_owner_loaded_set_and_cardinal_availability; live_unloaded_cardinal_owner_removes_generator_cached_halo_fallback; owner_unloaded_source_chunks_are_removed_from_read_store_until_reloaded",
+      "type": "source_contract_plus_cross_system",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "An owner-marked unloaded source chunk has no installed render/collider entities, spawn column, read-store entry or stale halo representation. Loaded product readiness is computed against the current owner-loaded set; reload publishes a fresh Loaded lifecycle notice and rebuilds products before use.",
+      "failure": "Stale chunk bytes are rendered, collided, targeted or sampled after owner unload.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/terrain/voxel_state_cache.rs",
+        "src/voxel/interface.rs"
+      ],
+      "dependency": "The sole-agent continuation adds source regressions for loaded-set readiness, stale halo removal and read-store Unloaded/Loaded notices. These remain uncompiled/unexecuted; same-process streaming still requires foreground acceptance."
+    },
+    {
+      "id": "VOXEL-031",
+      "gate": "Player movement is gated by current collision products",
+      "test": "player_movement_readiness_gates_positive_and_negative_source_chunk_edges; player_movement_readiness_includes_capsule_radius_at_chunk_edges; player_movement_readiness_rejects_non_finite_and_unbounded_sweeps",
+      "type": "source_contract_plus_cross_system",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "In VoxelTerrain worlds, player gravity/velocity freeze if the occupied source chunk is not Current; horizontal motion is rejected when the swept capsule bounds touch any non-current source chunk, including signed chunk seams.",
+      "failure": "The player falls or moves into an absent/rebuilding collider despite spawn and interaction gates.",
+      "evidence": [
+        "src/entity/mod.rs",
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "The sole-agent continuation orders player movement after terrain product publication and adds source regressions for positive/negative seams, capsule radius and bounded finite sweeps. Bevy/Avian timing and contact behavior remain unverified until an authorized runtime session."
+    },
+    {
+      "id": "VOXEL-032",
+      "gate": "Loaded-source set collision readiness and voxel spawn gating",
+      "test": "collision_readiness_requires_every_loaded_source_chunk_product_identity; PhaseA-Spawn-CollisionReady",
+      "type": "source_contract_plus_cross_system",
+      "status": "source_wired_manual_acceptance_required",
+      "expected": "A voxel terrain root is spawn-ready only when every owner-loaded source chunk has matching current render/collider product identity. Empty source chunks count as ready only when their empty products have accepted identities; unrelated collider entities cannot bypass the gate.",
+      "failure": "Spawn begins over missing/stale source collision or a non-voxel collider incorrectly marks a region ready.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/world/player_spawn.rs"
+      ],
+      "dependency": "The sole-agent continuation derives readiness from owner-loaded chunk count and installed per-chunk identities, and removes the unrelated collider fallback. The readiness/spawn source regression remains uncompiled/unexecuted; foreground spawn acceptance is still required."
+    },
+    {
+      "id": "PERF-001",
+      "gate": "Region and chunk product bound",
+      "test": "phase_a_voxel_performance_public_substrate_microbenchmarks plus PhaseA-ProductCardinality",
+      "type": "structural_benchmark",
+      "status": "partial_source_not_executed",
+      "expected": "64 owned chunks per 128m region; no more than 64 distinct owned chunk render and collider product groups; halo excluded.",
+      "failure": "Duplicate product groups or halo ownership.",
+      "evidence": [
+        "src/voxel/region.rs",
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "The Agent 6 microbench source measures 64-chunk region materialization, 16 registered chunk state writes and overlay snapshot/replay only. It does not measure actual production mesh/collider output groups; P1-23/25 product counters are not exposed to this harness.",
+      "manual_acceptance": "Instrument production region state and installed render/collider product-group counters; do not infer product cardinality from source region count or raw mesh/collider asset counts."
+    },
+    {
+      "id": "PERF-002",
+      "gate": "Single edit rebuild fan-out",
+      "test": "PhaseA-CardinalInvalidation-Fanout",
+      "type": "structural_benchmark",
+      "status": "partial_source_not_executed",
+      "expected": "At most target plus four cardinal product groups for one stable internal edit; only affected neighbors are scheduled.",
+      "failure": "Whole-region/unbounded rebuild.",
+      "evidence": [
+        "src/terrain/mod.rs",
+        "src/terrain/voxel_mesh.rs"
+      ],
+      "dependency": "P1-25 reports source/cardinal invalidation and a boundary regression source test, but no observed scheduler fan-out count or benchmark counter proves the <=5 product-group budget.",
+      "manual_acceptance": "Capture target and each of four cardinal product scheduling counters per stable internal cell edit and compare with the <=5 group ceiling."
+    },
+    {
+      "id": "PERF-003",
+      "gate": "No per-block ECS",
+      "test": "PhaseA-EntityCardinality",
+      "type": "structural_invariant",
+      "status": "blocked_on_agent_contract",
+      "expected": "Exactly zero block-owned ECS entities; resident products scale by source chunk, not voxel count.",
+      "failure": "Entity count grows with number of occupied cells.",
+      "evidence": [
+        "src/voxel/chunk.rs",
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "Zero per-block ECS entities is an architectural requirement, but no public runtime entity-count observer or production integration harness is present. Source inspection alone is not a measured cardinality result.",
+      "manual_acceptance": "Use an approved runtime ECS observer to count block-owned entities and verify exactly zero across loaded and edited regions."
+    },
+    {
+      "id": "PERF-004",
+      "gate": "Bounded rebuild scheduler",
+      "test": "PhaseA-RebuildScheduler-Budget",
+      "type": "structural_benchmark",
+      "status": "partial_source_not_executed",
+      "expected": "Active workers, pending queue and retries never exceed configured limits.",
+      "failure": "Unbounded work, retry storms or starvation.",
+      "evidence": [
+        "src/terrain/mod.rs"
+      ],
+      "dependency": "P1-25 source describes five bounded retry attempts and terminal Degraded state, but active-worker and pending-queue counters/configured queue-capacity measurements are not published to this harness.",
+      "manual_acceptance": "Record active worker high-water, queue high-water and per-product retry count against configured limits under sustained rebuild and injected failures."
+    },
+    {
+      "id": "PERF-005",
+      "gate": "Latency/memory baseline",
+      "test": "phase_a_voxel_performance_public_substrate_microbenchmarks and result checker",
+      "type": "benchmark",
+      "status": "benchmark_baseline_pending",
+      "expected": "Exact revision/hardware/profile plus p50/p95 region, mesh, collider, install and queue timings; memory bytes and throughput captured; timing budgets approved from measurement.",
+      "failure": "Non-reproducible or guessed thresholds.",
+      "evidence": [
+        "benches/phase_a_voxel_performance.rs",
+        "benches/phase_a_voxel_performance_budgets.json",
+        "benches/phase_a_voxel_performance.py"
+      ],
+      "dependency": "P1-23/25/26 instrumentation and separately approved execution.",
+      "manual_acceptance": "Run only after authorization on a fixed identified machine/revision/profile; populate the result template and approve timing budgets from reproducible baseline samples. Keep all timing limits null until then."
+    },
+    {
+      "id": "VOXEL-038",
+      "gate": "Version-pinned item registry and mining semantics crosswalk",
+      "test": "pinned_item_catalogue_resolves_source_ids_to_namespaced_runtime_ids; item_catalogue_rejects_a_changed_source_blob_fingerprint; item_catalogue_rejects_manifest_byte_drift_before_parsing; pinned_enchantment_registry_resolves_silk_touch_and_fortune; item_stack_enchantments_validate_categories_levels_and_exclusions; inventory_slot_enchantment_requires_a_single_item_stack; material_speed_table_uses_the_exact_source_material_key; harvest_tool_resolution_checks_false_entries_and_returns_only_eligible_tools; block_mining_source_ids_resolve_to_runtime_items_without_numeric_runtime_handles",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "The 1.19.2 item manifest contains 1,152 unique namespaced identities and 39 pinned enchantment definitions; items/materials/enchantments source blob hashes are pinned; stacks persist namespaced enchantment IDs/levels and enforce item category, maximum level and exclusion rules; all harvest/drop IDs resolve to canonical item IDs; mining speeds use exact material keys and harvest eligibility preserves source boolean values.",
+      "failure": "Numeric IDs used as runtime handles, unknown item IDs silently substituted, source registry drift, wrong tool family speed, or false harvest-tool entries promoted as eligible.",
+      "evidence": [
+        "scripts/build_voxel_item_catalogue.mjs",
+        "data/voxel_item_catalogue.json",
+        "src/voxel/item.rs",
+        "src/voxel/mod.rs",
+        "target/voxel-catalogue-reference/minecraft-1.19.2-block-behavior-matrix.json"
+      ],
+      "manual_acceptance": "On an approved session, resolve representative stone/granite and pickaxe/shovel tool records from the exact 1.19.2 registry; compare numeric source IDs, namespaced identities and exact mining speed tags. Verify no source numeric key is persisted as an inventory item identity."
+    },
+    {
+      "id": "VOXEL-039",
+      "gate": "Voxel item inventory and durable save/load",
+      "test": "inventory_insertion_merges_before_empty_slots_and_returns_remainder; inventory_remove_is_all_or_nothing_and_durable_tools_break_cleanly; inventory_rejects_air_unknown_items_invalid_damage_and_invalid_hotbar; f5_system_persists_only_the_active_world_voxel_edits; legacy_save_without_voxel_inventory_defaults_without_touching_legacy_ledgers; inventory_schema_one_stacks_migrate_with_empty_enchantments",
+      "type": "source_contract_plus_persistence",
+      "status": "authored_not_executed",
+      "expected": "A separate 36-slot/9-slot-hotbar namespaced item inventory validates stack sizes, durability and enchantments, merges inserts deterministically, removes atomically, persists under independent inventory schema 2 with schema-1 stack migration, and defaults to empty when the inventory field is absent without changing legacy XZ mass inventory or voxel XYZ edit records.",
+      "failure": "Legacy mass inventory overwritten, invalid stacks persisted, item damage lost, wrong-world inventory copied, or older saves rejected because they lack the additive fields.",
+      "evidence": [
+        "src/voxel/item.rs",
+        "src/persistence/state.rs",
+        "src/persistence/mod.rs",
+        "data/voxel_item_catalogue.json"
+      ],
+      "manual_acceptance": "On a disposable world copy, add and damage item stacks, save through F5, switch worlds, restart and restore; compare slot IDs/counts/durability and legacy parcel/inventory/excavation records before/after. Never use the original save as a fixture."
+    },
+    {
+      "id": "VOXEL-040",
+      "gate": "Pinned deterministic block loot catalogue and evaluator",
+      "test": "loot_catalogue_rejects_manifest_byte_drift_before_parsing; simple_block_loot_uses_exact_pinned_item_id_and_fixed_count; stone_alternatives_choose_cobblestone_without_silk_touch; glass_requires_silk_touch_and_does_not_fabricate_a_drop; silk_touch_enchantment_activates_only_the_pinned_match_tool_alternative; blocked_or_unknown_loot_tables_fail_closed",
+      "type": "source_contract",
+      "status": "authored_not_executed",
+      "expected": "All 869 Minecraft 1.19.2 block loot tables have one disposition against the pinned official client JAR; 745 tables use the deterministic supported subset and 124 remain blocked. Namespaced outputs are reconciled against the pinned item registry. Stone without Silk Touch yields cobblestone, a valid persisted Silk Touch pickaxe selects the stone and glass Silk Touch alternatives, simple granite/dirt tables yield their specified block item, glass without Silk Touch yields no item, and blocked Fortune/random/NBT/container tables fail closed.",
+      "failure": "Approximate item substitution, numeric runtime item IDs, unsupported loot conditions evaluated as true, random/bonus rolls silently collapsed, or a blocked table producing a drop.",
+      "evidence": [
+        "scripts/build_voxel_loot_catalogue.ps1",
+        "data/voxel_loot_catalogue.json",
+        "src/voxel/loot.rs",
+        "src/voxel/item.rs",
+        "target/voxel-catalogue-reference/minecraft-1.19.2-client.jar"
+      ],
+      "manual_acceptance": "After a candidate is admitted and a separate execution window is approved, compare representative player-mining results against the exact pinned official 1.19.2 loot tables. Verify persisted Silk Touch selects the pinned alternatives, while Fortune bonus/RNG and other blocked contexts remain fail-closed."
+    },
+    {
+      "id": "VOXEL-041",
+      "gate": "Held-button mining progress, tool identity and break/drop preflight",
+      "test": "selected_tool_identity_is_part_of_the_mining_target; mining_progress_uses_hardness_tool_speed_and_harvest_penalty; mining_target_change_cancels_accumulated_progress; mining_progress_rejects_unbreakable_or_invalid_inputs_and_caps_hitches; zero_hardness_completes_and_reset_cancels",
+      "type": "source_contract_plus_production_input",
+      "status": "authored_not_executed",
+      "expected": "Mining progress is pinned to world/revision/owner epoch/source chunk/chunk revision/block state and the complete selected item stack (ID/count/durability/enchantments); held input accumulates bounded hardness/tool-speed/harvest-adjusted progress; target/tool changes reset it; supported loot is evaluated before the break; drops and tool durability are staged in a copied inventory and only published after the atomic owner/overlay break succeeds. Unresolved block candidates, blocked loot and insufficient inventory capacity reject the break without changing the block.",
+      "failure": "Mining progress survives target/tool changes, wrong tools receive harvest speed/drop, unsupported loot is approximated, tool damage occurs on a rejected break, or block/overlay changes while drop insertion fails.",
+      "evidence": [
+        "src/voxel/mining.rs",
+        "src/terrain/mod.rs",
+        "src/voxel/owner_epoch.rs",
+        "src/voxel/loot.rs",
+        "src/voxel/item.rs"
+      ],
+      "manual_acceptance": "Only after an opaque block candidate is admitted and protected validation is separately approved, hold/release/switch-target/switch-tool mining in a foreground world; compare hardness and tool speeds, exact drops, durability, inventory-full rejection, current collider removal, F5 save and restart. Current zero-admission catalogue keeps every survival break fail-closed."
+    }
+  ],
+  "owner_contracts_pending": [
+    {
+      "owner": "P1-22",
+      "needs": "Schema-v4 catalogue and behavior descriptors/evaluator source exist, but candidate admission remains 0 Available / 0 Local-only / 991 Unresolved / 3 Incompatible / 1 Unsupported. Behavior disposition is 194 Static / 800 Blocked / 1 Unsupported / 0 Implemented; texture inventory is incomplete and there is no full source-equivalent behavior scheduler or production light-field integration. Granite remains unresolved."
+    },
+    {
+      "owner": "P1-23",
+      "needs": "The production scheduler now calls all three revision-aware builders, requires exact identity-map parity, retains builder identities on installed products and re-derives the target/cardinal identity from a fresh owner/halo snapshot immediately before rebuilt install. Installed geometry identity separates stable global provenance from local target/cardinal revision and content keys so unrelated region edits do not cause a 64-product rebuild. Compilation, CPU regressions, GPU readback, runtime physics and product-group counters remain unverified."
+    },
+    {
+      "owner": "P1-24",
+      "needs": "The item registry and separate 36-slot/9-hotbar VoxelInventory are source-wired with namespaced IDs, exact material speeds, source harvest/drop ID resolution, durability, and independent schema-1 save/load. A pinned official Minecraft 1.19.2 loot audit covers all 869 block tables (745 deterministic subset, 124 blocked); the evaluator handles only its explicit deterministic subset. The production handler now uses held-button hardness/tool/harvest progress keyed to block snapshot and selected tool, evaluates supported loot before break, stages tool durability and drops in a cloned inventory, and publishes that inventory only after the owner/overlay break commits. Unresolved block candidates, blocked loot, malformed source IDs and insufficient inventory capacity fail closed. However item enchantment contexts (Silk Touch/Fortune), random/bonus rolls, NBT/container loot, world-item overflow entities, item-backed placement/consumption and full inventory UI remain unimplemented. All source regressions are uncompiled/unexecuted; candidate admission remains zero."
+
+    },
+    {
+      "owner": "P1-25",
+      "needs": "Production break/place atomic owner+ledger methods, generation replay validation, per-product status and bounded retries remain source-wired but uncompiled/unexecuted. The sole-agent continuation adds owner cursor catch-up across loaded regions, cardinal halo replay, owner-unload cleanup, filtered read-store publication, spawn/movement readiness and destination chunk checks. General mesh/material/full/partial-collider failure injection, exact worker/queue/fan-out counters and runtime acceptance remain open."
+    },
+    {
+      "owner": "P1-26",
+      "needs": "Format 9 plus voxel edit-overlay schema 1 and additive voxel item-inventory schema 2; schema-1 item stacks migrate with empty enchantments, and saves without inventory fields default empty; format-7/8 compatibility and current-format absolute-XYZ/AIR serialization remain. F5 snapshots and preflights the namespaced inventory while preserving legacy XZ mass records. Copy-only recovery/fault-stage tests, startup/session restore and active-world F5 paths remain source-only. F5 durability/failure, world-switch inventory reload and genuine restart need manual acceptance on disposable copies."
+    }
+  ],
+  "execution_summary": {
+    "test_sources_authored": true,
+    "tests_executed": 557,
+    "tests_passed": 503,
+    "tests_failed": 54,
+    "tests_filtered": 2,
+    "builds_executed": 1,
+    "benchmarks_executed": 0,
+    "gpu_operations": 0,
+    "app_launches": 0,
+    "saves_written_to_user_world": 0,
+    "original_user_save_accessed": false
+  }
+}

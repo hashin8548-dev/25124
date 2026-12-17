@@ -15,21 +15,6 @@ use crate::{
     config::RuntimeConfig, engine::AppMode, environment::CloudRenderSettings, world::WorldOrigin,
 };
 
-const TERRAIN_SPAWN_CLEARANCE_M: f64 = 2.0;
-
-fn camera_spawn_position_absolute(config: &RuntimeConfig) -> DVec3 {
-    let configured = DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from));
-    let surface_height = crate::terrain::sample_surface_height(config, configured.x, configured.z);
-    ensure_camera_clearance(configured, surface_height)
-}
-
-fn ensure_camera_clearance(mut spawn: DVec3, surface_height: Option<f64>) -> DVec3 {
-    if let Some(height) = surface_height.filter(|height| height.is_finite()) {
-        spawn.y = spawn.y.max(height + TERRAIN_SPAWN_CLEARANCE_M);
-    }
-    spawn
-}
-
 #[derive(Component, Debug)]
 pub struct FreeFlyCamera {
     pub(crate) yaw_radians: f32,
@@ -44,10 +29,15 @@ pub(super) fn spawn_camera(
     let camera = &config.engine.camera;
     let yaw = camera.yaw_degrees.to_radians();
     let pitch = camera.pitch_degrees.to_radians();
-
+    let camera_position_absolute =
+        DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from));
+    let camera_position_local = (camera_position_absolute - origin.0).as_vec3();
     let atmosphere_settings = AtmosphereSettings {
-        rendering_method: AtmosphereMode::Raymarched,
-        sky_max_samples: 64,
+        // Ground-level gameplay stays inside the atmosphere. Bevy's LUT integration
+        // is its high-performance path for this use case; ray marching is intended for
+        // cinematic/orbital views and sharper volumetric-shadow accuracy.
+        rendering_method: AtmosphereMode::LookupTexture,
+        sky_max_samples: 16,
         ..default()
     };
 
@@ -71,7 +61,7 @@ pub(super) fn spawn_camera(
             pitch_radians: pitch,
         },
         Transform {
-            translation: (camera_spawn_position_absolute(&config) - origin.0).as_vec3(),
+            translation: camera_position_local,
             rotation: Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0),
             ..default()
         },
@@ -89,7 +79,10 @@ pub(super) fn move_camera(
     console: Res<crate::console::ConsoleState>,
     mode: Res<State<AppMode>>,
     mut cameras: Query<(&mut Transform, &mut FreeFlyCamera)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("camera.move_camera");
+
     if menu.visible || console.open {
         return;
     }
@@ -159,9 +152,10 @@ pub(super) fn move_camera(
 pub(super) fn sync_camera_settings(
     config: Res<RuntimeConfig>,
     origin: Res<WorldOrigin>,
+    mode: Res<State<AppMode>>,
     mut cameras: Query<(&mut Transform, &mut FreeFlyCamera)>,
 ) {
-    if !config.is_changed() {
+    if !config.is_changed() || *mode.get() == AppMode::Simulation {
         return;
     }
 
@@ -174,7 +168,9 @@ pub(super) fn sync_camera_settings(
     for (mut transform, mut controller) in &mut cameras {
         controller.yaw_radians = yaw;
         controller.pitch_radians = pitch;
-        transform.translation = (camera_spawn_position_absolute(&config) - origin.0).as_vec3();
+        transform.translation =
+            (DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from)) - origin.0)
+                .as_vec3();
         transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
     }
 }
@@ -205,37 +201,5 @@ pub(super) fn update_cursor_grab(
     }
     if cursor.grab_mode != grab_mode {
         cursor.grab_mode = grab_mode;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use bevy::math::DVec3;
-
-    use super::ensure_camera_clearance;
-
-    #[test]
-    fn natural_terrain_camera_spawn_is_raised_above_the_surface() {
-        let configured = DVec3::new(7.0, 5.0, 10.0);
-        assert_eq!(
-            ensure_camera_clearance(configured, Some(24.0)),
-            DVec3::new(7.0, 26.0, 10.0)
-        );
-    }
-
-    #[test]
-    fn camera_spawn_above_surface_and_non_terrain_spawn_are_preserved() {
-        let configured = DVec3::new(7.0, 40.0, 10.0);
-        assert_eq!(ensure_camera_clearance(configured, Some(24.0)), configured);
-        assert_eq!(ensure_camera_clearance(configured, None), configured);
-    }
-
-    #[test]
-    fn non_finite_surface_sample_does_not_modify_camera_spawn() {
-        let configured = DVec3::new(7.0, 5.0, 10.0);
-        assert_eq!(
-            ensure_camera_clearance(configured, Some(f64::NAN)),
-            configured
-        );
     }
 }

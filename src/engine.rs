@@ -18,6 +18,7 @@ use crate::{
     console::ConsolePlugin,
     entity::EntityPlugin,
     grid::GridPlugin,
+    liquid::{LiquidPlugin, PbfGpuSettings},
     persistence::{PersistencePlugin, WorldSaveTarget},
     physics::ContactPlugin,
     rendering::RenderingPlugin,
@@ -56,6 +57,7 @@ impl Plugin for EnginePlugin {
             .add_systems(Update, sync_physics_settings)
             .add_plugins((
                 GridPlugin,
+                LiquidPlugin,
                 WorldPlugin,
                 BlockPlugin,
                 TerrainPlugin,
@@ -78,6 +80,7 @@ fn sync_physics_settings(
     mut time_to_sleep: ResMut<TimeToSleep>,
     mut gravity: ResMut<Gravity>,
     mut solver: ResMut<SolverConfig>,
+    mut liquid_settings: ResMut<PbfGpuSettings>,
 ) {
     if !config.is_changed() {
         return;
@@ -88,6 +91,8 @@ fn sync_physics_settings(
     substeps.0 = physics.substeps;
     time_to_sleep.0 = physics.sleep_after_seconds;
     gravity.0 = Vec3::from_array(config.effective_gravity_m_s2());
+    liquid_settings.fixed_delta_seconds = (1.0 / physics.fixed_hz) as f32;
+    liquid_settings.gravity = gravity.0;
     log_effective_gravity(&config);
     *solver = SolverConfig {
         restitution_threshold: physics.restitution_threshold_m_s,

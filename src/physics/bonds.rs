@@ -146,7 +146,10 @@ pub(super) fn break_overstressed_bonds(
     gravity: Res<Gravity>,
     time: Res<Time>,
     mut journal: ResMut<crate::physics::DestructionJournal>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("physics.break_overstressed_bonds");
+
     let delta_seconds = time.delta_secs().max(0.0);
     if delta_seconds <= 0.0 {
         return;

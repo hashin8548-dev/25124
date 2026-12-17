@@ -10,10 +10,10 @@ use ctt::{
     AlphaMode, ColorSpace, Container, ConvertSettings, Format, Image as CttImage, PipelineOutput,
     Quality, Surface, TargetFormat, TextureKind, convert, encoders::Encoder,
 };
-use image::{ImageBuffer, Luma, LumaA, Rgba};
+use image::{ImageBuffer, LumaA, Rgba};
 use serde_json::{Value, json};
 
-const COMPILER_VERSION: u32 = 9;
+const COMPILER_VERSION: u32 = 10;
 const FNV1A64_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV1A64_PRIME: u64 = 0x00000100000001b3;
 
@@ -620,27 +620,36 @@ fn write_block_outputs(
     fs::remove_file(albedo_source)?;
     outputs.insert("albedo".to_owned(), json!("albedo.ktx2"));
 
-    if let Some(normal) = normal {
+    let depth_map_source = if let Some(normal) = normal {
         let mut normal_rg = ImageBuffer::<LumaA<u8>, Vec<u8>>::new(width, height);
-        let mut depth = ImageBuffer::<Luma<u8>, Vec<u8>>::new(width, height);
-
         for (x, y, pixel) in normal_rg.enumerate_pixels_mut() {
             let source = normal.get_pixel(x, y).0;
             *pixel = LumaA([source[0], source[1]]);
-            depth.put_pixel(x, y, Luma([bevy_depth_from_old_pbr_height(source[3])]));
         }
 
         let normal_source = output.join(".normal_rg.source.png");
-        let depth_source = output.join(".depth.source.png");
         normal_rg.save_with_format(&normal_source, image::ImageFormat::Png)?;
-        depth.save_with_format(&depth_source, image::ImageFormat::Png)?;
         compile_semantic_png_to_ktx2(&normal_source, &output.join("normal_rg.ktx2"), "normal")?;
-        compile_semantic_png_to_ktx2(&depth_source, &output.join("depth.ktx2"), "depth")?;
         fs::remove_file(normal_source)?;
-        fs::remove_file(depth_source)?;
         outputs.insert("normal".to_owned(), json!("normal_rg.ktx2"));
-        outputs.insert("depth".to_owned(), json!("depth.ktx2"));
-    }
+
+        if let Some((depth, source_kind)) = depth_map_from_normal_map(normal) {
+            let depth_png_source = output.join(".depth.source.png");
+            depth.save_with_format(&depth_png_source, image::ImageFormat::Png)?;
+            compile_semantic_png_to_ktx2(&depth_png_source, &output.join("depth.ktx2"), "depth")?;
+            fs::remove_file(depth_png_source)?;
+            outputs.insert("depth".to_owned(), json!("depth.ktx2"));
+            println!("Block '{block_id}': compiled parallax depth from {source_kind}");
+            Some(source_kind)
+        } else {
+            println!(
+                "Block '{block_id}': normal map has no authored height channel or reconstructable gradient; parallax disabled instead of compiling a flat depth map"
+            );
+            None
+        }
+    } else {
+        None
+    };
 
     if let Some(specular) = specular {
         let mut metallic_roughness = ImageBuffer::<LumaA<u8>, Vec<u8>>::new(width, height);
@@ -698,11 +707,12 @@ fn write_block_outputs(
         },
         "dimensions": [width, height],
         "normal_compiled": normal.is_some(),
+        "depth_source": depth_map_source.unwrap_or("unavailable"),
         "specular_compiled": specular.is_some(),
         "outputs": outputs,
         "channel_semantics": {
             "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5",
-            "depth_r": "255 - oldPBR normal alpha; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+            "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
             "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
             "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
             "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
@@ -1005,6 +1015,219 @@ fn old_pbr_specular_to_roughness_metallic(specular: [u8; 4]) -> [u8; 2] {
     [255_u8.saturating_sub(specular[0]), specular[1]]
 }
 
+/// Prefer the authored oldPBR normal-alpha height channel. Some supplied normal maps use
+/// opaque alpha; for those maps reconstruct a periodic height field from the tangent-space
+/// normal gradients instead of emitting a constant, visually inert depth texture.
+fn depth_map_from_normal_map(
+    normal: &image::RgbaImage,
+) -> Option<(image::GrayImage, &'static str)> {
+    let pixel_count = (normal.width() as f64) * (normal.height() as f64);
+    if pixel_count == 0.0 {
+        return None;
+    }
+
+    let mut alpha_min = u8::MAX;
+    let mut alpha_max = u8::MIN;
+    let mut alpha_sum = 0.0_f64;
+    let mut alpha_sum_squared = 0.0_f64;
+    for pixel in normal.pixels() {
+        let alpha = pixel[3];
+        alpha_min = alpha_min.min(alpha);
+        alpha_max = alpha_max.max(alpha);
+        let value = f64::from(alpha);
+        alpha_sum += value;
+        alpha_sum_squared += value * value;
+    }
+    let alpha_mean = alpha_sum / pixel_count;
+    let alpha_variance = (alpha_sum_squared / pixel_count - alpha_mean * alpha_mean).max(0.0);
+    let alpha_standard_deviation = alpha_variance.sqrt();
+
+    if alpha_max.saturating_sub(alpha_min) >= 8 && alpha_standard_deviation >= 2.0 {
+        let depth = image::GrayImage::from_fn(normal.width(), normal.height(), |x, y| {
+            image::Luma([bevy_depth_from_old_pbr_height(normal.get_pixel(x, y)[3])])
+        });
+        return Some((depth, "authored normal-alpha height"));
+    }
+
+    derive_depth_from_tangent_normals(normal).map(|depth| (depth, "normal-gradient reconstruction"))
+}
+
+/// Reconstruct a seamless relative height field from periodic tangent-space normals.
+/// The normal map is reduced to at most 256² before integration; Relief itself samples
+/// depth at LOD 0, so retaining a full 1024² height map adds bandwidth without mip benefit.
+fn derive_depth_from_tangent_normals(normal: &image::RgbaImage) -> Option<image::GrayImage> {
+    const MAX_EDGE: u32 = 256;
+    const MAX_CG_ITERATIONS: usize = 512;
+
+    let source_width = normal.width();
+    let source_height = normal.height();
+    let width = source_width.min(MAX_EDGE) as usize;
+    let height = source_height.min(MAX_EDGE) as usize;
+    if width < 4 || height < 4 {
+        return None;
+    }
+    let cell_count = width.checked_mul(height)?;
+
+    let mut slope_x = vec![0.0_f32; cell_count];
+    let mut slope_y = vec![0.0_f32; cell_count];
+
+    for y in 0..height {
+        let source_y0 = y * source_height as usize / height;
+        let source_y1 = ((y + 1) * source_height as usize / height).max(source_y0 + 1);
+        for x in 0..width {
+            let source_x0 = x * source_width as usize / width;
+            let source_x1 = ((x + 1) * source_width as usize / width).max(source_x0 + 1);
+            let mut normal_sum = [0.0_f32; 3];
+            let mut samples = 0.0_f32;
+
+            for source_y in source_y0..source_y1 {
+                for source_x in source_x0..source_x1 {
+                    let pixel = normal.get_pixel(source_x as u32, source_y as u32);
+                    let nx = f32::from(pixel[0]) * (2.0 / 255.0) - 1.0;
+                    let ny = f32::from(pixel[1]) * (2.0 / 255.0) - 1.0;
+                    let nz = (1.0 - nx * nx - ny * ny).max(0.0025).sqrt();
+                    let length = (nx * nx + ny * ny + nz * nz).sqrt().max(1.0e-6);
+                    normal_sum[0] += nx / length;
+                    normal_sum[1] += ny / length;
+                    normal_sum[2] += nz / length;
+                    samples += 1.0;
+                }
+            }
+
+            let nx = normal_sum[0] / samples;
+            let ny = normal_sum[1] / samples;
+            let nz = (normal_sum[2] / samples).max(0.05);
+            let index = y * width + x;
+            // For n = normalize(-dh/du, -dh/dv, 1), the height gradient is -n.xy/n.z.
+            slope_x[index] = (-nx / nz).clamp(-4.0, 4.0);
+            slope_y[index] = (-ny / nz).clamp(-4.0, 4.0);
+        }
+    }
+
+    // Remove the non-integrable constant tilt component before solving on a periodic tile.
+    let mean_x = slope_x.iter().sum::<f32>() / cell_count as f32;
+    let mean_y = slope_y.iter().sum::<f32>() / cell_count as f32;
+    for value in &mut slope_x {
+        *value -= mean_x;
+    }
+    for value in &mut slope_y {
+        *value -= mean_y;
+    }
+
+    let mut right_hand_side = vec![0.0_f32; cell_count];
+    for y in 0..height {
+        let up = (y + height - 1) % height;
+        let down = (y + 1) % height;
+        for x in 0..width {
+            let left = (x + width - 1) % width;
+            let right = (x + 1) % width;
+            let index = y * width + x;
+            let divergence = 0.5
+                * (slope_x[y * width + right] - slope_x[y * width + left]
+                    + slope_y[down * width + x]
+                    - slope_y[up * width + x]);
+            right_hand_side[index] = -divergence;
+        }
+    }
+    let rhs_mean = right_hand_side.iter().sum::<f32>() / cell_count as f32;
+    for value in &mut right_hand_side {
+        *value -= rhs_mean;
+    }
+
+    let initial_residual_norm = dot_product(&right_hand_side, &right_hand_side);
+    if !initial_residual_norm.is_finite() || initial_residual_norm <= 1.0e-10 {
+        return None;
+    }
+
+    // Solve -Laplacian(height) = -div(gradient) with periodic boundary conditions.
+    // Conjugate gradient avoids the low-frequency bias and seam drift of row-wise integration.
+    let mut height_field = vec![0.0_f32; cell_count];
+    let mut residual = right_hand_side.clone();
+    let mut direction = residual.clone();
+    let mut operator_direction = vec![0.0_f32; cell_count];
+    let mut residual_norm = initial_residual_norm;
+
+    for _ in 0..MAX_CG_ITERATIONS {
+        apply_periodic_negative_laplacian(&direction, width, height, &mut operator_direction);
+        let denominator = dot_product(&direction, &operator_direction);
+        if !denominator.is_finite() || denominator <= 1.0e-20 {
+            break;
+        }
+
+        let alpha = residual_norm / denominator;
+        for index in 0..cell_count {
+            height_field[index] += alpha * direction[index];
+            residual[index] -= alpha * operator_direction[index];
+        }
+
+        let next_residual_norm = dot_product(&residual, &residual);
+        if !next_residual_norm.is_finite() {
+            return None;
+        }
+        if next_residual_norm <= initial_residual_norm * 1.0e-7 {
+            break;
+        }
+
+        let beta = next_residual_norm / residual_norm;
+        for index in 0..cell_count {
+            direction[index] = residual[index] + beta * direction[index];
+        }
+        residual_norm = next_residual_norm;
+    }
+
+    if !height_field.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let mut sorted_height = height_field.clone();
+    sorted_height.sort_by(f32::total_cmp);
+    let lower = sorted_height[(cell_count * 2 / 100).min(cell_count - 1)];
+    let upper = sorted_height[(cell_count * 98 / 100).min(cell_count - 1)];
+    if !lower.is_finite() || !upper.is_finite() || upper - lower < 1.0e-4 {
+        return None;
+    }
+
+    let height_image = image::GrayImage::from_fn(width as u32, height as u32, |x, y| {
+        let value = height_field[y as usize * width + x as usize];
+        let normalized = ((value - lower) / (upper - lower)).clamp(0.0, 1.0);
+        image::Luma([(normalized * 255.0).round() as u8])
+    });
+    let depth_image = image::GrayImage::from_fn(width as u32, height as u32, |x, y| {
+        image::Luma([255_u8.saturating_sub(height_image.get_pixel(x, y)[0])])
+    });
+    Some(image::imageops::resize(
+        &depth_image,
+        source_width,
+        source_height,
+        image::imageops::FilterType::CatmullRom,
+    ))
+}
+
+fn apply_periodic_negative_laplacian(
+    values: &[f32],
+    width: usize,
+    height: usize,
+    output: &mut [f32],
+) {
+    for y in 0..height {
+        let up = (y + height - 1) % height;
+        let down = (y + 1) % height;
+        for x in 0..width {
+            let left = (x + width - 1) % width;
+            let right = (x + 1) % width;
+            let index = y * width + x;
+            output[index] = 4.0 * values[index]
+                - values[y * width + left]
+                - values[y * width + right]
+                - values[up * width + x]
+                - values[down * width + x];
+        }
+    }
+}
+
+fn dot_product(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
+
 fn bevy_depth_from_old_pbr_height(height: u8) -> u8 {
     255_u8.saturating_sub(height)
 }
@@ -1027,8 +1250,8 @@ mod tests {
     use super::{
         BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
         bevy_depth_from_old_pbr_height, block_outputs_are_current, compile_semantic_png_to_ktx2,
-        load_optional_map, old_pbr_specular_to_roughness_metallic, safe_relative_path,
-        source_fingerprint, verify_ktx2,
+        depth_map_from_normal_map, load_optional_map, old_pbr_specular_to_roughness_metallic,
+        safe_relative_path, source_fingerprint, verify_ktx2,
     };
 
     #[test]
@@ -1252,6 +1475,81 @@ mod tests {
         assert!(load_optional_map(Some(&path), "normal", (1, 1)).is_some());
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn opaque_normal_alpha_reconstructs_non_flat_depth_from_tangent_gradients() {
+        use image::Rgba;
+
+        let edge = 64_u32;
+        let tau = std::f32::consts::TAU;
+        let height_at = |x: f32, y: f32| {
+            0.28 * (tau * x / edge as f32).sin() + 0.19 * (tau * y / edge as f32).cos()
+        };
+        let normal = image::RgbaImage::from_fn(edge, edge, |x, y| {
+            let x = x as f32;
+            let y = y as f32;
+            let dx = 0.5 * (height_at(x + 1.0, y) - height_at(x - 1.0, y));
+            let dy = 0.5 * (height_at(x, y + 1.0) - height_at(x, y - 1.0));
+            let length = (dx * dx + dy * dy + 1.0).sqrt();
+            let encode = |value: f32| ((value * 0.5 + 0.5) * 255.0).round() as u8;
+            Rgba([
+                encode(-dx / length),
+                encode(-dy / length),
+                encode(1.0 / length),
+                255,
+            ])
+        });
+
+        let (depth, source) = depth_map_from_normal_map(&normal)
+            .expect("the normal-gradient field should produce a depth map");
+        assert_eq!(source, "normal-gradient reconstruction");
+        let minimum = depth.pixels().map(|pixel| pixel[0]).min().unwrap();
+        let maximum = depth.pixels().map(|pixel| pixel[0]).max().unwrap();
+        assert!(
+            maximum.saturating_sub(minimum) >= 150,
+            "reconstructed depth range was only {minimum}..{maximum}"
+        );
+    }
+
+    #[test]
+    fn supplied_granite_normal_reconstructs_a_non_flat_depth_map() {
+        use std::path::Path;
+
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/textures/block/granite_n.png");
+        let normal = image::open(&path)
+            .unwrap_or_else(|error| panic!("could not load supplied Granite normal map: {error}"))
+            .to_rgba8();
+        let (depth, source) = depth_map_from_normal_map(&normal)
+            .expect("supplied Granite normals should yield a usable height map");
+        let minimum = depth.pixels().map(|pixel| pixel[0]).min().unwrap();
+        let maximum = depth.pixels().map(|pixel| pixel[0]).max().unwrap();
+        assert_eq!(source, "normal-gradient reconstruction");
+        assert!(
+            maximum.saturating_sub(minimum) >= 80,
+            "Granite depth variation was too small: {minimum}..{maximum}"
+        );
+    }
+
+    #[test]
+    fn flat_normal_map_without_authored_height_disables_parallax_depth() {
+        use image::Rgba;
+
+        let normal = image::RgbaImage::from_pixel(16, 16, Rgba([128, 128, 255, 255]));
+        assert!(depth_map_from_normal_map(&normal).is_none());
+    }
+
+    #[test]
+    fn varying_authored_normal_alpha_remains_the_preferred_height_source() {
+        use image::Rgba;
+
+        let normal =
+            image::RgbaImage::from_fn(8, 8, |x, y| Rgba([128, 128, 255, ((x + y) * 16) as u8]));
+        let (depth, source) = depth_map_from_normal_map(&normal).unwrap();
+        assert_eq!(source, "authored normal-alpha height");
+        assert_eq!(depth.get_pixel(0, 0)[0], 255);
+        assert_eq!(depth.get_pixel(7, 7)[0], 31);
     }
 
     #[test]

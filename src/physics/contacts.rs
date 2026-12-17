@@ -43,7 +43,10 @@ pub(super) fn collect_contact_transitions(
     mut ends: MessageReader<CollisionEnd>,
     collisions: Collisions,
     mut ledger: ResMut<ContactLedger>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("physics.collect_contact_transitions");
+
     // The two transition message streams do not share one chronological queue. Count every
     // transition, but derive the active set from Avian's final contact graph for this frame.
     ledger.total_started += starts.read().count() as u64;

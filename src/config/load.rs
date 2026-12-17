@@ -170,6 +170,9 @@ impl RuntimeConfig {
             preview_asset: None,
             metadata: BTreeMap::new(),
             gravity_m_s2: None,
+            origin_absolute_world_units: None,
+            spawn_position_m: None,
+            dimension: None,
             generation: None,
             regions: Vec::new(),
             objects: Vec::new(),
@@ -208,11 +211,14 @@ impl RuntimeConfig {
         assets_dir: PathBuf,
         world_manifest_path: PathBuf,
     ) -> Result<Self> {
-        let engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
+        let mut engine: EngineSettings = read_json(&data_dir.join("engine.json"))?;
         let materials: MaterialCatalog = read_json(&data_dir.join("materials.json"))?;
         let components: ComponentCatalog = read_json(&data_dir.join("components.json"))?;
         let blocks: BlockCatalog = read_json(&data_dir.join("blocks.json"))?;
         let world: WorldManifest = read_json(&world_manifest_path)?;
+        if let Some(world_origin) = world.origin_absolute_world_units {
+            engine.grid.origin_absolute_world_units = world_origin;
+        }
         bevy::log::debug!(
             "Loaded world '{}' presentation metadata: description={} chars, preview_asset={}, metadata_fields={}",
             world.name,
@@ -536,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn procedural_platform_manifest_loads_without_authored_chunk_files() {
+    fn legacy_platform_manifest_is_rejected_as_a_production_generation_recipe() {
         use std::{
             fs,
             time::{SystemTime, UNIX_EPOCH},
@@ -548,7 +554,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let world_directory =
-            std::env::temp_dir().join(format!("physics-sandbox-procedural-world-{nonce}"));
+            std::env::temp_dir().join(format!("physics-sandbox-legacy-world-{nonce}"));
         fs::create_dir_all(&world_directory).unwrap();
         let manifest_path = world_directory.join("world.json");
         fs::write(
@@ -570,21 +576,14 @@ mod tests {
         )
         .unwrap();
 
-        let config = RuntimeConfig::load(root.join("data"), root.join("assets"), manifest_path)
-            .expect("procedural platform manifest should validate");
-
-        assert_eq!(config.world.id, "flat-platform-test");
-        assert!(config.world.objects.is_empty());
-        assert!(config.chunks.is_empty());
-        assert!(config.object_chunks.is_empty());
-        assert!(matches!(
-            config.world.generation,
-            Some(crate::config::WorldGeneration::FlatPlatform {
-                size_units: 255000000,
-                border_height_units: 4,
-                border_thickness_units: 2
-            })
-        ));
+        let result = RuntimeConfig::load(root.join("data"), root.join("assets"), manifest_path);
+        match result {
+            Ok(_) => panic!("legacy flat-platform generation must not be accepted for a world"),
+            Err(error) => assert!(
+                format!("{error:#}").contains("legacy flat-platform fixtures are not accepted"),
+                "manifest should fail at the generation-policy gate, got: {error:#}"
+            ),
+        }
 
         fs::remove_dir_all(world_directory).unwrap();
     }

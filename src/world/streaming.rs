@@ -110,7 +110,10 @@ pub(super) fn update_chunk_streaming(
     )>,
     chunk_entities: Query<(Entity, &ChunkMembership)>,
     bonds: Query<(Entity, &VoxelBond)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.update_chunk_streaming");
+
     if *mode.get() != AppMode::Simulation {
         return;
     }

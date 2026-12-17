@@ -3,11 +3,16 @@ mod generation;
 mod greedy_mesher;
 mod ids;
 mod lod;
+mod player_spawn;
 mod spawn;
 mod streaming;
 
 pub(crate) use generation::WorldOrigin;
 pub(crate) use ids::{parse_voxel_instance_id, voxel_instance_id};
+pub(crate) use player_spawn::{
+    WorldSpawnCoordinationSet, WorldSpawnCoordinator, WorldSpawnDefaults, WorldSpawnPlayer,
+    WorldSpawnStage,
+};
 pub(crate) use spawn::SpawnedVoxelBody;
 
 use bevy::prelude::*;
@@ -25,9 +30,19 @@ impl Plugin for WorldPlugin {
         app.init_resource::<streaming::ChunkStreamingState>()
             .init_resource::<far_lod::FarChunkLodState>()
             .init_resource::<generation::WorldOrigin>()
+            .init_resource::<WorldSpawnCoordinator>()
+            .init_resource::<WorldSpawnDefaults>()
             .add_systems(
                 Update,
                 generation::rebase_world_origin.after(crate::camera::CameraUpdateSet),
+            )
+            .add_systems(
+                Update,
+                player_spawn::coordinate_world_spawn
+                    .after(crate::camera::CameraUpdateSet)
+                    .after(generation::rebase_world_origin)
+                    .before(crate::terrain::TerrainStreamingUpdateSet)
+                    .in_set(WorldSpawnCoordinationSet),
             )
             .add_systems(
                 Update,

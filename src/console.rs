@@ -5,20 +5,11 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{
-    blocks::{BlockParcel, BlockWorld},
-    config::RuntimeConfig,
-    engine::AppMode,
-    environment::EnvironmentClock,
-    grid::GridSpec,
-    ui::MenuState,
-};
+use crate::{config::RuntimeConfig, engine::AppMode, environment::EnvironmentClock, ui::MenuState};
 
 const MAX_CONSOLE_LINES: usize = 12;
 const MIN_TICKRATE_HZ: f64 = 10.0;
 const MAX_TICKRATE_HZ: f64 = 240.0;
-const MAX_FILL_LAYERS: u32 = 256;
-const MAX_FILL_WORLD_COORDINATE_M: i64 = 1_000_000;
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ConsoleInputSet;
@@ -139,10 +130,8 @@ fn handle_console_keyboard(
     menu: Res<MenuState>,
     mut state: ResMut<ConsoleState>,
     config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
     mut clock: ResMut<EnvironmentClock>,
     mut fixed_time: ResMut<Time<Fixed>>,
-    mut block_world: ResMut<BlockWorld>,
 ) {
     for event in keyboard.read() {
         if event.state != ButtonState::Pressed || *mode.get() != AppMode::Simulation || menu.visible
@@ -157,7 +146,7 @@ fn handle_console_keyboard(
                 state.input.clear();
                 push_output(
                     &mut state,
-                    "Type /help. Time, terrain fill, and physics tick rate are editable here.",
+                    "Type /help. Time and physics tick rate are editable here.",
                 );
             }
             continue;
@@ -174,14 +163,7 @@ fn handle_console_keyboard(
                 state.input.clear();
                 if !command.is_empty() {
                     push_output(&mut state, format!("> {command}"));
-                    let result = execute_command(
-                        &command,
-                        &config,
-                        *grid,
-                        &mut clock,
-                        &mut fixed_time,
-                        &mut block_world,
-                    );
+                    let result = execute_command(&command, &config, &mut clock, &mut fixed_time);
                     push_output(&mut state, result);
                 }
             }
@@ -202,23 +184,26 @@ fn handle_console_keyboard(
 fn execute_command(
     input: &str,
     config: &RuntimeConfig,
-    grid: GridSpec,
     clock: &mut EnvironmentClock,
     fixed_time: &mut Time<Fixed>,
-    block_world: &mut BlockWorld,
 ) -> String {
     if !input.starts_with('/') {
         return "Commands must start with '/'. Use /help.".to_owned();
     }
 
     let mut arguments = input[1..].split_whitespace();
-    match arguments.next().unwrap_or_default().to_ascii_lowercase().as_str() {
+    match arguments
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "help" => {
-            "/time query | /time set HH:MM\n/tickrate query | /tickrate set HZ | /tickrate reset\n/fill X1 Z1 X2 Z2 BLOCK [LAYERS]\nFill uses inclusive integer world metres and writes stacked surface columns (not arbitrary 3D Y volumes); maximum 65,536 columns and 256 layers.".to_owned()
+            "/time query | /time set HH:MM\n/tickrate query | /tickrate set HZ | /tickrate reset"
+                .to_owned()
         }
         "time" => execute_time_command(arguments, clock),
         "tickrate" => execute_tickrate_command(arguments, config, fixed_time),
-        "fill" => execute_fill_command(arguments, config, grid, block_world),
         "" => "Empty command. Use /help.".to_owned(),
         command => format!("Unknown command '/{command}'. Use /help."),
     }
@@ -282,111 +267,6 @@ fn execute_tickrate_command<'a>(
     }
 }
 
-fn execute_fill_command<'a>(
-    mut arguments: impl Iterator<Item = &'a str>,
-    config: &RuntimeConfig,
-    grid: GridSpec,
-    block_world: &mut BlockWorld,
-) -> String {
-    let (Some(x1), Some(z1), Some(x2), Some(z2), Some(block_id)) = (
-        arguments.next(),
-        arguments.next(),
-        arguments.next(),
-        arguments.next(),
-        arguments.next(),
-    ) else {
-        return "Usage: /fill X1 Z1 X2 Z2 BLOCK [LAYERS]".to_owned();
-    };
-    let (Ok(x1), Ok(z1), Ok(x2), Ok(z2)) = (
-        x1.parse::<i64>(),
-        z1.parse::<i64>(),
-        x2.parse::<i64>(),
-        z2.parse::<i64>(),
-    ) else {
-        return "Fill coordinates must be integers in world metres.".to_owned();
-    };
-    let layers = match arguments.next() {
-        None => 1,
-        Some(value) => match value.parse::<u32>() {
-            Ok(layers) if (1..=MAX_FILL_LAYERS).contains(&layers) => layers,
-            _ => return "Fill layers must be between 1 and 256.".to_owned(),
-        },
-    };
-    if arguments.next().is_some() {
-        return "Usage: /fill X1 Z1 X2 Z2 BLOCK [LAYERS]".to_owned();
-    }
-
-    if config.world.generation.is_none() {
-        return "Fill is available in natural-terrain worlds; this world has no terrain heightfield.".to_owned();
-    }
-    let block_id = block_id.to_ascii_lowercase();
-    let Some(definition) = config.blocks.blocks.get(&block_id) else {
-        return format!("Unknown block '{block_id}'. Check data/blocks.json.");
-    };
-    let min_x = x1.min(x2);
-    let max_x = x1.max(x2);
-    let min_z = z1.min(z2);
-    let max_z = z1.max(z2);
-    let Ok((min_cell_x, max_cell_x)) = world_metre_range_to_cells(
-        min_x,
-        max_x,
-        grid.origin_absolute_world_units().x,
-        grid.cell_size_world_units(),
-    ) else {
-        return "Fill X coordinates are outside the supported world-grid range.".to_owned();
-    };
-    let Ok((min_cell_z, max_cell_z)) = world_metre_range_to_cells(
-        min_z,
-        max_z,
-        grid.origin_absolute_world_units().z,
-        grid.cell_size_world_units(),
-    ) else {
-        return "Fill Z coordinates are outside the supported world-grid range.".to_owned();
-    };
-
-    let mass_units = f64::from(definition.mass_per_placement) * f64::from(layers);
-    let parcel = BlockParcel {
-        block_id: block_id.clone(),
-        mass_units,
-    };
-    match block_world.fill_rectangle((min_cell_x, min_cell_z), (max_cell_x, max_cell_z), &parcel) {
-        Ok(columns) => {
-            format!("Filled {columns} surface columns with {block_id} ({layers} layer(s) each).")
-        }
-        Err(error) => format!("Fill failed: {error}"),
-    }
-}
-
-fn world_metre_range_to_cells(
-    minimum_m: i64,
-    maximum_m: i64,
-    origin_m: f64,
-    cell_size_m: f64,
-) -> Result<(i64, i64), String> {
-    if minimum_m > maximum_m
-        || minimum_m < -MAX_FILL_WORLD_COORDINATE_M
-        || maximum_m > MAX_FILL_WORLD_COORDINATE_M
-        || !origin_m.is_finite()
-        || !cell_size_m.is_finite()
-        || cell_size_m <= 0.0
-    {
-        return Err("invalid world-metre range or grid".to_owned());
-    }
-
-    let minimum_cell = ((minimum_m as f64 - origin_m) / cell_size_m).floor();
-    let maximum_exclusive_cell = (((maximum_m as f64 + 1.0) - origin_m) / cell_size_m).ceil();
-    let maximum_cell = maximum_exclusive_cell - 1.0;
-    const I64_MAX_EXCLUSIVE_AS_F64: f64 = 9_223_372_036_854_775_808.0;
-    let valid_cell = |value: f64| {
-        value.is_finite() && (i64::MIN as f64..I64_MAX_EXCLUSIVE_AS_F64).contains(&value)
-    };
-    if !valid_cell(minimum_cell) || !valid_cell(maximum_cell) {
-        return Err("world-metre range exceeds grid-coordinate precision".to_owned());
-    }
-
-    Ok((minimum_cell as i64, maximum_cell as i64))
-}
-
 fn sync_console_ui(
     state: Res<ConsoleState>,
     mut roots: Query<&mut Visibility, With<ConsoleRoot>>,
@@ -412,30 +292,5 @@ fn sync_console_ui(
     let input = format!("> {}_", state.input);
     for mut text in &mut inputs {
         text.0.clone_from(&input);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::world_metre_range_to_cells;
-
-    #[test]
-    fn metre_fill_bounds_support_arbitrary_configured_cell_sizes() {
-        assert_eq!(world_metre_range_to_cells(0, 0, 0.0, 0.25), Ok((0, 3)));
-        assert_eq!(world_metre_range_to_cells(-1, 0, 0.0, 0.25), Ok((-4, 3)));
-        assert_eq!(world_metre_range_to_cells(1, 2, 0.5, 0.25), Ok((2, 9)));
-    }
-
-    #[test]
-    fn metre_fill_bounds_match_the_one_metre_natural_terrain_grid() {
-        assert_eq!(world_metre_range_to_cells(0, 0, 0.0, 1.0), Ok((0, 0)));
-        assert_eq!(world_metre_range_to_cells(-1, 0, 0.0, 1.0), Ok((-1, 0)));
-        assert_eq!(world_metre_range_to_cells(1, 2, 0.0, 1.0), Ok((1, 2)));
-    }
-
-    #[test]
-    fn metre_fill_bounds_reject_excessive_world_coordinates() {
-        assert!(world_metre_range_to_cells(-1_000_001, 0, 0.0, 0.25).is_err());
-        assert!(world_metre_range_to_cells(0, 1_000_001, 0.0, 0.25).is_err());
     }
 }

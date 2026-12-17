@@ -54,6 +54,15 @@
         "idle_tracks_camera_aim": true,
         "transition_duration_s": 0.18,
         "direction_deadzone": 0.15,
+        "motor": {
+            "walk_fallback_speed_m_s": 1.8,
+            "run_fallback_speed_m_s": 4.5,
+            "sneak_fallback_speed_m_s": 0.9,
+            "ground_acceleration_m_s2": 18.0,
+            "ground_deceleration_m_s2": 24.0,
+            "step_height_m": 0.3,
+            "ground_snap_distance_m": 0.12
+        },
         "sectors": [
             {
                 "name": "forward",

@@ -6,15 +6,17 @@ mod engine;
 mod entity;
 pub(crate) mod environment;
 pub mod grid;
+pub mod liquid;
 mod performance;
 mod persistence;
 mod physics;
 mod rendering;
 mod terrain;
 mod ui;
+pub mod voxel;
 mod world;
 
-use anyhow::Result;
+use anyhow::{Error, Result};
 use bevy::{
     asset::{AssetMode, AssetPlugin},
     math::DVec3,
@@ -26,6 +28,7 @@ use crate::{
     engine::{AppMode, EnginePlugin},
     persistence::WorldStateFile,
     ui::HumanSmokeTestMenuOverride,
+    voxel::VoxelEditLedger,
     world::{WorldOrigin, parse_voxel_instance_id},
 };
 
@@ -56,6 +59,18 @@ fn run() -> Result<()> {
         report_saved_state_compatibility(&config, &state);
         state
     };
+    let mut voxel_edit_ledger = VoxelEditLedger::default();
+    if !start_in_library {
+        voxel_edit_ledger
+            .restore_world_if_absent(
+                &world_state.world_id,
+                world_state
+                    .voxel_edits
+                    .iter()
+                    .map(|edit| (edit.position, edit.state.clone())),
+            )
+            .map_err(Error::msg)?;
+    }
     let world_origin = WorldOrigin(DVec3::from_array(world_state.origin_m));
     let library = WorldLibrary::discover(&config.paths.project_root)?;
     for warning in &library.warnings {
@@ -67,6 +82,7 @@ fn run() -> Result<()> {
     app.insert_resource(config)
         .insert_resource(library)
         .insert_resource(world_state)
+        .insert_resource(voxel_edit_ledger)
         .insert_resource(world_origin)
         .add_plugins(DefaultPlugins.set(AssetPlugin {
             file_path: asset_root,

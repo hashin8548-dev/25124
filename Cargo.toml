@@ -8,10 +8,15 @@ publish = false
 anyhow = "1.0"
 avian3d = "0.8.0"
 bevy = { version = "0.20.1", features = ["ktx2"] }
+blake3 = "1.8.7"
 ctt = "0.5.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 
 [profile.dev]
 opt-level = 1

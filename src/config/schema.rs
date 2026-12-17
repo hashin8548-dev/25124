@@ -143,14 +143,34 @@ fn default_max_far_lod_chunks() -> u32 {
     1024
 }
 
+fn default_voxel_region_load_radius() -> u32 {
+    0
+}
+
+fn default_voxel_region_unload_radius() -> u32 {
+    1
+}
+
+fn default_max_parallel_voxel_region_builds() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamingSettings {
     pub load_radius_chunks: u32,
     pub unload_radius_chunks: u32,
+    /// Independent horizontal residency radii for 128 m canonical voxel regions.
+    #[serde(default = "default_voxel_region_load_radius")]
+    pub voxel_region_load_radius: u32,
+    #[serde(default = "default_voxel_region_unload_radius")]
+    pub voxel_region_unload_radius: u32,
     #[serde(default = "default_object_chunk_size_m")]
     pub object_chunk_size_m: f32,
     pub max_parallel_chunk_loads: u32,
+    /// CPU and memory concurrency budget for canonical VoxelTerrain region builds.
+    #[serde(default = "default_max_parallel_voxel_region_builds")]
+    pub max_parallel_voxel_region_builds: u32,
     pub max_chunk_spawns_per_frame: u32,
     pub greedy_meshing_enabled: bool,
     pub lod_enabled: bool,
@@ -346,44 +366,6 @@ pub struct BlockDefinition {
     pub angle_of_repose_degrees: f32,
     pub mobility: f32,
     pub textures: BlockTextureDefinition,
-    /// Optional classification used to validate procedural material-profile references.
-    /// Legacy definitions remain valid and keep their existing placement behavior.
-    #[serde(default)]
-    pub terrain: Option<BlockTerrainMetadata>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TerrainMaterialCategory {
-    Soil,
-    Sediment,
-    Rock,
-    Boundary,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TerrainGenerationRole {
-    Surface,
-    Rock,
-    Boundary,
-    None,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BlockPlacementAvailability {
-    Both,
-    UserPlaceable,
-    GeneratedOnly,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BlockTerrainMetadata {
-    pub category: TerrainMaterialCategory,
-    pub generation_role: TerrainGenerationRole,
-    pub placement: BlockPlacementAvailability,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -447,188 +429,34 @@ fn default_parallax_relief_steps() -> u32 {
     12
 }
 
-/// Climate and landform profile selected by absolute-world temperature and moisture fields.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TerrainBiomeDefinition {
-    pub id: String,
-    /// Higher-priority matching profiles override lower-priority profiles.
-    pub priority: i32,
-    /// Normalized procedural temperature interval in [-1, 1].
-    pub temperature_range: [f32; 2],
-    /// Normalized procedural moisture interval in [-1, 1].
-    pub moisture_range: [f32; 2],
-    pub relief_scale: f32,
-    pub erosion_scale: f32,
-    pub cliff_scale: f32,
-    pub soil_depth_m: f32,
-    pub surface_block_id: String,
-    pub rock_block_id: String,
-    /// Optional weighted surface variants. Empty keeps the legacy surface material unchanged.
-    #[serde(default)]
-    pub surface_materials: Vec<TerrainSurfaceMaterialRule>,
-    /// Optional weighted geological strata, selected by depth and stable absolute-world fields.
-    #[serde(default)]
-    pub rock_layers: Vec<TerrainRockLayerRule>,
-}
-
-/// A surface material eligible under climate, elevation and slope conditions. Weights are
-/// relative selection weights; patch_scale_m controls spatial coherence, not cell randomness.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TerrainSurfaceMaterialRule {
-    pub block_id: String,
-    pub weight: f32,
-    pub patch_scale_m: f64,
-    #[serde(default)]
-    pub temperature_range: Option<[f32; 2]>,
-    #[serde(default)]
-    pub moisture_range: Option<[f32; 2]>,
-    #[serde(default)]
-    pub elevation_range_m: Option<[f32; 2]>,
-    #[serde(default)]
-    pub slope_range: Option<[f32; 2]>,
-}
-
-/// Optional rock variation within a depth interval measured downward from the rock/soil
-/// boundary. Overlapping rules are resolved with independent per-material deterministic salts.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TerrainRockLayerRule {
-    pub block_id: String,
-    pub depth_range_m: [f32; 2],
-    pub weight: f32,
-    pub patch_scale_m: f64,
-    /// Boundary layers replace all weighted rock variants while inside their depth interval.
-    #[serde(default)]
-    pub boundary: bool,
-}
-
-/// Source-configured two-dimensional Big Globe field stack used as a climate/snow adjunct.
-/// Grid salts retain their original decode paths explicitly, so moving a layer in this target
-/// schema cannot silently reseed the source field.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeGridStackSettings {
-    pub layers: Vec<BigGlobeGridLayerSettings>,
-}
-
+/// Vertical limits owned by the world dimension, not by a terrain fixture or generator.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BigGlobeGridInterpolation {
-    Smooth,
-    Cubic,
+#[serde(deny_unknown_fields)]
+pub struct WorldDimension {
+    pub min_y: i32,
+    /// Exclusive upper bound, matching Rust range conventions.
+    pub max_y_exclusive: i32,
 }
 
+/// Parameters for a genuinely three-dimensional procedural density field.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct BigGlobeGridLayerSettings {
-    #[serde(rename = "type")]
-    pub interpolation: BigGlobeGridInterpolation,
-    pub scale_x: i32,
-    pub scale_z: i32,
-    pub amplitude: f64,
-    /// Full AutoCodec decode path to this grid's implicit salt field in Big Globe 3.12.0.
-    pub seed_path: String,
-    /// Precomputed Java Permuter salt. Validation asserts this equals seed_path's recursive
-    /// AutoCodec derivation; sampling never reparses strings in the per-column hot loop.
-    pub seed_salt: u64,
-}
-
-/// Reproduce Big Globe Seed.computeSeedFromPath() over object-member names and array indices.
-pub(crate) fn compute_big_globe_seed_from_path(path: &str) -> u64 {
-    const PHI64: u64 = 0x9E37_79B9_7F4A_7C15;
-    fn stafford(mut value: u64) -> u64 {
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        value ^ (value >> 31)
-    }
-    fn permute(seed: u64, value: i32) -> u64 {
-        stafford(seed.wrapping_add((value as i64 as u64).wrapping_mul(PHI64)))
-    }
-
-    let mut seed = 0_u64;
-    let mut chars = path.chars().peekable();
-    while chars.peek().is_some() {
-        let mut member = String::new();
-        while let Some(character) = chars.peek().copied() {
-            if character == '.' || character == '[' {
-                break;
-            }
-            member.push(character);
-            chars.next();
-        }
-        for code_unit in member.encode_utf16() {
-            seed = permute(seed, i32::from(code_unit));
-        }
-        if chars.peek() == Some(&'.') {
-            chars.next();
-        } else if chars.peek() == Some(&'[') {
-            chars.next();
-            let mut index = String::new();
-            while let Some(character) = chars.next() {
-                if character == ']' {
-                    break;
-                }
-                index.push(character);
-            }
-            if let Ok(index) = index.parse::<i32>() {
-                seed = permute(seed, index);
-            }
-        } else {
-            break;
-        }
-    }
-    seed
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeSigmoidGridSettings {
-    pub min: f64,
-    pub max: f64,
-    pub exponent_scale: f64,
-    pub base: BigGlobeGridStackSettings,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeErosionGridSettings {
-    pub amplitude: f64,
-    pub grid: BigGlobeGridStackSettings,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeShelfHeightSettings {
-    pub layer1: BigGlobeGridStackSettings,
-    pub layer2: BigGlobeGridStackSettings,
-    pub layer3: BigGlobeGridStackSettings,
-    pub layer4: BigGlobeGridStackSettings,
-    pub curve_normalization: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeSnowHeightSettings {
-    pub offset_m: f64,
-    pub height_scale: f64,
-    pub temperature_scale: f64,
-    pub sea_level_blend_distance_m: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BigGlobeOverworldFieldSettings {
-    pub sea_level_m: f64,
-    pub hilliness: BigGlobeSigmoidGridSettings,
-    pub cliffiness: BigGlobeSigmoidGridSettings,
-    pub cliff_scale_m: f64,
-    pub shelf_height: BigGlobeShelfHeightSettings,
-    pub erosion: Vec<BigGlobeErosionGridSettings>,
-    pub temperature: BigGlobeGridStackSettings,
-    pub temperature_height_lapse_per_m: f64,
-    pub snow_height: BigGlobeSnowHeightSettings,
+pub struct VoxelTerrainSettings {
+    pub seed: u64,
+    pub base_elevation_m: f64,
+    pub continental_scale_m: u32,
+    pub continental_amplitude_m: f64,
+    pub terrain_scale_m: u32,
+    pub terrain_amplitude_m: f64,
+    pub overhang_scale_m: u32,
+    pub overhang_amplitude_m: f64,
+    pub cave_scale_m: u32,
+    pub cave_threshold: f64,
+    /// How far below the local terrain mass the cave field is evaluated.
+    pub cave_depth_m: u32,
+    /// Exact canonical block state to use for occupied density cells. It must be available
+    /// in the validated voxel catalogue; no fallback material substitution is permitted.
+    pub block_id: String,
 }
 
 /// Declarative world-generation parameters. Generated terrain is materialized only for
@@ -636,25 +464,12 @@ pub struct BigGlobeOverworldFieldSettings {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorldGeneration {
+    /// New production terrain path. Every occupied cell is generated from a 3D density field.
+    VoxelTerrain { settings: VoxelTerrainSettings },
     FlatPlatform {
         size_units: u64,
         border_height_units: u32,
         border_thickness_units: u32,
-    },
-    /// Continuous terrain sampled on the absolute-world grid (not the legacy voxel lattice).
-    NaturalTerrain {
-        seed: u64,
-        /// Climate-selected landform and surface-material profiles.
-        biomes: Vec<TerrainBiomeDefinition>,
-        /// Optional source-compatible Big Globe Overworld snow/climate fields. Older manifests
-        /// omit this adjunct and retain their existing target heightfield behavior.
-        #[serde(default)]
-        big_globe_fields: Option<BigGlobeOverworldFieldSettings>,
-        chunk_size_cells: u32,
-        base_height_m: f32,
-        height_amplitude_m: f32,
-        cliff_strength: f32,
-        erosion_strength: f32,
     },
 }
 
@@ -671,6 +486,18 @@ pub struct WorldManifest {
     #[serde(default)]
     pub metadata: BTreeMap<String, serde_json::Value>,
     pub gravity_m_s2: Option<[f32; 3]>,
+    /// Absolute grid origin owned by this world. When omitted, legacy worlds inherit engine.json.
+    /// VoxelTerrain uses the X/Z origin; its dimension continues to own absolute vertical bounds.
+    #[serde(default)]
+    pub origin_absolute_world_units: Option<[f64; 3]>,
+    /// Authored spawn override in absolute world coordinates. Generated modes still validate
+    /// its support through their own terrain provider before committing the player.
+    #[serde(default)]
+    pub spawn_position_m: Option<[f64; 3]>,
+    /// The world's dimension owns its vertical block-space limits. Legacy/authored worlds may
+    /// omit this until explicitly migrated; VoxelTerrain requires it and never guesses bounds.
+    #[serde(default)]
+    pub dimension: Option<WorldDimension>,
     /// Optional deterministic terrain recipe; region files remain supported for authored worlds.
     #[serde(default)]
     pub generation: Option<WorldGeneration>,
@@ -749,6 +576,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(settings.object_chunk_size_m, 16.0);
+        assert_eq!(settings.voxel_region_load_radius, 0);
+        assert_eq!(settings.voxel_region_unload_radius, 1);
+        assert_eq!(settings.max_parallel_voxel_region_builds, 1);
         assert_eq!(settings.lod_mid_distance_chunks, 1.75);
         assert_eq!(settings.lod_visibility_distance_chunks, 512);
         assert_eq!(settings.lod_geometry_errors_m, [0.75, 0.25, 0.05]);

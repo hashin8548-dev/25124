@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "voxel-overworld-25124",
+  "name": "25124 Voxel Overworld",
+  "description": "Procedural three-dimensional voxel terrain. The world dimension owns vertical bounds; the streamer generates canonical 16×16×16 source chunks across each 128 m terrain region, including overhang and cave density.",
+  "preview_asset": null,
+  "metadata": {
+    "generation_contract": "voxel_terrain_v1",
+    "terrain_authority": "canonical_voxel_chunk_regions",
+    "source_materials": ["minecraft:granite"],
+    "fluid_physics": "original_gpu_solver_pending_full_integration"
+  },
+  "gravity_m_s2": null,
+  "dimension": {
+    "min_y": -64,
+    "max_y_exclusive": 192
+  },
+  "generation": {
+    "kind": "voxel_terrain",
+    "settings": {
+      "seed": 25124,
+      "base_elevation_m": 72.0,
+      "continental_scale_m": 4096,
+      "continental_amplitude_m": 22.0,
+      "terrain_scale_m": 384,
+      "terrain_amplitude_m": 24.0,
+      "overhang_scale_m": 96,
+      "overhang_amplitude_m": 18.0,
+      "cave_scale_m": 36,
+      "cave_threshold": 0.72,
+      "cave_depth_m": 72,
+      "block_id": "minecraft:granite"
+    }
+  },
+  "regions": [],
+  "objects": []
+}

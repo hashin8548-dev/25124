@@ -1,3 +1,5 @@
+mod character_motor;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -26,16 +28,121 @@ use serde::Deserialize;
 
 use crate::{
     camera::{CameraUpdateSet, FreeFlyCamera},
-    config::{
-        BodyType, ChunkFile, ComponentCatalog, RuntimeConfig, WorldGeneration, validate_chunk_file,
-    },
+    config::{RuntimeConfig, WorldGeneration},
     engine::AppMode,
+    grid::GridSpec,
     ui::MenuState,
-    world::WorldOrigin,
+    world::{
+        WorldOrigin, WorldSpawnCoordinator, WorldSpawnDefaults, WorldSpawnPlayer, WorldSpawnStage,
+    },
 };
 
 #[derive(Component)]
 struct PlayerCharacter;
+
+/// Exact capsule dimensions used to construct the player's Avian collider.
+/// Stored on the same entity so placement guards cannot drift from the configured shape.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayerCapsuleGeometry {
+    radius_m: f64,
+    height_m: f64,
+}
+
+impl PlayerCapsuleGeometry {
+    fn from_settings(radius_m: f32, height_m: f32) -> Self {
+        Self {
+            radius_m: f64::from(radius_m),
+            height_m: f64::from(height_m),
+        }
+    }
+
+    pub(crate) fn overlaps_collision_shape(
+        self,
+        player_transform: &Transform,
+        world_origin_absolute: DVec3,
+        block_position: crate::voxel::BlockPosition,
+        collision_shape: &crate::voxel::CollisionShape,
+    ) -> Result<bool, crate::voxel::CapsuleOverlapError> {
+        crate::voxel::capsule_overlaps_collision_shape(
+            world_origin_absolute + player_transform.translation.as_dvec3(),
+            self.radius_m,
+            self.height_m,
+            block_position,
+            collision_shape,
+        )
+    }
+
+    /// Adapter for VoxelWorldOwner::place_target's under-lock placement guard.
+    /// Errors fail closed, as do genuine capsule/collider intersections.
+    pub(crate) fn may_place_block(
+        self,
+        player_transform: &Transform,
+        world_origin_absolute: DVec3,
+        destination: crate::voxel::BlockPosition,
+        capabilities: &crate::voxel::BlockCapabilities,
+    ) -> bool {
+        self.overlaps_collision_shape(
+            player_transform,
+            world_origin_absolute,
+            destination,
+            &capabilities.collision,
+        )
+        .is_ok_and(|overlaps| !overlaps)
+    }
+}
+
+#[cfg(test)]
+mod player_capsule_geometry_tests {
+    use bevy::{math::DVec3, prelude::Transform};
+
+    use crate::voxel::{BlockCapabilities, BlockPosition, CollisionShape};
+
+    use super::PlayerCapsuleGeometry;
+
+    #[test]
+    fn placement_guard_uses_current_rebased_player_center_and_spawn_collider_dimensions() {
+        let capsule = PlayerCapsuleGeometry::from_settings(0.32, 2.0);
+        let world_origin = DVec3::new(512.0, 0.0, -256.0);
+        let destination = BlockPosition {
+            x: 515,
+            y: 0,
+            z: -252,
+        };
+        let capabilities = BlockCapabilities::full_cube();
+
+        let overlapping_transform = Transform::from_xyz(3.5, 1.0, 4.5);
+        assert!(
+            !capsule.may_place_block(
+                &overlapping_transform,
+                world_origin,
+                destination,
+                &capabilities,
+            ),
+            "overlapping player capsule must reject placement"
+        );
+
+        let clear_transform = Transform::from_xyz(3.5, 2.01, 4.5);
+        assert!(
+            capsule.may_place_block(&clear_transform, world_origin, destination, &capabilities,),
+            "a 1 cm vertical clearance beyond the configured capsule must allow placement"
+        );
+    }
+
+    #[test]
+    fn placement_guard_uses_the_proposed_blocks_collision_not_its_render_geometry() {
+        let capsule = PlayerCapsuleGeometry::from_settings(0.32, 2.0);
+        let transform = Transform::from_xyz(0.5, 1.0, 0.5);
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.collision = CollisionShape::None;
+
+        assert!(capsule.may_place_block(
+            &transform,
+            DVec3::ZERO,
+            BlockPosition { x: 0, y: 0, z: 0 },
+            &capabilities,
+        ));
+    }
+}
 
 #[derive(Component)]
 struct PlayerCameraCrosshair;
@@ -135,9 +242,11 @@ type PlayerMovementQuery<'w, 's> = Query<
         Entity,
         &'static Collider,
         &'static mut Transform,
+        &'static AnimationClock,
         &'static mut RootMotionIntent,
         &'static mut PlayerMotion,
         &'static mut LinearVelocity,
+        &'static mut GravityScale,
     ),
     With<PlayerCharacter>,
 >;
@@ -348,6 +457,32 @@ impl Default for JumpSettings {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct CharacterMotorSettings {
+    walk_fallback_speed_m_s: f32,
+    run_fallback_speed_m_s: f32,
+    sneak_fallback_speed_m_s: f32,
+    ground_acceleration_m_s2: f32,
+    ground_deceleration_m_s2: f32,
+    step_height_m: f32,
+    ground_snap_distance_m: f32,
+}
+
+impl Default for CharacterMotorSettings {
+    fn default() -> Self {
+        Self {
+            walk_fallback_speed_m_s: 1.8,
+            run_fallback_speed_m_s: 4.5,
+            sneak_fallback_speed_m_s: 0.9,
+            ground_acceleration_m_s2: 18.0,
+            ground_deceleration_m_s2: 24.0,
+            step_height_m: 0.3,
+            ground_snap_distance_m: 0.12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct LocomotionSettings {
     idle_clip: String,
     walk_clip: String,
@@ -357,6 +492,7 @@ struct LocomotionSettings {
     idle_tracks_camera_aim: bool,
     transition_duration_s: f32,
     direction_deadzone: f32,
+    motor: CharacterMotorSettings,
     sectors: Vec<DirectionSectorDefinition>,
     walk_sectors: BTreeMap<String, MovementRule>,
     run_sectors: BTreeMap<String, MovementRule>,
@@ -375,6 +511,7 @@ impl Default for LocomotionSettings {
             idle_tracks_camera_aim: true,
             transition_duration_s: 0.18,
             direction_deadzone: 0.15,
+            motor: CharacterMotorSettings::default(),
             sectors: default_direction_sectors(),
             walk_sectors: default_walk_rules(),
             run_sectors: default_run_rules(),
@@ -938,6 +1075,26 @@ impl ControllerConfig {
                 && (0.0..=1.0).contains(&self.locomotion.transition_duration_s)
                 && !self.locomotion.sectors.is_empty(),
             "locomotion direction deadzone, transition duration, or sector table is invalid"
+        );
+        let motor = &self.locomotion.motor;
+        ensure!(
+            [
+                motor.walk_fallback_speed_m_s,
+                motor.run_fallback_speed_m_s,
+                motor.sneak_fallback_speed_m_s,
+                motor.ground_acceleration_m_s2,
+                motor.ground_deceleration_m_s2,
+            ]
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0 && *value <= 100.0)
+                && motor.walk_fallback_speed_m_s <= motor.run_fallback_speed_m_s
+                && motor.step_height_m.is_finite()
+                && motor.step_height_m > 0.0
+                && motor.step_height_m <= self.player.capsule_radius_m
+                && motor.ground_snap_distance_m.is_finite()
+                && motor.ground_snap_distance_m > 0.0
+                && motor.ground_snap_distance_m <= 0.5,
+            "locomotion motor speeds, acceleration, step height, and ground snap limits must be finite, positive, bounded, and ordered"
         );
         let mut sector_names = HashSet::new();
         for sector in &self.locomotion.sectors {
@@ -2371,6 +2528,7 @@ pub(crate) fn enable_human_smoke_test(app: &mut App) {
         .add_systems(
             Update,
             prepare_human_smoke_action_input
+                .before(apply_player_jump_impulse)
                 .before(update_player_controller)
                 .run_if(in_state(AppMode::Simulation)),
         )
@@ -2429,6 +2587,21 @@ fn prepare_human_smoke_action_input(
     mut state: ResMut<HumanSmokeTest>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
+    if matches!(state.stage, HumanSmokeStage::Movement) {
+        // Directional movement cases are deterministic controller tests. Suppress
+        // unrelated physical inputs before the jump system runs so a stray Space,
+        // flight toggle, sneak, or action key cannot invalidate grounded movement.
+        for key in [
+            KeyCode::Space,
+            KeyCode::KeyF,
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::KeyN,
+        ] {
+            keys.reset(key);
+        }
+        return;
+    }
     if !matches!(state.stage, HumanSmokeStage::ActionTrigger) {
         return;
     }
@@ -2443,7 +2616,7 @@ fn prepare_human_smoke_action_input(
         KeyCode::Space,
         KeyCode::KeyN,
     ] {
-        keys.release(key);
+        keys.reset(key);
     }
     keys.press(KeyCode::KeyN);
     state.stage = HumanSmokeStage::ActionPlayback;
@@ -3424,6 +3597,11 @@ impl Plugin for EntityPlugin {
                 ControllerConfig::default()
             }
         };
+        let spawn_defaults = WorldSpawnDefaults {
+            legacy_position_m: controller.player.spawn_position_m,
+            capsule_radius_m: controller.player.capsule_radius_m,
+            capsule_height_m: controller.player.capsule_height_m,
+        };
         let animations = match AnimationLibrary::load(&human_directory.join("actions"), &controller)
         {
             Ok(library) => library,
@@ -3438,16 +3616,23 @@ impl Plugin for EntityPlugin {
         app.add_observer(mark_authored_model_instance_ready)
             .add_message::<AnimationActionEvent>()
             .insert_resource(controller)
+            .insert_resource(spawn_defaults)
             .insert_resource(animations)
             .add_systems(Startup, spawn_crosshair)
-            .add_systems(OnEnter(AppMode::Simulation), spawn_player)
+            .add_systems(
+                Update,
+                spawn_player
+                    .run_if(in_state(AppMode::Simulation))
+                    .after(crate::world::WorldSpawnCoordinationSet)
+                    .before(apply_player_jump_impulse),
+            )
             .add_systems(OnExit(AppMode::Simulation), despawn_player)
             .add_systems(
                 Update,
                 (
                     apply_player_jump_impulse,
                     update_player_controller,
-                    move_player_with_root_motion,
+                    move_player_with_character_motor,
                     bind_authored_model,
                     animate_bones,
                     apply_head_aim,
@@ -3456,282 +3641,51 @@ impl Plugin for EntityPlugin {
                 )
                     .chain()
                     .after(CameraUpdateSet)
+                    // Terrain publishes Current/Rebuilding product status and removes stale
+                    // colliders before player movement may enter a source chunk.
+                    .after(crate::terrain::TerrainStreamingUpdateSet)
                     .run_if(in_state(AppMode::Simulation)),
             );
     }
 }
 
-const PLAYER_SPAWN_CLEARANCE_M: f64 = 0.1;
-
-/// Returns true when the circular horizontal footprint overlaps an X/Z-aligned surface cell.
-fn circle_intersects_xz_bounds(
-    center: DVec3,
-    radius: f64,
-    min_x: f64,
-    max_x: f64,
-    min_z: f64,
-    max_z: f64,
-) -> bool {
-    let closest_x = center.x.clamp(min_x, max_x);
-    let closest_z = center.z.clamp(min_z, max_z);
-    let dx = center.x - closest_x;
-    let dz = center.z - closest_z;
-    dx * dx + dz * dz <= radius * radius
-}
-
-/// Samples the deterministic flat-platform generator without waiting for streamed colliders.
-fn generated_platform_surface_y_at_spawn(
-    center: DVec3,
-    radius: f64,
-    generation: &WorldGeneration,
-) -> Option<f64> {
-    let WorldGeneration::FlatPlatform {
-        size_units,
-        border_height_units,
-        border_thickness_units,
-    } = generation
-    else {
-        return None;
-    };
-    let size = i64::try_from(*size_units).ok()?;
-    let min_cell = -(size / 2);
-    let max_cell = min_cell + size;
-
-    if center.x + radius <= min_cell as f64
-        || center.x - radius >= max_cell as f64
-        || center.z + radius <= min_cell as f64
-        || center.z - radius >= max_cell as f64
-    {
-        return None;
-    }
-
-    let min_x = ((center.x - radius).floor() as i64).max(min_cell);
-    let max_x = ((center.x + radius).floor() as i64).min(max_cell - 1);
-    let min_z = ((center.z - radius).floor() as i64).max(min_cell);
-    let max_z = ((center.z + radius).floor() as i64).min(max_cell - 1);
-    let border_min = min_cell + i64::from(*border_thickness_units);
-    let border_max = max_cell - i64::from(*border_thickness_units);
-    let border_surface_y = f64::from(*border_height_units) + 1.0;
-    let interior_surface_y = 1.0;
-    let mut highest_surface_y: Option<f64> = None;
-
-    for z in min_z..=max_z {
-        for x in min_x..=max_x {
-            if !circle_intersects_xz_bounds(
-                center,
-                radius,
-                x as f64,
-                (x + 1) as f64,
-                z as f64,
-                (z + 1) as f64,
-            ) {
-                continue;
-            }
-
-            let is_border = x < border_min || x >= border_max || z < border_min || z >= border_max;
-            let surface_y = if is_border {
-                border_surface_y
-            } else {
-                interior_surface_y
-            };
-            highest_surface_y =
-                Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
-        }
-    }
-
-    highest_surface_y
-}
-
-/// Samples natural terrain under the full player footprint before streamed meshes exist.
-fn generated_natural_terrain_surface_y_at_spawn(
-    center: DVec3,
-    radius: f64,
-    runtime: &RuntimeConfig,
-) -> Option<f64> {
-    if !matches!(
-        runtime.world.generation.as_ref(),
-        Some(WorldGeneration::NaturalTerrain { .. })
-    ) {
-        return None;
-    }
-
-    // Sample at half-cell spacing so local relief under the capsule rim is included,
-    // rather than assuming the center column describes the full player footprint.
-    let sample_spacing_m = (runtime.engine.grid.cell_size_world_units * 0.5).max(0.0625);
-    let sample_count = (radius / sample_spacing_m).ceil() as i64;
-    let radius_squared = radius * radius;
-    let mut highest_surface_y: Option<f64> = None;
-
-    for z in -sample_count..=sample_count {
-        for x in -sample_count..=sample_count {
-            let offset_x = x as f64 * sample_spacing_m;
-            let offset_z = z as f64 * sample_spacing_m;
-            if offset_x * offset_x + offset_z * offset_z > radius_squared {
-                continue;
-            }
-
-            let surface_y = crate::terrain::sample_surface_height(
-                runtime,
-                center.x + offset_x,
-                center.z + offset_z,
-            )?;
-            if !surface_y.is_finite() {
-                return None;
-            }
-            highest_surface_y =
-                Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
-        }
-    }
-
-    highest_surface_y
-}
-
-/// Finds the highest static voxel top intersecting the player's capsule footprint.
-fn highest_static_chunk_surface_y(
-    chunk: &ChunkFile,
-    components: &ComponentCatalog,
-    center: DVec3,
-    radius: f64,
-) -> Result<Option<f64>> {
-    let voxel_size = f64::from(chunk.voxel_size_m);
-    let chunk_origin = DVec3::new(
-        f64::from(chunk.coordinate[0]) * f64::from(chunk.dimensions[0]) * voxel_size,
-        f64::from(chunk.coordinate[1]) * f64::from(chunk.dimensions[1]) * voxel_size,
-        f64::from(chunk.coordinate[2]) * f64::from(chunk.dimensions[2]) * voxel_size,
-    );
-    let mut highest_surface_y: Option<f64> = None;
-
-    for layer in &chunk.layers {
-        let surface_y = chunk_origin.y + (f64::from(layer.y) + 1.0) * voxel_size;
-        for (z, row) in layer.rows.iter().enumerate() {
-            for (x, character) in row.chars().enumerate() {
-                let palette_index = character.to_digit(16).ok_or_else(|| {
-                    anyhow::anyhow!("chunk '{}' contains an invalid palette cell", chunk.id)
-                })? as usize;
-                if palette_index == 0 {
-                    continue;
-                }
-                let definition_id = chunk.palette.get(palette_index).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "chunk '{}' references missing palette index {palette_index}",
-                        chunk.id
-                    )
-                })?;
-                let definition = components.definitions.get(definition_id).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "chunk '{}' references missing component '{definition_id}'",
-                        chunk.id
-                    )
-                })?;
-                if definition.body_type != BodyType::Static {
-                    continue;
-                }
-
-                let min_x = chunk_origin.x + x as f64 * voxel_size;
-                let min_z = chunk_origin.z + z as f64 * voxel_size;
-                if !circle_intersects_xz_bounds(
-                    center,
-                    radius,
-                    min_x,
-                    min_x + voxel_size,
-                    min_z,
-                    min_z + voxel_size,
-                ) {
-                    continue;
-                }
-
-                highest_surface_y =
-                    Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
-            }
-        }
-    }
-
-    Ok(highest_surface_y)
-}
-
-fn safe_spawn_feet_y(requested_feet_y: f64, highest_surface_y: Option<f64>) -> f64 {
-    highest_surface_y.map_or(requested_feet_y, |surface_y| {
-        requested_feet_y.max(surface_y + PLAYER_SPAWN_CLEARANCE_M)
-    })
-}
-
-/// Resolves the configured absolute spawn point against all static terrain sources.
-///
-/// Authored chunk payloads are loaded and validated synchronously for the small spawn footprint.
-/// Generated platforms are sampled from their deterministic recipe, so spawn safety does not
-/// depend on the chunk-streaming queue or physics broad-phase timing.
-fn resolve_player_spawn_position(
-    runtime: &RuntimeConfig,
-    requested_position_m: [f32; 3],
-    capsule_radius_m: f32,
-) -> Result<DVec3> {
-    ensure!(
-        requested_position_m.iter().all(|value| value.is_finite())
-            && capsule_radius_m.is_finite()
-            && capsule_radius_m > 0.0,
-        "player spawn position and capsule radius must be finite, with a positive radius"
-    );
-
-    let requested = DVec3::from_array(requested_position_m.map(f64::from));
-    let radius = f64::from(capsule_radius_m);
-    let mut highest_surface_y = runtime.world.generation.as_ref().and_then(|generation| {
-        generated_platform_surface_y_at_spawn(requested, radius, generation)
-    });
-    if let Some(natural_surface_y) =
-        generated_natural_terrain_surface_y_at_spawn(requested, radius, runtime)
-    {
-        highest_surface_y = Some(
-            highest_surface_y.map_or(natural_surface_y, |current| current.max(natural_surface_y)),
-        );
-    }
-
-    for source in runtime.chunks.iter().filter(|source| !source.generated) {
-        let voxel_size = f64::from(source.voxel_size_m);
-        let min_x = f64::from(source.coordinate[0]) * f64::from(source.dimensions[0]) * voxel_size;
-        let min_z = f64::from(source.coordinate[2]) * f64::from(source.dimensions[2]) * voxel_size;
-        let max_x = min_x + f64::from(source.dimensions[0]) * voxel_size;
-        let max_z = min_z + f64::from(source.dimensions[2]) * voxel_size;
-        if !circle_intersects_xz_bounds(requested, radius, min_x, max_x, min_z, max_z) {
-            continue;
-        }
-
-        let contents = fs::read_to_string(&source.path).map_err(|error| {
-            anyhow::anyhow!("could not read terrain chunk '{}': {error}", source.id)
-        })?;
-        let chunk: ChunkFile = serde_json::from_str(&contents).map_err(|error| {
-            anyhow::anyhow!(
-                "terrain chunk '{}' contains invalid JSON: {error}",
-                source.id
-            )
-        })?;
-        validate_chunk_file(&chunk, source, &runtime.components).map_err(|error| {
-            anyhow::anyhow!("terrain chunk '{}' failed validation: {error:#}", source.id)
-        })?;
-
-        if let Some(surface_y) =
-            highest_static_chunk_surface_y(&chunk, &runtime.components, requested, radius)?
-        {
-            highest_surface_y =
-                Some(highest_surface_y.map_or(surface_y, |current| current.max(surface_y)));
-        }
-    }
-
-    let safe_feet_y = safe_spawn_feet_y(requested.y, highest_surface_y);
-    Ok(DVec3::new(requested.x, safe_feet_y, requested.z))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn spawn_player(
     mut commands: Commands,
+    mut coordinator: ResMut<WorldSpawnCoordinator>,
     config: Res<ControllerConfig>,
     animations: Res<AnimationLibrary>,
     runtime: Res<RuntimeConfig>,
     cameras: Query<&FreeFlyCamera>,
     origin: Res<WorldOrigin>,
     asset_server: Res<AssetServer>,
+    grid: Res<GridSpec>,
+    players: Query<(Entity, Option<&WorldSpawnPlayer>), With<PlayerCharacter>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let session_id = coordinator.session_id();
+    if let Some((_, marker)) = players.iter().next() {
+        // The coordinator despawns any player from a previous world/session. Never create a
+        // replacement until that deferred despawn has been applied.
+        if marker.is_none_or(|marker| marker.session_id != session_id) {
+            return;
+        }
+        return;
+    }
+
+    if coordinator.stage() == Some(WorldSpawnStage::PlayerSpawned) {
+        // Player death/removal re-enters the same world session, but still repeats the
+        // generation-specific support/collider check before creating a replacement entity.
+        coordinator.retry_after_death();
+    }
+    if coordinator.stage() != Some(WorldSpawnStage::ColliderReady) {
+        return;
+    }
+    let Some(resolved_spawn) = coordinator.resolved() else {
+        return;
+    };
+
     if animations.clips.is_empty() {
         error!("Cannot spawn the human player because no action JSONs were loaded.");
         return;
@@ -3750,31 +3704,56 @@ fn spawn_player(
         .map(|camera| camera.yaw_radians)
         .unwrap_or(0.0);
     let half_height = config.player.capsule_height_m * 0.5;
-    let spawn_absolute = match resolve_player_spawn_position(
-        &runtime,
-        config.player.spawn_position_m,
-        config.player.capsule_radius_m,
-    ) {
-        Ok(position) => position,
-        Err(error) => {
-            error!(
-                "Cannot spawn the human player because terrain-safe placement failed: {error:#}"
-            );
-            return;
-        }
-    };
-    if spawn_absolute.y > f64::from(config.player.spawn_position_m[1]) {
+    let spawn_absolute = resolved_spawn.feet_absolute;
+    let voxel_spawn_owner = resolved_spawn.voxel_support;
+    let spawn_feet_absolute = spawn_absolute;
+    let spawn_feet = (spawn_feet_absolute - origin.0).as_vec3();
+    if let Some((region_coord, bounds)) = voxel_spawn_owner {
+        let cell = match grid.world_to_cell(spawn_feet_absolute) {
+            Ok(cell) => cell,
+            Err(error) => {
+                error!(
+                    "[VOXEL SPAWN] resolved feet position cannot be addressed by the world grid: {error}"
+                );
+                return;
+            }
+        };
+        let source_chunk = [
+            cell.x.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE),
+            cell.z.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE),
+        ];
+        let section_y =
+            (spawn_feet_absolute.y.floor() as i32).div_euclid(crate::voxel::SECTION_EDGE);
+        info!(
+            "[VOXEL SPAWN] selected region={region_coord:?} source_chunk={source_chunk:?} section_y={section_y} cell=({}, {}, {}) dimension_y=[{}, {}) preferred_absolute={:?} feet_absolute={:?} feet_local={:?} player_center_local={:?} world_origin={:?} capsule=(r={:.3},h={:.3}) support=full_cube collider=installed",
+            cell.x,
+            spawn_feet_absolute.y.floor() as i32,
+            cell.z,
+            bounds.min_y,
+            bounds.max_y_exclusive,
+            resolved_spawn.requested_absolute,
+            spawn_feet_absolute,
+            spawn_feet,
+            spawn_feet + Vec3::Y * half_height,
+            origin.0,
+            config.player.capsule_radius_m,
+            config.player.capsule_height_m
+        );
+    } else if spawn_absolute.y > resolved_spawn.requested_absolute.y {
         info!(
             "Adjusted human spawn height from {:.3} m to {:.3} m to clear known terrain.",
-            config.player.spawn_position_m[1], spawn_absolute.y
+            resolved_spawn.requested_absolute.y, spawn_absolute.y
         );
     }
-    let spawn_feet = (spawn_absolute - origin.0).as_vec3();
     let player = commands
         .spawn((
             Name::new("Human Player"),
             PlayerCharacter,
+            WorldSpawnPlayer { session_id },
             RigidBody::Dynamic,
+            // Position is advanced only by the collide-and-slide motor. Avian still
+            // integrates gravity/forces and resolves contacts for the dynamic body.
+            CustomPositionIntegration,
             LockedAxes::ROTATION_LOCKED,
             LinearDamping(0.0),
             GravityScale(1.0),
@@ -3794,27 +3773,33 @@ fn spawn_player(
             Visibility::Inherited,
             RootMotionIntent::default(),
             PlayerMotion::default(),
-            AnimationClock {
-                clip: config.locomotion.idle_clip.clone(),
-                phase: 0.0,
-                reverse: false,
-                track_camera_aim: config.locomotion.idle_tracks_camera_aim,
-                body_yaw: initial_yaw,
-                transition_from_clip: None,
-                transition_from_phase: 0.0,
-                transition_from_reverse: false,
-                transition_from_looping: false,
-                transition_from_root_motion_enabled: false,
-                transition_from_pose: HashMap::new(),
-                transition_elapsed_s: 0.0,
-                transition_from_root_velocity_local: Vec3::ZERO,
-                last_root_velocity_local: Vec3::ZERO,
-                looping: true,
-                root_motion_enabled: true,
-                active_action: None,
-            },
         ))
+        .insert(AnimationClock {
+            clip: config.locomotion.idle_clip.clone(),
+            phase: 0.0,
+            reverse: false,
+            track_camera_aim: config.locomotion.idle_tracks_camera_aim,
+            body_yaw: initial_yaw,
+            transition_from_clip: None,
+            transition_from_phase: 0.0,
+            transition_from_reverse: false,
+            transition_from_looping: false,
+            transition_from_root_motion_enabled: false,
+            transition_from_pose: HashMap::new(),
+            transition_elapsed_s: 0.0,
+            transition_from_root_velocity_local: Vec3::ZERO,
+            last_root_velocity_local: Vec3::ZERO,
+            looping: true,
+            root_motion_enabled: true,
+            active_action: None,
+        })
         .id();
+    commands
+        .entity(player)
+        .insert(PlayerCapsuleGeometry::from_settings(
+            config.player.capsule_radius_m,
+            config.player.capsule_height_m,
+        ));
 
     // The source rig is Z-up. This configurable parent transform converts the entire
     // authored skeleton into Bevy's Y-up character-local space without rewriting any clip.
@@ -3934,8 +3919,18 @@ fn spawn_player(
         ));
     }
 
+    if !coordinator.mark_player_spawned(session_id) {
+        error!(
+            "[WORLD SPAWN] session {} rejected a stale player commit",
+            session_id
+        );
+        return;
+    }
     info!(
-        "Spawned human player with {} rig bones and {} procedural visual parts",
+        "Spawned human player for world '{}' session {} at absolute {:?} with {} rig bones and {} procedural visual parts",
+        runtime.world.id,
+        session_id,
+        spawn_absolute,
         config.bones.len(),
         config.visuals.len()
     );
@@ -4255,14 +4250,18 @@ fn reset_fall_timers(motion: &mut PlayerMotion) {
     motion.fall_animation_started = false;
 }
 
-const GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S: f32 = 1.0e-4;
+// Avian can produce a small positive vertical velocity while resolving contact against
+// stepped voxel terrain. Keep that contact grounded, but use a separate near-zero threshold
+// for jump eligibility so a real upward trajectory cannot be mistaken for stable support.
+const GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S: f32 = 0.25;
+const GROUND_JUMP_VERTICAL_VELOCITY_EPSILON_M_S: f32 = 1.0e-4;
 
 fn ground_probe_confirms_ground(ground_contact: bool, vertical_velocity: f32) -> bool {
     ground_contact && vertical_velocity <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
 }
 
 fn can_start_ground_jump(grounded: bool, flying: bool, vertical_velocity: f32) -> bool {
-    grounded && !flying && vertical_velocity.abs() <= GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S
+    grounded && !flying && vertical_velocity.abs() <= GROUND_JUMP_VERTICAL_VELOCITY_EPSILON_M_S
 }
 
 fn can_request_ground_jump(
@@ -4499,7 +4498,6 @@ fn sample_animation_bone_pose(
 
 #[allow(clippy::too_many_arguments)]
 fn update_player_controller(
-    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     menu: Res<MenuState>,
     time: Res<Time>,
@@ -4509,7 +4507,10 @@ fn update_player_controller(
     mut action_events: MessageWriter<AnimationActionEvent>,
     mut players: PlayerControllerQuery<'_, '_>,
     bones: Query<(&RigBone, &Transform), Without<PlayerCharacter>>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("entity.update_player_controller");
+
     let Some(camera) = cameras.iter().next() else {
         return;
     };
@@ -4574,9 +4575,6 @@ fn update_player_controller(
             motion.fly_enabled = !motion.fly_enabled;
             reset_fall_timers(&mut motion);
             if motion.fly_enabled {
-                commands
-                    .entity(player_entity)
-                    .insert(CustomPositionIntegration);
                 gravity_scale.0 = 0.0;
                 linear_velocity.y = 0.0;
                 motion.vertical_speed = 0.0;
@@ -4589,16 +4587,10 @@ fn update_player_controller(
                     });
                 }
             } else if !motion.grounded {
-                commands
-                    .entity(player_entity)
-                    .remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
                 linear_velocity.y = 0.0;
                 motion.vertical_speed = 0.0;
             } else {
-                commands
-                    .entity(player_entity)
-                    .remove::<CustomPositionIntegration>();
                 gravity_scale.0 = 1.0;
             }
         }
@@ -5082,18 +5074,14 @@ fn update_player_controller(
         }
         clock.track_camera_aim = rule.track_camera_aim;
 
-        let previous_phase = clock.phase;
         if dt > 0.0 {
             clock.phase += if clock.reverse { -dt } else { dt };
         }
-        let target_root_delta = clip.root_motion.delta(previous_phase, clock.phase);
-        let root_delta_local = root_motion_delta_with_transition(
-            &mut clock,
-            &animations,
-            target_root_delta,
-            dt,
-            config.locomotion.transition_duration_s,
-        );
+        // Preserve the selected clip, directional sector, reverse playback, camera-aim
+        // policy and existing pose cross-fade. Use the clip's measured cycle distance as
+        // gait calibration; the motor, not the skeleton root, now owns displacement.
+        clock.root_motion_enabled = true;
+        clock.last_root_velocity_local = Vec3::ZERO;
 
         if moving {
             let travel_direction =
@@ -5109,7 +5097,22 @@ fn update_player_controller(
                 .slerp(target_rotation, turn_alpha)
                 .normalize();
             clock.body_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
-            intent.0 = transform.rotation * root_delta_local;
+
+            let motor = &config.locomotion.motor;
+            let fallback_speed = if sneaking {
+                motor.sneak_fallback_speed_m_s
+            } else if running {
+                motor.run_fallback_speed_m_s
+            } else {
+                motor.walk_fallback_speed_m_s
+            };
+            let gait_speed = character_motor::gait_speed_m_s(
+                clip.root_motion.cycle_delta,
+                clip.duration,
+                fallback_speed,
+                config.root_motion.max_forward_speed_m_s,
+            );
+            intent.0 = travel_direction * gait_speed * dt;
         } else {
             intent.0 = Vec3::ZERO;
         }
@@ -5117,13 +5120,82 @@ fn update_player_controller(
     }
 }
 
-fn move_player_with_root_motion(
+/// Conservative swept-X/Z readiness check for a movement frame. Every source chunk in
+/// the axis-aligned bounds between the player center and proposed endpoint must have a current
+/// installed render/collider pair. This deliberately prefers a brief movement stop over allowing
+/// an actor to cross a chunk corner whose diagonal collider is still being generated.
+pub(crate) fn voxel_movement_path_is_current(
+    start_absolute: DVec3,
+    horizontal_delta: DVec3,
+    horizontal_padding_m: f64,
+    grid: GridSpec,
+    products: &crate::terrain::VoxelChunkProductRegistry,
+) -> bool {
+    if !start_absolute.is_finite()
+        || !horizontal_delta.is_finite()
+        || !horizontal_padding_m.is_finite()
+        || horizontal_padding_m < 0.0
+    {
+        return false;
+    }
+    let end_absolute = start_absolute + DVec3::new(horizontal_delta.x, 0.0, horizontal_delta.z);
+    if !end_absolute.is_finite() {
+        return false;
+    }
+    // Expand the swept player-center bounds by the configured capsule radius so the
+    // controller cannot overlap an adjacent unready chunk while the center stays inside.
+    let padding = DVec3::new(horizontal_padding_m, 0.0, horizontal_padding_m);
+    let min_position = start_absolute.min(end_absolute) - padding;
+    let max_position = start_absolute.max(end_absolute) + padding;
+    let (Ok(min_cell), Ok(max_cell)) = (
+        grid.world_to_cell(min_position),
+        grid.world_to_cell(max_position),
+    ) else {
+        return false;
+    };
+    let min_x = min_cell.x.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE);
+    let max_x = max_cell.x.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE);
+    let min_z = min_cell.z.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE);
+    let max_z = max_cell.z.div_euclid(crate::voxel::SOURCE_CHUNK_EDGE);
+    let width = max_x
+        .checked_sub(min_x)
+        .and_then(|extent| extent.checked_add(1));
+    let depth = max_z
+        .checked_sub(min_z)
+        .and_then(|extent| extent.checked_add(1));
+    let Some(chunk_count) = width.and_then(|width| depth.and_then(|depth| width.checked_mul(depth)))
+    else {
+        return false;
+    };
+    // A one-frame movement spanning more than 256 source chunks is invalid for the controller;
+    // fail closed rather than spending unbounded Update time in the readiness gate.
+    if chunk_count > 256 {
+        return false;
+    }
+
+    for chunk_z in min_z..=max_z {
+        for chunk_x in min_x..=max_x {
+            if !products.source_chunk_is_current([chunk_x, chunk_z]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn move_player_with_character_motor(
     mut players: PlayerMovementQuery<'_, '_>,
-    flight_move_and_slide: MoveAndSlide,
+    move_and_slide: MoveAndSlide,
     spatial_query: SpatialQuery,
     time: Res<Time>,
     config: Res<ControllerConfig>,
+    runtime: Res<RuntimeConfig>,
+    origin: Res<WorldOrigin>,
+    grid: Res<GridSpec>,
+    products: Res<crate::terrain::VoxelChunkProductRegistry>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("entity.move_player_with_character_motor");
     let delta = time.delta();
     let dt = delta.as_secs_f32();
     if dt <= 0.0 {
@@ -5131,10 +5203,12 @@ fn move_player_with_root_motion(
     }
 
     let probe_distance = config.air_movement.ground_probe_distance_m.real();
+    let ground_snap_distance = config.locomotion.motor.ground_snap_distance_m.real();
     let ground_probe = ShapeCastConfig {
         // Lift the cast origin to avoid starting in shallow contact penetration
-        // after Avian's positional correction; compensate travel to preserve reach.
-        max_distance: probe_distance * 2.0,
+        // after Avian's positional correction. The extra reach is exactly the
+        // configured downward adhesion allowance beyond the nominal probe lift.
+        max_distance: probe_distance + ground_snap_distance,
         target_distance: probe_distance * 0.5,
         compute_contact_on_penetration: true,
         ..default()
@@ -5142,15 +5216,87 @@ fn move_player_with_root_motion(
     let max_ground_angle = config.air_movement.ground_max_angle_degrees.to_radians();
     let min_ground_dot = max_ground_angle.cos();
 
-    for (entity, collider, mut transform, mut intent, mut motion, mut linear_velocity) in
-        &mut players
+    let voxel_world = matches!(
+        runtime.world.generation.as_ref(),
+        Some(WorldGeneration::VoxelTerrain { .. })
+    );
+    for (
+        entity,
+        collider,
+        mut transform,
+        clock,
+        mut intent,
+        mut motion,
+        mut linear_velocity,
+        mut gravity_scale,
+    ) in &mut players
     {
+        if voxel_world {
+            let player_absolute = origin.0 + transform.translation.as_dvec3();
+            if !products.source_chunk_is_current_at(player_absolute, *grid) {
+                // The current source chunk has no accepted render/collider pair. Freeze the
+                // body in place rather than allowing gravity or root motion to walk/fall into
+                // a hole while generation or collision rebuild is pending.
+                gravity_scale.0 = 0.0;
+                linear_velocity.0 = Vec3::ZERO;
+                intent.0 = Vec3::ZERO;
+                motion.grounded = false;
+                motion.vertical_speed = 0.0;
+                motion.jump_requested = false;
+                continue;
+            }
+            gravity_scale.0 = if motion.fly_enabled { 0.0 } else { 1.0 };
+            // Gate the target path while grounded and the carried velocity path while
+            // airborne, so neither motor acceleration nor a jump can enter an unready chunk.
+            // Gate both the requested grounded path and the actual carried velocity path.
+            // This matters during acceleration, braking and reversals: checking only the
+            // target direction could otherwise let residual momentum enter an unready chunk.
+            let actual_horizontal_frame_delta = Vec3::new(
+                linear_velocity.x * dt,
+                0.0,
+                linear_velocity.z * dt,
+            )
+            .as_dvec3();
+            let requested_horizontal_frame_delta = if motion.fly_enabled {
+                intent.0.as_dvec3()
+            } else if motion.grounded {
+                intent.0.as_dvec3()
+            } else {
+                actual_horizontal_frame_delta
+            };
+            let requested_path_ready = voxel_movement_path_is_current(
+                player_absolute,
+                requested_horizontal_frame_delta,
+                f64::from(config.player.capsule_radius_m),
+                *grid,
+                &products,
+            );
+            let carried_path_ready = !motion.grounded
+                || motion.fly_enabled
+                || voxel_movement_path_is_current(
+                    player_absolute,
+                    actual_horizontal_frame_delta,
+                    f64::from(config.player.capsule_radius_m),
+                    *grid,
+                    &products,
+                );
+            if !requested_path_ready || !carried_path_ready {
+                // Check every source chunk in the swept X/Z bounds. This conservative gate
+                // prevents a fast frame or diagonal move from skipping a not-yet-ready chunk.
+                intent.0.x = 0.0;
+                intent.0.z = 0.0;
+                linear_velocity.0.x = 0.0;
+                linear_velocity.0.z = 0.0;
+            }
+        }
+
+        // The capsule is the sole character collider. Exclude its entity from its own
+        // sweep and ground probes, as required by Avian's MoveAndSlide contract.
+        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
         if motion.fly_enabled {
-            // MoveAndSlide is deliberately flight-only. Flight owns its velocity and
-            // custom position integration; ballistic movement never enters this branch.
+            // Flight and ordinary locomotion share the same custom position integrator.
             let requested_velocity = intent.0 / dt + Vec3::Y * linear_velocity.y;
-            let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-            let output = flight_move_and_slide.move_and_slide(
+            let output = move_and_slide.move_and_slide(
                 collider,
                 transform.translation.real(),
                 transform.rotation,
@@ -5177,31 +5323,178 @@ fn move_player_with_root_motion(
             continue;
         }
 
-        // Ground locomotion is authored root motion converted to horizontal velocity.
-        // Once airborne, this system does not write velocity or position: Avian alone
-        // integrates the impulse, gravity, contacts, and ballistic trajectory.
+        // Ordinary locomotion is motor-driven. Existing root-motion action clips remain
+        // authoritative only when their JSON action binding explicitly opts in.
         if motion.grounded {
-            let root_velocity = intent.0 / dt;
-            linear_velocity.x = root_velocity.x;
-            linear_velocity.z = root_velocity.z;
+            let requested_velocity = intent.0 / dt;
+            let action_owns_root_motion = clock
+                .active_action
+                .as_ref()
+                .is_some_and(|action| action.apply_root_motion);
+            if action_owns_root_motion {
+                linear_velocity.x = requested_velocity.x;
+                linear_velocity.z = requested_velocity.z;
+            } else {
+                linear_velocity.0 = character_motor::approach_horizontal_velocity(
+                    linear_velocity.0,
+                    Vec3::new(requested_velocity.x, linear_velocity.y, requested_velocity.z),
+                    config.locomotion.motor.ground_acceleration_m_s2,
+                    config.locomotion.motor.ground_deceleration_m_s2,
+                    dt,
+                );
+            }
         }
 
-        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+        let was_grounded = motion.grounded;
+        let start_position = transform.translation;
+        let planar_velocity = Vec3::new(linear_velocity.0.x, 0.0, linear_velocity.0.z);
+        let mut blocking_wall_hit = false;
+        let mut output = move_and_slide.move_and_slide(
+            collider,
+            start_position.real(),
+            transform.rotation,
+            linear_velocity.0,
+            delta,
+            &MoveAndSlideConfig::default(),
+            &filter,
+            |mut hit| {
+                let constrained_normal = character_motor::constrain_walkable_slope(
+                    Vec3::new(hit.normal.x, hit.normal.y, hit.normal.z),
+                    min_ground_dot,
+                );
+                blocking_wall_hit |= constrained_normal.dot(Vec3::Y) < min_ground_dot;
+                *hit.normal = Dir3::new_unchecked(constrained_normal);
+                MoveAndSlideHitResponse::Accept
+            },
+        );
+
+        // A step attempt is a bounded three-stage sweep: verify upward clearance, sweep
+        // forward at the raised height, then require a walkable landing within the step bound.
+        // Side-wall contact is intentionally ignored by the clearance test; only an overhead
+        // surface blocks the lift. The raised forward sweep still handles taller walls.
+        if character_motor::should_attempt_step_up(
+            was_grounded,
+            linear_velocity.y,
+            planar_velocity,
+            blocking_wall_hit,
+        ) {
+            let step_height = config.locomotion.motor.step_height_m.real();
+            let step_snap_distance = config.locomotion.motor.ground_snap_distance_m.real();
+            let clearance_probe = ShapeCastConfig {
+                max_distance: step_height,
+                target_distance: 0.01,
+                compute_contact_on_penetration: true,
+                ..default()
+            };
+            let ceiling_blocked = spatial_query
+                .cast_shape(
+                    collider,
+                    start_position.real(),
+                    transform.rotation,
+                    Dir3::Y,
+                    &clearance_probe,
+                    &filter,
+                )
+                .is_some_and(|hit| hit.normal1.dot(Vec3::Y) < -0.5);
+
+            if !ceiling_blocked {
+                let raised_position = start_position + Vec3::Y * step_height;
+                let raised_output = move_and_slide.move_and_slide(
+                    collider,
+                    raised_position.real(),
+                    transform.rotation,
+                    planar_velocity,
+                    delta,
+                    &MoveAndSlideConfig::default(),
+                    &filter,
+                    |mut hit| {
+                        let constrained_normal = character_motor::constrain_walkable_slope(
+                            Vec3::new(hit.normal.x, hit.normal.y, hit.normal.z),
+                            min_ground_dot,
+                        );
+                        *hit.normal = Dir3::new_unchecked(constrained_normal);
+                        MoveAndSlideHitResponse::Accept
+                    },
+                );
+
+                const LANDING_PROBE_LIFT_M: f32 = 0.02;
+                const LANDING_SKIN_DISTANCE_M: f32 = 0.01;
+                let landing_probe = ShapeCastConfig {
+                    max_distance: step_height + step_snap_distance + LANDING_PROBE_LIFT_M,
+                    target_distance: LANDING_SKIN_DISTANCE_M,
+                    compute_contact_on_penetration: true,
+                    ..default()
+                };
+                let landing_origin = raised_output.position + Vec3::Y * LANDING_PROBE_LIFT_M;
+                if let Some(landing_hit) = spatial_query.cast_shape(
+                    collider,
+                    landing_origin,
+                    transform.rotation,
+                    Dir3::NEG_Y,
+                    &landing_probe,
+                    &filter,
+                ) {
+                    let landing_normal =
+                        Vec3::new(landing_hit.normal1.x, landing_hit.normal1.y, landing_hit.normal1.z);
+                    let landing_position =
+                        landing_origin.f32() - Vec3::Y * landing_hit.distance;
+                    let rise = landing_position.y - start_position.y;
+                    let movement_direction = planar_velocity.normalize_or_zero();
+                    let normal_progress =
+                        (output.position.f32() - start_position).dot(movement_direction);
+                    let step_progress =
+                        (landing_position - start_position).dot(movement_direction);
+
+                    if landing_hit.distance.is_finite()
+                        && landing_hit.distance >= 0.0
+                        && character_motor::is_walkable_landing_surface(
+                            landing_normal,
+                            min_ground_dot,
+                        )
+                        && rise >= -step_snap_distance
+                        && rise <= step_height + LANDING_PROBE_LIFT_M
+                        && step_progress > normal_progress + 0.01
+                    {
+                        output.position = landing_position.real();
+                        output.projected_velocity = raised_output.projected_velocity;
+                        output.projected_velocity.y = 0.0;
+                    }
+                }
+            }
+        }
+
+        transform.translation = output.position.f32();
+        linear_velocity.0 = output.projected_velocity;
+
         let ground_hit = spatial_query.cast_shape(
             collider,
-            transform.translation + Vec3::Y * probe_distance,
+            output.position + Vec3::Y * probe_distance,
             transform.rotation,
             Dir3::NEG_Y,
             &ground_probe,
             &filter,
         );
-        let ground_contact =
-            ground_hit.is_some_and(|hit| hit.normal1.dot(Vec3::Y) >= min_ground_dot);
+        let mut ground_contact = false;
+        if let Some(hit) = ground_hit {
+            ground_contact = hit.normal1.dot(Vec3::Y) >= min_ground_dot;
+            if ground_contact && was_grounded && linear_velocity.y <= 0.0 {
+                // The probe starts probe_distance above the capsule. At the target separation,
+                // its nominal travel is exactly probe_distance; only additional travel is snap gap.
+                let nominal_contact_distance = probe_distance;
+                let snap_distance = character_motor::ground_snap_correction_m(
+                    hit.distance,
+                    nominal_contact_distance,
+                    config.locomotion.motor.ground_snap_distance_m,
+                );
+                transform.translation.y -= snap_distance;
+            }
+        }
         let grounded = ground_probe_confirms_ground(ground_contact, linear_velocity.y);
         motion.grounded = grounded;
         motion.vertical_speed = linear_velocity.y;
 
         if grounded && linear_velocity.y <= 0.0 {
+            linear_velocity.y = 0.0;
             motion.vertical_speed = 0.0;
         }
         intent.0 = Vec3::ZERO;
@@ -5300,7 +5593,7 @@ fn bind_authored_model(
         for (name, (entity, rest_transform)) in found {
             commands.entity(entity).insert(RigBone {
                 player: model.player,
-                name,
+                name: name.clone(),
                 rest_transform,
             });
         }
@@ -5323,7 +5616,10 @@ fn animate_bones(
     animations: Res<AnimationLibrary>,
     clocks: Query<&AnimationClock, With<PlayerCharacter>>,
     mut bones: Query<(&RigBone, &mut Transform)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("entity.animate_bones");
+
     for (bone, mut transform) in &mut bones {
         let Ok(clock) = clocks.get(bone.player) else {
             continue;
@@ -5387,7 +5683,10 @@ fn apply_head_aim(
     config: Res<ControllerConfig>,
     clocks: Query<(&AnimationClock, &PlayerMotion), With<PlayerCharacter>>,
     mut bones: Query<(&RigBone, &mut Transform)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("entity.apply_head_aim");
+
     let yaw_axis = Vec3::from_array(config.head_aim.yaw_axis).normalize_or_zero();
     let pitch_axis = Vec3::from_array(config.head_aim.pitch_axis).normalize_or_zero();
     for (bone, mut transform) in &mut bones {
@@ -5414,13 +5713,44 @@ fn apply_head_aim(
 
 fn follow_camera(
     config: Res<ControllerConfig>,
-    players: Query<&Transform, (With<PlayerCharacter>, Without<FreeFlyCamera>)>,
+    runtime: Res<RuntimeConfig>,
+    grid: Res<GridSpec>,
+    origin: Res<WorldOrigin>,
+    players: Query<
+        (&Transform, &LinearVelocity, &PlayerMotion),
+        (With<PlayerCharacter>, Without<FreeFlyCamera>),
+    >,
     mut cameras: Query<(&mut Transform, &mut Projection, &FreeFlyCamera), Without<PlayerCharacter>>,
     time: Res<Time>,
+    mut voxel_camera_logged: Local<bool>,
+    mut voxel_player_start_local: Local<Option<Vec3>>,
+    mut voxel_movement_logged: Local<bool>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
-    let Some(player) = players.iter().next() else {
+    let _performance_timer = performance_timer.start("entity.follow_camera");
+
+    let Some((player, player_velocity, player_motion)) = players.iter().next() else {
         return;
     };
+    if matches!(
+        runtime.world.generation.as_ref(),
+        Some(WorldGeneration::VoxelTerrain { .. })
+    ) {
+        let start = voxel_player_start_local.get_or_insert(player.translation);
+        if !*voxel_movement_logged && player.translation.distance(*start) >= 0.75 {
+            let start_absolute = origin.0 + start.as_dvec3();
+            let player_absolute = origin.0 + player.translation.as_dvec3();
+            info!(
+                "[VOXEL PLAYER MOVEMENT] start_absolute={start_absolute:?} player_absolute={player_absolute:?} start_local={start:?} player_local={:?} displacement_m={:.3} velocity_m_s={:?} grounded={} world_origin={:?}",
+                player.translation,
+                player.translation.distance(*start),
+                player_velocity.0,
+                player_motion.grounded,
+                origin.0
+            );
+            *voxel_movement_logged = true;
+        }
+    }
     let dt = time.delta_secs();
     for (mut camera_transform, mut projection, camera) in &mut cameras {
         let yaw_rotation = Quat::from_rotation_y(camera.yaw_radians);
@@ -5433,6 +5763,27 @@ fn follow_camera(
             + Vec3::Y * config.camera.height_m;
         let alpha = 1.0 - (-config.camera.position_smoothing * dt).exp();
         camera_transform.translation = camera_transform.translation.lerp(wanted_position, alpha);
+        if !*voxel_camera_logged
+            && matches!(
+                runtime.world.generation.as_ref(),
+                Some(WorldGeneration::VoxelTerrain { .. })
+            )
+            && camera_transform.translation.distance(wanted_position) <= 0.75
+        {
+            let player_absolute = origin.0 + player.translation.as_dvec3();
+            let camera_absolute = origin.0 + camera_transform.translation.as_dvec3();
+            let player_cell = grid.world_to_cell(player_absolute).ok();
+            info!(
+                "[VOXEL CAMERA FOLLOW] player_local={:?} player_absolute={player_absolute:?} player_cell={player_cell:?} player_velocity_m_s={:?} grounded={} camera_local={:?} camera_absolute={camera_absolute:?} world_origin={:?} follow_target_local={wanted_position:?} camera_target_error_m={:.3}",
+                player.translation,
+                player_velocity.0,
+                player_motion.grounded,
+                camera_transform.translation,
+                origin.0,
+                camera_transform.translation.distance(wanted_position)
+            );
+            *voxel_camera_logged = true;
+        }
         camera_transform.rotation =
             Quat::from_euler(EulerRot::YXZ, camera.yaw_radians, camera.pitch_radians, 0.0);
         if let Projection::Perspective(perspective) = &mut *projection {
@@ -6346,14 +6697,22 @@ mod tests {
     }
 
     #[test]
-    fn upward_motion_cannot_be_mistaken_for_ground_contact_by_the_probe() {
+    fn small_voxel_step_velocity_keeps_ground_contact_but_cannot_start_a_jump() {
         assert!(!ground_probe_confirms_ground(true, 4.3));
+        assert!(ground_probe_confirms_ground(true, 0.145));
+        assert!(ground_probe_confirms_ground(true, 0.25));
+        assert!(!ground_probe_confirms_ground(true, 0.251));
         assert!(ground_probe_confirms_ground(true, 0.00005));
         assert!(ground_probe_confirms_ground(true, 0.0001));
-        assert!(!ground_probe_confirms_ground(true, 0.001));
         assert!(ground_probe_confirms_ground(true, 0.0));
         assert!(ground_probe_confirms_ground(true, -0.1));
         assert!(!ground_probe_confirms_ground(false, -0.1));
+
+        assert!(can_start_ground_jump(true, false, 0.00005));
+        assert!(!can_start_ground_jump(true, false, 0.001));
+        assert!(!can_start_ground_jump(true, false, 0.145));
+        assert!(!can_start_ground_jump(true, false, 0.25));
+        assert!(!can_start_ground_jump(true, true, 0.0));
     }
 
     #[test]
@@ -6643,138 +7002,5 @@ mod tests {
         ];
         let transform = transform_from_matrix(&matrix);
         assert_eq!(transform.translation, Vec3::new(2.0, 3.0, 4.0));
-    }
-}
-#[cfg(test)]
-mod spawn_safety_tests {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
-    use bevy::math::DVec3;
-
-    use super::{
-        PLAYER_SPAWN_CLEARANCE_M, generated_natural_terrain_surface_y_at_spawn,
-        generated_platform_surface_y_at_spawn, resolve_player_spawn_position, safe_spawn_feet_y,
-    };
-    use crate::config::{RuntimeConfig, WorldGeneration};
-
-    fn flat_platform_runtime() -> (RuntimeConfig, PathBuf) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock must be after the Unix epoch")
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("physics-sandbox-spawn-safety-{nonce}"));
-        fs::create_dir_all(&directory).expect("temporary world directory must be created");
-        let manifest_path = directory.join("world.json");
-        fs::write(
-            &manifest_path,
-            r#"{
-                "schema_version": 1,
-                "id": "spawn-safety-platform",
-                "name": "Spawn Safety Platform",
-                "gravity_m_s2": null,
-                "generation": {
-                    "kind": "flat_platform",
-                    "size_units": 256,
-                    "border_height_units": 4,
-                    "border_thickness_units": 2
-                },
-                "regions": [],
-                "objects": []
-            }"#,
-        )
-        .expect("temporary world manifest must be written");
-        let runtime = RuntimeConfig::load(root.join("data"), root.join("assets"), manifest_path)
-            .expect("flat platform test world must load");
-        (runtime, directory)
-    }
-
-    #[test]
-    fn generated_platform_spawn_is_raised_above_interior_and_perimeter() {
-        let (runtime, directory) = flat_platform_runtime();
-        let interior = resolve_player_spawn_position(&runtime, [0.0, -10.0, 0.0], 0.32)
-            .expect("interior spawn position must resolve");
-        let perimeter = resolve_player_spawn_position(&runtime, [-127.5, -10.0, 0.0], 0.32)
-            .expect("perimeter spawn position must resolve");
-        let outside = resolve_player_spawn_position(&runtime, [200.0, -10.0, 0.0], 0.32)
-            .expect("out-of-platform spawn position must resolve");
-
-        assert!((interior.y - (1.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9);
-        assert!((perimeter.y - (5.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9);
-        assert_eq!(outside.y, -10.0);
-
-        fs::remove_dir_all(directory).expect("temporary world directory must be removed");
-    }
-
-    #[test]
-    fn generated_surface_sampling_respects_capsule_footprint() {
-        let generation = WorldGeneration::FlatPlatform {
-            size_units: 256,
-            border_height_units: 4,
-            border_thickness_units: 2,
-        };
-        let interior =
-            generated_platform_surface_y_at_spawn(DVec3::new(0.0, 0.0, 0.0), 0.32, &generation);
-        let border =
-            generated_platform_surface_y_at_spawn(DVec3::new(-127.5, 0.0, 0.0), 0.32, &generation);
-
-        assert_eq!(interior, Some(1.0));
-        assert_eq!(border, Some(5.0));
-    }
-
-    #[test]
-    fn requested_spawn_above_terrain_is_never_moved_down() {
-        assert_eq!(safe_spawn_feet_y(12.0, Some(5.0)), 12.0);
-        assert_eq!(safe_spawn_feet_y(-3.0, None), -3.0);
-        assert_eq!(
-            safe_spawn_feet_y(-3.0, Some(5.0)),
-            5.0 + PLAYER_SPAWN_CLEARANCE_M
-        );
-    }
-
-    #[test]
-    fn natural_terrain_spawn_is_raised_above_the_entire_capsule_footprint() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let runtime = RuntimeConfig::load(
-            root.join("data"),
-            root.join("assets"),
-            root.join("worlds/natural-terrain-1796047117786796100/world.json"),
-        )
-        .expect("checked-in natural terrain world must load");
-        let requested = DVec3::new(0.0, -10.0, 0.0);
-        let highest_surface =
-            generated_natural_terrain_surface_y_at_spawn(requested, 0.32, &runtime)
-                .expect("natural terrain sampler must return a footprint height");
-        let resolved = resolve_player_spawn_position(&runtime, [0.0, -10.0, 0.0], 0.32)
-            .expect("natural terrain spawn must resolve");
-
-        assert!(
-            (resolved.y - (highest_surface + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9,
-            "spawn must clear the highest sampled terrain under the capsule, got {}",
-            resolved.y
-        );
-    }
-
-    #[test]
-    fn authored_static_voxel_column_lifts_spawn_above_its_actual_top() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let runtime = RuntimeConfig::load(
-            root.join("data"),
-            root.join("assets"),
-            root.join("tests/fixtures/sandbox/world.json"),
-        )
-        .expect("authored terrain fixture must load");
-        let resolved = resolve_player_spawn_position(&runtime, [7.5, -10.0, 7.5], 0.32)
-            .expect("authored terrain spawn position must resolve");
-
-        assert!(
-            (resolved.y - (1.0 + PLAYER_SPAWN_CLEARANCE_M)).abs() < 1.0e-9,
-            "spawn must clear the top of the static voxel terrain surface, got {}",
-            resolved.y
-        );
     }
 }

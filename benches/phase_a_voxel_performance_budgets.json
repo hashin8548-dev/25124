@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "timing_thresholds": "unset_until_reproducible_hardware_baseline_is_measured_and_approved",
+    "do_not_infer_limits_from_one_run": true,
+    "compare_only_equivalent_build_profile_and_machine_configuration": true,
+    "exact_source_revision_and_worktree_state_required": true
+  },
+  "structural_budgets": {
+    "owned_source_chunks_per_128m_region": {
+      "operator": "eq",
+      "value": 64
+    },
+    "cardinal_halo_chunks_maximum": {
+      "operator": "lte",
+      "value": 32
+    },
+    "owned_chunk_mesh_product_groups_maximum": {
+      "operator": "lte",
+      "value": 64
+    },
+    "owned_chunk_collider_product_groups_maximum": {
+      "operator": "lte",
+      "value": 64
+    },
+    "per_block_ecs_entities": {
+      "operator": "eq",
+      "value": 0
+    },
+    "obsolete_worker_completions_installed": {
+      "operator": "eq",
+      "value": 0
+    },
+    "stale_installed_products_reported_current": {
+      "operator": "eq",
+      "value": 0
+    },
+    "single_internal_edit_target_plus_cardinal_product_groups_maximum": {
+      "operator": "lte",
+      "value": 5
+    },
+    "peak_active_rebuild_workers": {
+      "operator": "lte",
+      "value": "configured_worker_limit"
+    },
+    "peak_pending_rebuild_tasks": {
+      "operator": "lte",
+      "value": "configured_queue_capacity"
+    },
+    "retries_per_failed_product": {
+      "operator": "lte",
+      "value": "configured_retry_limit"
+    }
+  },
+  "timing_metrics_required_ns": [
+    "region_generation_p50",
+    "region_generation_p95",
+    "mesh_build_p50",
+    "mesh_build_p95",
+    "collider_build_p50",
+    "collider_build_p95",
+    "product_install_p50",
+    "product_install_p95",
+    "rebuild_queue_wait_p50",
+    "rebuild_queue_wait_p95"
+  ],
+  "memory_metrics_required_bytes": [
+    "resident_region_bytes",
+    "resident_voxel_section_bytes",
+    "mesh_product_bytes",
+    "collider_product_bytes",
+    "peak_rebuild_queue_bytes"
+  ],
+  "throughput_metrics_required": [
+    "regions_generated_per_second",
+    "chunk_product_groups_rebuilt_per_second"
+  ],
+  "environment_required": [
+    "source_revision",
+    "worktree_dirty_state",
+    "os_build",
+    "cpu_model",
+    "physical_memory_bytes",
+    "gpu_model",
+    "gpu_driver",
+    "graphics_api",
+    "rustc_version",
+    "cargo_profile",
+    "warmup_count",
+    "sample_count",
+    "cache_state"
+  ],
+  "measured_baseline": null,
+  "approval": {
+    "approved_by": null,
+    "approved_at": null,
+    "maximum_p95_regression_factor": null,
+    "timing_budget_values_ns": null
+  }
+}

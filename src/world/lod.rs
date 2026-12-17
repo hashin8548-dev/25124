@@ -58,7 +58,10 @@ pub(super) fn update_chunk_lod(
     mut selection_cache: Local<HashMap<String, u8>>,
     mut effective_region_size_m: Local<f64>,
     mut visuals: Query<(&mut ChunkLodVisual, &mut Visibility)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.update_chunk_lod");
+
     let mode = &params.mode;
     let config = &params.config;
     let grid = &params.grid;
@@ -492,7 +495,10 @@ pub(super) fn update_physics_body_lod(
     camera: Query<&Transform, With<FreeFlyCamera>>,
     mut owners: BodyLodOwners<'_, '_>,
     mut proxies: BodyLodProxies<'_, '_>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.update_physics_body_lod");
+
     if *mode.get() != AppMode::Simulation {
         return;
     }
@@ -598,7 +604,10 @@ pub(super) fn update_far_platform_lod(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut far_platforms: FarPlatformLodQuery<'_, '_>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.update_far_platform_lod");
+
     let is_simulation =
         *context.mode.get() == AppMode::Simulation && context.config.engine.streaming.lod_enabled;
     let generation = context.config.world.generation.as_ref();

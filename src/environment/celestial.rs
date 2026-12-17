@@ -72,7 +72,10 @@ pub(super) fn update_celestial_light(
     mut lights: CelestialLightQuery,
     cameras: CelestialCameraQuery,
     mut moons: Query<&mut Transform, With<MoonVisual>>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("environment.update_celestial_light");
+
     let phase = clock.phase() as f32;
     let angle = phase * std::f32::consts::TAU;
     let solar_elevation = angle.sin();

@@ -2,12 +2,13 @@
   "block_id": "diorite",
   "channel_semantics": {
     "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
-    "depth_r": "255 - oldPBR normal alpha; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
     "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
     "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
     "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
   },
-  "compiler_version": 9,
+  "compiler_version": 10,
+  "depth_source": "normal-gradient reconstruction",
   "dimensions": [
     1024,
     1024

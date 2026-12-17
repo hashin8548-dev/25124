@@ -2520,6 +2520,7 @@ fn handle_world_selection(
     mode: Res<State<AppMode>>,
     mut config: ResMut<RuntimeConfig>,
     mut world_state: ResMut<WorldStateFile>,
+    mut voxel_edit_ledger: ResMut<crate::voxel::VoxelEditLedger>,
     mut save_target: ResMut<WorldSaveTarget>,
     mut journal: ResMut<DestructionJournal>,
     mut gravity: ResMut<Gravity>,
@@ -2578,6 +2579,21 @@ fn handle_world_selection(
             return;
         }
     };
+    if let Err(error) = voxel_edit_ledger.restore_world_if_absent(
+        &selected.world.id,
+        selected_state
+            .voxel_edits
+            .iter()
+            .map(|edit| (edit.position, edit.state.clone())),
+    ) {
+        error!(
+            "Could not restore saved voxel edits for '{}': {error}",
+            selected.world.id
+        );
+        feedback.message = "Could not restore the selected world's voxel edits.".to_owned();
+        feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
 
     if let Err(error) =
         remember_world_manifest(&project_root, &selection.0, &mut menu_state.preferences)
@@ -2615,7 +2631,10 @@ fn handle_world_selection(
     );
 }
 
-fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
+fn write_voxel_terrain_world(
+    project_root: &Path,
+    origin_absolute_world_units: [f64; 3],
+) -> Result<PathBuf, String> {
     let worlds_directory = project_root.join("worlds");
     fs::create_dir_all(&worlds_directory)
         .map_err(|error| format!("could not create world library directory: {error}"))?;
@@ -2624,7 +2643,7 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let world_id = format!("natural-terrain-{timestamp}");
+    let world_id = format!("voxel-world-{timestamp}");
     let world_directory = worlds_directory.join(&world_id);
     fs::create_dir(&world_directory)
         .map_err(|error| format!("could not reserve a unique world directory: {error}"))?;
@@ -2632,69 +2651,43 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
     let manifest = serde_json::json!({
         "schema_version": 1,
         "id": world_id,
-        "name": "Natural Terrain",
-        "description": "Seeded, continuously meshed terrain with broad landforms, eroded shelves, cliffs, and exposed stone.",
+        "name": "New Voxel World",
+        "description": "Seeded three-dimensional voxel terrain with world-owned vertical bounds and collider-backed player spawning.",
         "preview_asset": null,
         "metadata": {
-            "generation": "natural_terrain",
-            "generator": "multi_scale_domain_warped_heightfield",
-            "grid_cell_size_m": 1.0,
-            "chunk_size_cells": 128,
-            "materials": ["dirt", "coarse_dirt", "sand", "gravel", "clay", "snow", "stone", "granite", "diorite", "andesite", "bedrock"]
+            "generation": "voxel_terrain",
+            "generator": "canonical_3d_density",
+            "region_edge_blocks": 128,
+            "block_id": "minecraft:granite"
         },
         "gravity_m_s2": null,
+        "origin_absolute_world_units": origin_absolute_world_units,
+        "dimension": {
+            "min_y": -64,
+            "max_y_exclusive": 192
+        },
         "generation": {
-            "kind": "natural_terrain",
-            "seed": timestamp as u64,
-            "biomes": [
-                {
-                    "id": "alpine",
-                    "priority": 30,
-                    "temperature_range": [-1.0, -0.55],
-                    "moisture_range": [-1.0, 1.0],
-                    "relief_scale": 1.2,
-                    "erosion_scale": 1.25,
-                    "cliff_scale": 1.35,
-                    "soil_depth_m": 0.4,
-                    "surface_block_id": "snow",
-                    "rock_block_id": "granite"
-                },
-                {
-                    "id": "arid",
-                    "priority": 20,
-                    "temperature_range": [0.15, 1.0],
-                    "moisture_range": [-1.0, -0.25],
-                    "relief_scale": 1.05,
-                    "erosion_scale": 0.7,
-                    "cliff_scale": 1.15,
-                    "soil_depth_m": 0.65,
-                    "surface_block_id": "sand",
-                    "rock_block_id": "andesite"
-                },
-                {
-                    "id": "temperate",
-                    "priority": 10,
-                    "temperature_range": [-0.55, 1.0],
-                    "moisture_range": [-0.25, 1.0],
-                    "relief_scale": 1.0,
-                    "erosion_scale": 1.0,
-                    "cliff_scale": 1.0,
-                    "soil_depth_m": 2.4,
-                    "surface_block_id": "dirt",
-                    "rock_block_id": "diorite"
-                }
-            ],
-            "chunk_size_cells": 128,
-            "base_height_m": 24.0,
-            "height_amplitude_m": 52.0,
-            "cliff_strength": 1.0,
-            "erosion_strength": 1.0
+            "kind": "voxel_terrain",
+            "settings": {
+                "seed": timestamp as u64,
+                "base_elevation_m": 72.0,
+                "continental_scale_m": 4096,
+                "continental_amplitude_m": 22.0,
+                "terrain_scale_m": 384,
+                "terrain_amplitude_m": 24.0,
+                "overhang_scale_m": 96,
+                "overhang_amplitude_m": 18.0,
+                "cave_scale_m": 36,
+                "cave_threshold": 0.72,
+                "cave_depth_m": 72,
+                "block_id": "minecraft:granite"
+            }
         },
         "regions": [],
         "objects": []
     });
     let contents = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| format!("could not serialize generated world manifest: {error}"))?;
+        .map_err(|error| format!("could not serialize generated voxel world manifest: {error}"))?;
     let manifest_path = world_directory.join("world.json");
     let temporary_path = world_directory.join(".world.json.tmp");
     fs::write(&temporary_path, contents)
@@ -2708,8 +2701,7 @@ fn write_natural_terrain_world(project_root: &Path) -> Result<PathBuf, String> {
     }
     Ok(manifest_path)
 }
-
-/// Creates a data-only natural-terrain recipe; terrain is meshed as chunks enter the streaming radius.
+/// Creates a canonical voxel world; spawn is resolved from its generated occupancy and collider.
 #[allow(clippy::too_many_arguments)]
 fn handle_create_world(
     activate: On<Activate>,
@@ -2717,6 +2709,7 @@ fn handle_create_world(
     mode: Res<State<AppMode>>,
     mut config: ResMut<RuntimeConfig>,
     mut world_state: ResMut<WorldStateFile>,
+    mut voxel_edit_ledger: ResMut<crate::voxel::VoxelEditLedger>,
     mut save_target: ResMut<WorldSaveTarget>,
     mut journal: ResMut<DestructionJournal>,
     mut gravity: ResMut<Gravity>,
@@ -2736,15 +2729,21 @@ fn handle_create_world(
     }
 
     let project_root = config.paths.project_root.clone();
-    let manifest_path = match write_natural_terrain_world(&project_root) {
-        Ok(path) => path,
-        Err(error) => {
-            error!("Could not create natural terrain world: {error}");
-            feedback.message = format!("World creation failed: {error}");
-            feedback.tone = MenuFeedbackTone::Notice;
-            return;
-        }
-    };
+    let mut new_origin_absolute_world_units = config.engine.grid.origin_absolute_world_units;
+    new_origin_absolute_world_units[0] =
+        (new_origin_absolute_world_units[0] / 128.0).floor() * 128.0;
+    new_origin_absolute_world_units[2] =
+        (new_origin_absolute_world_units[2] / 128.0).floor() * 128.0;
+    let manifest_path =
+        match write_voxel_terrain_world(&project_root, new_origin_absolute_world_units) {
+            Ok(path) => path,
+            Err(error) => {
+                error!("Could not create voxel terrain world: {error}");
+                feedback.message = format!("World creation failed: {error}");
+                feedback.tone = MenuFeedbackTone::Notice;
+                return;
+            }
+        };
 
     let mut selected = match RuntimeConfig::load(
         config.paths.data_dir.clone(),
@@ -2764,11 +2763,8 @@ fn handle_create_world(
         }
     };
     selected.paths.project_root = project_root.clone();
-    // Spawn relative to the generated surface instead of a fixed altitude. The previous
-    // 112 m spawn and shallow pitch placed the initial view far above the near-field terrain.
-    let spawn_surface_height =
-        crate::terrain::sample_surface_height(&selected, 0.0, 0.0).unwrap_or(24.0);
-    selected.engine.camera.spawn_position_m = [0.0, (spawn_surface_height + 32.0) as f32, 0.0];
+    // The world-session coordinator owns player spawn; the camera remains at its configured
+    // library pose until the canonical region collider is ready and player follow begins.
     selected.engine.camera.yaw_degrees = -135.0;
     selected.engine.camera.pitch_degrees = -50.0;
     apply_user_preferences(&mut selected, &menu_state.preferences);
@@ -2786,6 +2782,18 @@ fn handle_create_world(
             return;
         }
     };
+    if let Err(error) = voxel_edit_ledger.restore_world_if_absent(
+        &selected.world.id,
+        selected_state
+            .voxel_edits
+            .iter()
+            .map(|edit| (edit.position, edit.state.clone())),
+    ) {
+        error!("Could not initialize voxel edits for generated world: {error}");
+        feedback.message = "Could not initialize the new world's voxel edits.".to_owned();
+        feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
 
     if let Err(error) =
         remember_world_manifest(&project_root, &manifest_path, &mut menu_state.preferences)

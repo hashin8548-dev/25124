@@ -9,7 +9,23 @@ use anyhow::{Context, Result, anyhow, ensure};
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
-#[derive(Resource, Clone, Debug, Default, Deserialize, Serialize)]
+use crate::voxel::{
+    BlockStateKey, VoxelInventory, VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+};
+
+pub const CURRENT_WORLD_STATE_FORMAT_VERSION: u32 = 9;
+pub const CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION: u32 = 2;
+
+fn default_voxel_edit_overlay_schema_version() -> u32 {
+    CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+}
+
+fn default_voxel_inventory_schema_version() -> u32 {
+    CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
+}
+
+#[derive(Resource, Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldStateFile {
     pub format_version: u32,
@@ -39,6 +55,22 @@ pub struct WorldStateFile {
     /// Material returned by player removals and available for later placement.
     #[serde(default)]
     pub block_inventory: BTreeMap<String, f64>,
+    /// Schema for the canonical player-authored XYZ edit overlay. This is versioned
+    /// independently from the enclosing world-state format so the edit payload can evolve
+    /// without reinterpreting the legacy parcel, inventory or excavation ledgers.
+    #[serde(default = "default_voxel_edit_overlay_schema_version")]
+    pub voxel_edit_overlay_schema_version: u32,
+    /// Canonical player-authored block states at absolute integer XYZ positions. This is
+    /// intentionally separate from legacy XZ material parcels and terrain excavations.
+    /// Missing fields in format-1–7 saves deserialize as an empty overlay.
+    #[serde(default)]
+    pub voxel_edits: Vec<PersistedVoxelBlockEdit>,
+    /// Independent schema for player-owned item stacks; never aliases the legacy XZ mass ledger.
+    #[serde(default = "default_voxel_inventory_schema_version")]
+    pub voxel_inventory_schema_version: u32,
+    /// Canonical namespaced player inventory. Absent in earlier saves and therefore empty.
+    #[serde(default)]
+    pub voxel_inventory: VoxelInventory,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -54,6 +86,15 @@ pub struct PersistedBlockCell {
 pub struct PersistedTerrainExcavation {
     pub coordinate_xz: [i64; 2],
     pub depth_m: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedVoxelBlockEdit {
+    /// Absolute block coordinate [X, Y, Z], each measured in 1 m block cells.
+    pub position: [i64; 3],
+    /// Latest canonical semantic block state. Palette indices are never persisted.
+    pub state: BlockStateKey,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -82,10 +123,16 @@ fn legacy_grid_cell_size_m() -> f64 {
     0.25
 }
 
+impl Default for WorldStateFile {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}
+
 impl WorldStateFile {
     pub fn new(world_id: String) -> Self {
         Self {
-            format_version: 7,
+            format_version: CURRENT_WORLD_STATE_FORMAT_VERSION,
             world_id,
             origin_m: [0.0; 3],
             grid_cell_size_m: 1.0,
@@ -97,6 +144,10 @@ impl WorldStateFile {
             block_cells: Vec::new(),
             block_excavations: Vec::new(),
             block_inventory: BTreeMap::new(),
+            voxel_edit_overlay_schema_version: CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
+            voxel_edits: Vec::new(),
+            voxel_inventory_schema_version: CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
+            voxel_inventory: VoxelInventory::default(),
         }
     }
 
@@ -176,7 +227,7 @@ impl WorldStateFile {
         let source_cell_size_m = self.grid_cell_size_m;
         if (source_cell_size_m - target_cell_size_m).abs() <= 1.0e-9 {
             self.grid_cell_size_m = target_cell_size_m;
-            self.format_version = 7;
+            self.format_version = CURRENT_WORLD_STATE_FORMAT_VERSION;
             return Ok(());
         }
 
@@ -280,7 +331,7 @@ impl WorldStateFile {
             .collect();
 
         self.grid_cell_size_m = target_cell_size_m;
-        self.format_version = 7;
+        self.format_version = CURRENT_WORLD_STATE_FORMAT_VERSION;
         Ok(())
     }
 
@@ -301,10 +352,27 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         .with_context(|| format!("invalid save file '{}'", path.display()))?;
 
     ensure!(
-        (1..=7).contains(&state.format_version),
+        (1..=CURRENT_WORLD_STATE_FORMAT_VERSION).contains(&state.format_version),
         "unsupported save format version {} in '{}'",
         state.format_version,
         path.display()
+    );
+    ensure!(
+        state.voxel_edit_overlay_schema_version == CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
+        "unsupported voxel edit overlay schema version {} in '{}' (supported: {})",
+        state.voxel_edit_overlay_schema_version,
+        path.display(),
+        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+    );
+    ensure!(
+        matches!(
+            state.voxel_inventory_schema_version,
+            1..=CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
+        ),
+        "unsupported voxel inventory schema version {} in '{}' (supported: 1..={})",
+        state.voxel_inventory_schema_version,
+        path.display(),
+        CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
     );
     ensure!(
         state.world_id == expected_world_id,
@@ -312,6 +380,18 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         state.world_id,
         expected_world_id
     );
+    let item_registry = VoxelItemRegistry::from_json(
+        include_str!("../../data/voxel_item_catalogue.json"),
+        VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+    )
+    .map_err(|error| anyhow!("embedded voxel item catalogue is invalid: {error}"))?;
+    state.voxel_inventory.validate(&item_registry).map_err(|error| {
+        anyhow!(
+            "voxel inventory in save '{}' is invalid against Minecraft {}: {error}",
+            path.display(),
+            VOXEL_ITEM_CATALOGUE_TARGET_VERSION
+        )
+    })?;
 
     ensure!(
         state.origin_m.iter().all(|value| value.is_finite()),
@@ -456,6 +536,22 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
             block.mass_units.is_finite() && block.mass_units > 0.0,
             "save contains invalid mass at terrain placement {index}"
         );
+    }
+
+    let mut voxel_edit_positions = BTreeSet::new();
+    for (index, edit) in state.voxel_edits.iter_mut().enumerate() {
+        ensure!(
+            i32::try_from(edit.position[1]).is_ok(),
+            "save contains an out-of-range voxel edit Y coordinate at record {index}"
+        );
+        ensure!(
+            voxel_edit_positions.insert(edit.position),
+            "save contains duplicate voxel edit coordinate {:?}",
+            edit.position
+        );
+        edit.state = edit.state.canonicalized().map_err(|error| {
+            anyhow!("save contains an invalid voxel block state at record {index}: {error}")
+        })?;
     }
 
     Ok(Some(state))
@@ -696,10 +792,13 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation, ReplaceStage,
-        WorldStateFile, atomic_replace_with_hook, backup_path, previous_path, previous_temp_path,
-        temp_path,
+        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
+        CURRENT_WORLD_STATE_FORMAT_VERSION,
+        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
+        PersistedVoxelBlockEdit, ReplaceStage, WorldStateFile,
+        atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
+    use crate::voxel::{BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory, VoxelItemRegistry};
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
 
@@ -738,6 +837,10 @@ mod tests {
         state.block_excavations.push(PersistedTerrainExcavation {
             coordinate_xz: [-8, 17],
             depth_m: 0.25,
+        });
+        state.voxel_edits.push(PersistedVoxelBlockEdit {
+            position: [-1, -17, 4],
+            state: BlockStateKey::simple("minecraft:stone").unwrap(),
         });
         state.bodies.insert(
             "body-a".to_owned(),
@@ -791,6 +894,17 @@ mod tests {
         assert_eq!(loaded.block_excavations.len(), 1);
         assert_eq!(loaded.block_excavations[0].coordinate_xz, [-8, 17]);
         assert_eq!(loaded.block_excavations[0].depth_m, 0.25);
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
+        assert_eq!(
+            loaded.voxel_edit_overlay_schema_version,
+            CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+        );
+        assert_eq!(loaded.voxel_edits.len(), 1);
+        assert_eq!(loaded.voxel_edits[0].position, [-1, -17, 4]);
+        assert_eq!(
+            loaded.voxel_edits[0].state,
+            BlockStateKey::simple("minecraft:stone").unwrap()
+        );
         let saved_material_mass = loaded
             .block_cells
             .iter()
@@ -800,6 +914,222 @@ mod tests {
         assert!((saved_material_mass - 0.375).abs() < 1.0e-12);
 
         cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn version_seven_save_migrates_without_reinterpreting_legacy_terrain_data() {
+        let path = unique_save_path("version-seven-voxel-edit-migration");
+        let mut legacy = serde_json::to_value(sample_state()).unwrap();
+        legacy["format_version"] = serde_json::json!(7);
+        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy.as_object_mut().unwrap().remove("voxel_edits");
+        legacy["block_cells"].as_array_mut().unwrap().push(
+            serde_json::to_value(PersistedBlockCell {
+                coordinate_xz: [-3, -4],
+                block_id: "granite".to_owned(),
+                mass_units: 0.125,
+            })
+            .unwrap(),
+        );
+        legacy["block_inventory"]["stone"] = serde_json::json!(0.0625);
+        legacy["block_excavations"].as_array_mut().unwrap().push(
+            serde_json::to_value(PersistedTerrainExcavation {
+                coordinate_xz: [6, -9],
+                depth_m: 0.375,
+            })
+            .unwrap(),
+        );
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("version-seven save should migrate with an empty XYZ edit list");
+
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
+        assert_eq!(
+            loaded.voxel_edit_overlay_schema_version,
+            CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+        );
+        assert!(loaded.voxel_edits.is_empty());
+        assert_eq!(loaded.block_cells.len(), 2);
+        assert_eq!(loaded.block_cells[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_cells[0].block_id, "dirt");
+        assert_eq!(loaded.block_cells[0].mass_units, 0.25);
+        assert_eq!(loaded.block_cells[1].coordinate_xz, [-3, -4]);
+        assert_eq!(loaded.block_cells[1].block_id, "granite");
+        assert_eq!(loaded.block_cells[1].mass_units, 0.125);
+        assert_eq!(loaded.block_inventory["dirt"], 0.125);
+        assert_eq!(loaded.block_inventory["stone"], 0.0625);
+        assert_eq!(loaded.block_excavations.len(), 2);
+        assert_eq!(loaded.block_excavations[0].coordinate_xz, [-8, 17]);
+        assert_eq!(loaded.block_excavations[0].depth_m, 0.25);
+        assert_eq!(loaded.block_excavations[1].coordinate_xz, [6, -9]);
+        assert_eq!(loaded.block_excavations[1].depth_m, 0.375);
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn version_eight_legacy_edit_array_loads_as_schema_one_without_coordinate_reinterpretation() {
+        let path = unique_save_path("version-eight-legacy-voxel-edits");
+        let mut legacy = serde_json::to_value(sample_state()).unwrap();
+        legacy["format_version"] = serde_json::json!(8);
+        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy["voxel_edits"].as_array_mut().unwrap().push(
+            serde_json::to_value(PersistedVoxelBlockEdit {
+                position: [-128, -64, 127],
+                state: BlockStateKey::air(),
+            })
+            .unwrap(),
+        );
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("format-eight raw edit arrays must remain readable");
+
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
+        assert_eq!(
+            loaded.voxel_edit_overlay_schema_version,
+            CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+        );
+        assert_eq!(loaded.voxel_edits.len(), 2);
+        assert_eq!(loaded.voxel_edits[0].position, [-1, -17, 4]);
+        assert_eq!(loaded.voxel_edits[1].position, [-128, -64, 127]);
+        assert_eq!(loaded.voxel_edits[1].state, BlockStateKey::air());
+
+        // A format-8 read is upgraded in memory and its next serialization always emits the
+        // format-9 envelope plus the independently versioned schema-1 overlay marker.
+        let rewritten = serde_json::to_value(&loaded)
+            .expect("the upgraded format-eight state should serialize");
+        assert_eq!(
+            rewritten["format_version"],
+            serde_json::json!(CURRENT_WORLD_STATE_FORMAT_VERSION)
+        );
+        assert_eq!(
+            rewritten["voxel_edit_overlay_schema_version"],
+            serde_json::json!(CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION)
+        );
+        assert_eq!(rewritten["voxel_edits"].as_array().unwrap().len(), 2);
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn loaded_overlay_restores_once_and_does_not_overwrite_unsaved_session_edits() {
+        let path = unique_save_path("load-and-restore-voxel-overlay");
+        let expected = sample_state();
+        expected
+            .write_atomic(&path)
+            .expect("isolated format-eight overlay fixture should be written");
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("saved overlay should load before startup restoration");
+
+        let mut ledger = VoxelEditLedger::default();
+        ledger
+            .restore_world_if_absent(
+                &loaded.world_id,
+                loaded
+                    .voxel_edits
+                    .iter()
+                    .map(|edit| (edit.position, edit.state.clone())),
+            )
+            .expect("loaded semantic edits should restore into the world-scoped session overlay");
+        assert_eq!(ledger.edited_block_count("test-world"), 1);
+        assert_eq!(
+            ledger.entries_for_world("test-world"),
+            vec![(
+                [-1, -17, 4],
+                BlockStateKey::simple("minecraft:stone").unwrap()
+            )]
+        );
+
+        ledger
+            .record(
+                "test-world",
+                BlockPosition { x: -1, y: -17, z: 4 },
+                BlockStateKey::air(),
+            )
+            .expect("an unsaved break should replace the in-memory overlay value");
+        ledger
+            .restore_world_if_absent(
+                &loaded.world_id,
+                loaded
+                    .voxel_edits
+                    .iter()
+                    .map(|edit| (edit.position, edit.state.clone())),
+            )
+            .expect("reopening a world must not replace an already-restored session overlay");
+        assert_eq!(ledger.edited_block_count("test-world"), 1);
+        assert_eq!(ledger.entries_for_world("test-world")[0].1, BlockStateKey::air());
+        assert!(ledger.entries_for_world("other-world").is_empty());
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn absolute_voxel_edit_coordinates_are_not_rescaled_by_legacy_grid_migration() {
+        let path = unique_save_path("voxel-edits-survive-grid-migration");
+        let mut legacy = sample_state();
+        legacy.grid_cell_size_m = 0.25;
+        legacy
+            .write_atomic(&path)
+            .expect("format-eight fixture should be written to an isolated temp path");
+
+        let migrated = WorldStateFile::load_or_default_with_grid(&path, "test-world", 1.0)
+            .expect("legacy XZ grid migration should preserve the voxel overlay");
+
+        assert_eq!(migrated.grid_cell_size_m, 1.0);
+        assert_eq!(migrated.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
+        assert_eq!(migrated.voxel_edits.len(), 1);
+        assert_eq!(migrated.voxel_edits[0].position, [-1, -17, 4]);
+        assert_eq!(
+            migrated.voxel_edits[0].state,
+            BlockStateKey::simple("minecraft:stone").unwrap()
+        );
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn unsupported_voxel_edit_overlay_schema_is_rejected() {
+        let path = unique_save_path("unsupported-voxel-edit-schema");
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        value["voxel_edit_overlay_schema_version"] = serde_json::json!(99);
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        assert!(
+            WorldStateFile::load_or_default(&path, "test-world").is_err(),
+            "an unknown edit-overlay schema must fail closed"
+        );
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn malformed_voxel_edit_records_are_rejected() {
+        let mut out_of_range = serde_json::to_value(sample_state()).unwrap();
+        out_of_range["voxel_edits"][0]["position"][1] = serde_json::json!(i64::MAX);
+
+        let mut duplicate = serde_json::to_value(sample_state()).unwrap();
+        let mut conflicting = duplicate["voxel_edits"][0].clone();
+        conflicting["state"] = serde_json::to_value(BlockStateKey::air()).unwrap();
+        duplicate["voxel_edits"].as_array_mut().unwrap().push(conflicting);
+
+        let mut invalid_state = serde_json::to_value(sample_state()).unwrap();
+        invalid_state["voxel_edits"][0]["state"]["block_id"]["path"] =
+            serde_json::json!("../stone");
+
+        for (label, state) in [
+            ("out-of-range-y", out_of_range),
+            ("duplicate-position", duplicate),
+            ("invalid-block-id", invalid_state),
+        ] {
+            let path = unique_save_path(label);
+            std::fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+            assert!(
+                WorldStateFile::load_or_default(&path, "test-world").is_err(),
+                "malformed voxel edit record '{label}' should be rejected"
+            );
+            cleanup_save_files(&path);
+        }
     }
 
     #[test]
@@ -839,7 +1169,7 @@ mod tests {
         let migrated = WorldStateFile::load_or_default_with_grid(&path, "test-world", 1.0)
             .expect("quarter-metre save should migrate to one-metre cells");
 
-        assert_eq!(migrated.format_version, 7);
+        assert_eq!(migrated.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
         assert_eq!(migrated.grid_cell_size_m, 1.0);
         assert_eq!(migrated.block_cells.len(), 2);
         assert_eq!(migrated.block_cells[0].coordinate_xz, [-1, 0]);
@@ -887,11 +1217,13 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("block_inventory");
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-four save should load with an empty material inventory");
-        assert_eq!(loaded.format_version, 7);
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
         assert!(loaded.block_inventory.is_empty());
         assert!(loaded.block_excavations.is_empty());
 
@@ -926,11 +1258,13 @@ mod tests {
         legacy["format_version"] = serde_json::json!(5);
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-five save should migrate with empty terrain excavation");
-        assert_eq!(loaded.format_version, 7);
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
         assert!(loaded.block_excavations.is_empty());
 
         cleanup_save_files(&path);
@@ -944,11 +1278,13 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("damaged_bonds");
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
             .expect("version-one save should migrate");
-        assert_eq!(loaded.format_version, 7);
+        assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
         assert!(loaded.damaged_bonds.is_empty());
         assert!(loaded.block_excavations.is_empty());
         assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
@@ -1041,6 +1377,18 @@ mod tests {
 
             let recovered = WorldStateFile::load_or_default(&path, "test-world")
                 .expect("primary or recovery file must remain recoverable");
+            assert_eq!(
+                recovered.voxel_edit_overlay_schema_version,
+                CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+            );
+            assert_eq!(
+                recovered.voxel_edits,
+                vec![PersistedVoxelBlockEdit {
+                    position: [-1, -17, 4],
+                    state: BlockStateKey::simple("minecraft:stone").unwrap(),
+                }],
+                "save interruption must not lose or mis-version the canonical edit overlay"
+            );
             assert!(
                 [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0],]
                     .contains(&recovered.bodies["body-a"].translation_m),
@@ -1115,6 +1463,75 @@ mod tests {
 
             cleanup_save_files(&path);
         }
+    }
+
+    #[test]
+    fn legacy_save_without_voxel_inventory_defaults_without_touching_legacy_ledgers() {
+        let path = unique_save_path("legacy-save-empty-voxel-inventory");
+        let mut legacy = sample_state();
+        legacy.block_inventory.insert("legacy:dirt".to_owned(), 0.75);
+        let mut value = serde_json::to_value(legacy).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("voxel_inventory_schema_version");
+        object.remove("voxel_inventory");
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("legacy saves without an item inventory should load");
+        assert_eq!(
+            loaded.voxel_inventory_schema_version,
+            CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
+        );
+        assert_eq!(loaded.voxel_inventory, VoxelInventory::default());
+        assert_eq!(loaded.block_inventory["legacy:dirt"], 0.75);
+        assert_eq!(loaded.voxel_edits, sample_state().voxel_edits);
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn inventory_schema_one_stacks_migrate_with_empty_enchantments() {
+        let path = unique_save_path("inventory-schema-one-enchantment-default");
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let item_id = serde_json::to_value(
+            NamespacedId::parse("minecraft:diamond_pickaxe").unwrap()
+        ).unwrap();
+        value["voxel_inventory_schema_version"] = serde_json::json!(1);
+        value["voxel_inventory"]["slots"][0] = serde_json::json!({
+            "item_id": item_id,
+            "count": 1,
+            "damage": 0
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("inventory schema 1 must remain readable after schema 2 adds enchantments");
+        assert_eq!(loaded.voxel_inventory_schema_version, 1);
+        let stack = loaded.voxel_inventory.slot(0).unwrap();
+        assert_eq!(stack.item_id.to_string(), "minecraft:diamond_pickaxe");
+        assert_eq!(stack.count, 1);
+        assert!(stack.enchantments.is_empty());
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn unsupported_voxel_inventory_schema_fails_closed() {
+        let path = unique_save_path("future-voxel-inventory-schema");
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let unsupported_schema = CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION + 1;
+        value["voxel_inventory_schema_version"] = serde_json::json!(unsupported_schema);
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let result = WorldStateFile::load_or_default(&path, "test-world");
+        cleanup_save_files(&path);
+
+        let error = result.expect_err("unknown future inventory schemas must fail closed");
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported voxel inventory schema version")
+        );
     }
 
     #[test]

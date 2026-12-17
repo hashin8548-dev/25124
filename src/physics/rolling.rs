@@ -97,7 +97,10 @@ struct ContactSupport {
 pub(super) fn apply_contact_rolling_resistance(
     collisions: Collisions,
     mut bodies: Query<(&RollingResistance, &Transform, &mut AngularVelocity)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("physics.apply_contact_rolling_resistance");
+
     let mut supports = HashMap::<Entity, ContactSupport>::new();
 
     for pair in collisions.iter() {

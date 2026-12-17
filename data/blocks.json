@@ -49,12 +49,7 @@
                                                                                      1
                                                                                  ],
                                                         "parallax_relief_steps":  12
-                                                    },
-                                       "terrain":  {
-                                                       "category":  "soil",
-                                                       "generation_role":  "surface",
-                                                       "placement":  "both"
-                                                   }
+                                                    }
                                    },
                    "sand":  {
                                 "behavior":  "granular",
@@ -79,12 +74,7 @@
                                                                               1
                                                                           ],
                                                  "parallax_relief_steps":  12
-                                             },
-                                "terrain":  {
-                                                "category":  "sediment",
-                                                "generation_role":  "surface",
-                                                "placement":  "both"
-                                            }
+                                             }
                             },
                    "gravel":  {
                                   "behavior":  "granular",
@@ -109,12 +99,7 @@
                                                                                 1
                                                                             ],
                                                    "parallax_relief_steps":  12
-                                               },
-                                  "terrain":  {
-                                                  "category":  "sediment",
-                                                  "generation_role":  "surface",
-                                                  "placement":  "both"
-                                              }
+                                               }
                               },
                    "clay":  {
                                 "behavior":  "granular",
@@ -139,12 +124,7 @@
                                                                               1
                                                                           ],
                                                  "parallax_relief_steps":  12
-                                             },
-                                "terrain":  {
-                                                "category":  "sediment",
-                                                "generation_role":  "surface",
-                                                "placement":  "both"
-                                            }
+                                             }
                             },
                    "mud":  {
                                "behavior":  "granular",
@@ -169,12 +149,7 @@
                                                                              1
                                                                          ],
                                                 "parallax_relief_steps":  12
-                                            },
-                               "terrain":  {
-                                               "category":  "sediment",
-                                               "generation_role":  "surface",
-                                               "placement":  "generated_only"
-                                           }
+                                            }
                            },
                    "snow":  {
                                 "behavior":  "granular",
@@ -238,8 +213,8 @@
                                                     "normal":  "textures/block/granite_n.png",
                                                     "specular":  "textures/block/granite_s.png",
                                                     "texture_scale_m":  1.0,
-                                                    "parallax_depth_scale":  0.07,
-                                                    "parallax_layers":  10,
+                                                    "parallax_depth_scale":  0.085,
+                                                    "parallax_layers":  8,
                                                     "pbr_format":  "old_pbr",
                                                     "normal_map_y_flip":  false,
                                                     "fallback_color_srgba":  [
@@ -248,13 +223,8 @@
                                                                                  0.28,
                                                                                  1
                                                                              ],
-                                                    "parallax_relief_steps":  10
-                                                },
-                                   "terrain":  {
-                                                   "category":  "rock",
-                                                   "generation_role":  "rock",
-                                                   "placement":  "both"
-                                               }
+                                                    "parallax_relief_steps":  4
+                                                }
                                },
                    "diorite":  {
                                    "behavior":  "solid",
@@ -279,12 +249,7 @@
                                                                                  1
                                                                              ],
                                                     "parallax_relief_steps":  10
-                                                },
-                                   "terrain":  {
-                                                   "category":  "rock",
-                                                   "generation_role":  "rock",
-                                                   "placement":  "both"
-                                               }
+                                                }
                                },
                    "andesite":  {
                                     "behavior":  "solid",
@@ -309,12 +274,7 @@
                                                                                   1
                                                                               ],
                                                      "parallax_relief_steps":  10
-                                                 },
-                                    "terrain":  {
-                                                    "category":  "rock",
-                                                    "generation_role":  "rock",
-                                                    "placement":  "both"
-                                                }
+                                                 }
                                 },
                    "bedrock":  {
                                    "behavior":  "solid",
@@ -339,12 +299,7 @@
                                                                                  1
                                                                              ],
                                                     "parallax_relief_steps":  10
-                                                },
-                                   "terrain":  {
-                                                   "category":  "boundary",
-                                                   "generation_role":  "boundary",
-                                                   "placement":  "both"
-                                               }
+                                                }
                                },
                    "grass_block":  {
                                        "behavior":  "granular",
@@ -381,12 +336,7 @@
                                                                                            "specular":  "textures/block/grass_block_side_s.png"
                                                                                        }
                                                                           }
-                                                    },
-                                       "terrain":  {
-                                                       "category":  "soil",
-                                                       "generation_role":  "surface",
-                                                       "placement":  "both"
-                                                   }
+                                                    }
                                    },
                    "podzol":  {
                                   "behavior":  "granular",
@@ -423,12 +373,7 @@
                                                                                       "specular":  null
                                                                                   }
                                                                      }
-                                               },
-                                  "terrain":  {
-                                                  "category":  "soil",
-                                                  "generation_role":  "surface",
-                                                  "placement":  "both"
-                                              }
+                                               }
                               },
                    "mycelium":  {
                                     "behavior":  "granular",
@@ -453,12 +398,7 @@
                                                                                   1
                                                                               ],
                                                      "parallax_relief_steps":  12
-                                                 },
-                                    "terrain":  {
-                                                    "category":  "soil",
-                                                    "generation_role":  "surface",
-                                                    "placement":  "both"
-                                                }
+                                                 }
                                 },
                    "red_sand":  {
                                     "behavior":  "granular",
@@ -483,12 +423,7 @@
                                                                                   1
                                                                               ],
                                                      "parallax_relief_steps":  12
-                                                 },
-                                    "terrain":  {
-                                                    "category":  "sediment",
-                                                    "generation_role":  "surface",
-                                                    "placement":  "both"
-                                                }
+                                                 }
                                 },
                    "cobblestone":  {
                                        "behavior":  "solid",
@@ -513,12 +448,7 @@
                                                                                      1
                                                                                  ],
                                                         "parallax_relief_steps":  12
-                                                    },
-                                       "terrain":  {
-                                                       "category":  "rock",
-                                                       "generation_role":  "rock",
-                                                       "placement":  "both"
-                                                   }
+                                                    }
                                    },
                    "deepslate":  {
                                      "behavior":  "solid",
@@ -543,12 +473,7 @@
                                                                                    1
                                                                                ],
                                                       "parallax_relief_steps":  12
-                                                  },
-                                     "terrain":  {
-                                                     "category":  "rock",
-                                                     "generation_role":  "rock",
-                                                     "placement":  "both"
-                                                 }
+                                                  }
                                  },
                    "cobbled_deepslate":  {
                                              "behavior":  "solid",
@@ -573,12 +498,7 @@
                                                                                            1
                                                                                        ],
                                                               "parallax_relief_steps":  12
-                                                          },
-                                             "terrain":  {
-                                                             "category":  "rock",
-                                                             "generation_role":  "rock",
-                                                             "placement":  "both"
-                                                         }
+                                                          }
                                          },
                    "tuff":  {
                                 "behavior":  "solid",
@@ -603,12 +523,7 @@
                                                                               1
                                                                           ],
                                                  "parallax_relief_steps":  12
-                                             },
-                                "terrain":  {
-                                                "category":  "rock",
-                                                "generation_role":  "rock",
-                                                "placement":  "both"
-                                            }
+                                             }
                             },
                    "calcite":  {
                                    "behavior":  "solid",
@@ -633,12 +548,7 @@
                                                                                  1
                                                                              ],
                                                     "parallax_relief_steps":  12
-                                                },
-                                   "terrain":  {
-                                                   "category":  "rock",
-                                                   "generation_role":  "rock",
-                                                   "placement":  "both"
-                                               }
+                                                }
                                },
                    "obsidian":  {
                                     "behavior":  "solid",
@@ -663,12 +573,7 @@
                                                                                   1
                                                                               ],
                                                      "parallax_relief_steps":  12
-                                                 },
-                                    "terrain":  {
-                                                    "category":  "rock",
-                                                    "generation_role":  "rock",
-                                                    "placement":  "both"
-                                                }
+                                                 }
                                 }
                },
     "selection_order":  [

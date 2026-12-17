@@ -84,7 +84,10 @@ pub(super) fn solve_coupled_restitution(
     length_unit: Res<PhysicsLengthUnit>,
     collider_owners: Query<&ColliderOf>,
     mut bodies: RigidBodyMotionQuery<'_, '_>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("physics.solve_coupled_restitution");
+
     let threshold = solver_config.restitution_threshold * length_unit.0;
     if solver_config.restitution_iterations == 0 || threshold < 0.0 {
         return;

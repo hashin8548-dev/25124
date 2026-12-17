@@ -24,7 +24,10 @@ pub(super) fn rebase_world_origin(
     mut origin: ResMut<WorldOrigin>,
     mut world_state: ResMut<crate::persistence::WorldStateFile>,
     mut queries: ParamSet<(CameraTransformQuery<'_, '_>, RebasedTransformQuery<'_, '_>)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.rebase_world_origin");
+
     let Some(camera_position) = queries
         .p0()
         .iter()

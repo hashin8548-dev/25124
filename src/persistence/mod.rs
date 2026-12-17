@@ -1,11 +1,15 @@
 mod state;
 
 pub use state::{
+    CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
     PersistedBlockCell, PersistedBodyState, PersistedFragmentState, PersistedTerrainExcavation,
-    WorldStateFile,
+    PersistedVoxelBlockEdit, WorldStateFile,
 };
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::prelude::*;
@@ -16,6 +20,9 @@ use crate::{
     engine::AppMode,
     physics::DestructionJournal,
     ui::{MenuFeedback, MenuFeedbackTone},
+    voxel::{
+        VoxelEditLedger, VoxelInventory, VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+    },
     world::WorldOrigin,
 };
 
@@ -60,15 +67,92 @@ fn known_static_world_object_ids(config: &RuntimeConfig) -> HashSet<String> {
         .collect()
 }
 
+/// Reconciles the live BlockWorld projection with legacy records that the active catalogue
+/// cannot materialize. Preserve unresolved columns and their parcel order when the known
+/// subsequence is unchanged; refuse F5 rather than silently deleting or reordering their data.
+fn preserve_unavailable_legacy_block_data(
+    previous_state: &WorldStateFile,
+    current_cells: Vec<PersistedBlockCell>,
+    current_inventory: BTreeMap<String, f64>,
+    known_block_ids: &HashSet<String>,
+) -> Result<(Vec<PersistedBlockCell>, BTreeMap<String, f64>), String> {
+    let mut previous_by_column = BTreeMap::<(i64, i64), Vec<PersistedBlockCell>>::new();
+    for cell in &previous_state.block_cells {
+        previous_by_column
+            .entry((cell.coordinate_xz[0], cell.coordinate_xz[1]))
+            .or_default()
+            .push(cell.clone());
+    }
+
+    let mut current_by_column = BTreeMap::<(i64, i64), Vec<PersistedBlockCell>>::new();
+    for cell in current_cells {
+        current_by_column
+            .entry((cell.coordinate_xz[0], cell.coordinate_xz[1]))
+            .or_default()
+            .push(cell);
+    }
+
+    let unavailable_columns = previous_state
+        .block_cells
+        .iter()
+        .filter(|cell| !known_block_ids.contains(&cell.block_id))
+        .map(|cell| (cell.coordinate_xz[0], cell.coordinate_xz[1]))
+        .collect::<std::collections::BTreeSet<_>>();
+
+    for coordinate in unavailable_columns {
+        let Some(previous_column) = previous_by_column.get(&coordinate) else {
+            return Err(format!(
+                "could not recover saved legacy column {coordinate:?} while preserving unavailable block IDs"
+            ));
+        };
+        let previous_known = previous_column
+            .iter()
+            .filter(|cell| known_block_ids.contains(&cell.block_id))
+            .collect::<Vec<_>>();
+        let current_column = current_by_column
+            .get(&coordinate)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let known_sequence_is_unchanged = previous_known.len() == current_column.len()
+            && previous_known.iter().zip(current_column).all(|(previous, current)| {
+                previous.block_id == current.block_id
+                    && previous.mass_units == current.mass_units
+            });
+
+        if !known_sequence_is_unchanged {
+            return Err(format!(
+                "column {coordinate:?} contains legacy block IDs unavailable in the active catalogue and its known parcel sequence changed; refusing to discard or reorder unresolved save data"
+            ));
+        }
+
+        // The runtime projection omits unavailable IDs. Reuse the complete validated saved
+        // column, preserving both parcel values and their exact stack order.
+        current_by_column.insert(coordinate, previous_column.clone());
+    }
+
+    let cells = current_by_column.into_values().flatten().collect();
+    let mut inventory = current_inventory;
+    for (block_id, mass_units) in &previous_state.block_inventory {
+        if !known_block_ids.contains(block_id) {
+            inventory.entry(block_id.clone()).or_insert(*mass_units);
+        }
+    }
+
+    Ok((cells, inventory))
+}
+
 pub struct PersistencePlugin;
 
 impl Plugin for PersistencePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MenuFeedback>().add_systems(
-            Update,
-            save_world_on_f5
+        app.init_resource::<MenuFeedback>()
+            .init_resource::<VoxelInventory>()
+            .add_systems(
+                Update,
+                save_world_on_f5
                 .after(crate::world::ChunkStreamingUpdateSet)
-                .after(crate::blocks::BlockUpdateSet),
+                .after(crate::blocks::BlockUpdateSet)
+                .after(crate::terrain::TerrainStreamingUpdateSet),
         );
     }
 }
@@ -82,6 +166,8 @@ fn save_world_on_f5(
     mut menu_feedback: ResMut<MenuFeedback>,
     config: Res<RuntimeConfig>,
     previous_state: Res<WorldStateFile>,
+    voxel_edit_ledger: Res<VoxelEditLedger>,
+    voxel_inventory: Res<VoxelInventory>,
     origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
     block_world: Res<BlockWorld>,
@@ -107,6 +193,38 @@ fn save_world_on_f5(
         return;
     }
 
+    // Never combine state from a previous world with the active world's save target.
+    if target.world_id != config.world.id || previous_state.world_id != target.world_id {
+        let reason = format!(
+            "active world/save identity mismatch (target='{}', config='{}', loaded_state='{}')",
+            target.world_id, config.world.id, previous_state.world_id
+        );
+        error!("Could not save world state: {reason}");
+        menu_feedback.message = format!("Save failed: {reason}");
+        menu_feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
+    let item_registry = match VoxelItemRegistry::from_json(
+        include_str!("../../data/voxel_item_catalogue.json"),
+        VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+    ) {
+        Ok(registry) => registry,
+        Err(error) => {
+            let reason = format!("voxel item catalogue failed save preflight: {error}");
+            error!("{reason}");
+            menu_feedback.message = format!("Save failed: {reason}");
+            menu_feedback.tone = MenuFeedbackTone::Notice;
+            return;
+        }
+    };
+    if let Err(error) = voxel_inventory.validate(&item_registry) {
+        let reason = format!("voxel inventory failed save preflight: {error}");
+        error!("{reason}");
+        menu_feedback.message = format!("Save failed: {reason}");
+        menu_feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
+
     // Keep state for streamed-out chunks and unavailable mod content. Live bodies and fragments
     // overwrite their records below, while static authored cells remain manifest-owned.
     let mut snapshot = WorldStateFile::new(target.world_id.clone());
@@ -125,9 +243,32 @@ fn save_world_on_f5(
     snapshot.broken_bonds = destruction_journal.broken_bonds.clone();
     snapshot.damaged_bonds = destruction_journal.damaged_bonds.clone();
     snapshot.fragments = previous_state.fragments.clone();
-    snapshot.block_cells = block_world.to_persisted_cells();
+    let known_block_ids = config.blocks.blocks.keys().cloned().collect::<HashSet<_>>();
+    let (block_cells, block_inventory) = match preserve_unavailable_legacy_block_data(
+        &previous_state,
+        block_world.to_persisted_cells(),
+        block_world.to_persisted_inventory(),
+        &known_block_ids,
+    ) {
+        Ok(persisted) => persisted,
+        Err(reason) => {
+            error!("Could not safely snapshot legacy terrain material data: {reason}");
+            menu_feedback.message = format!("Save failed to preserve legacy terrain data: {reason}");
+            menu_feedback.tone = MenuFeedbackTone::Notice;
+            return;
+        }
+    };
+    snapshot.block_cells = block_cells;
     snapshot.block_excavations = block_world.to_persisted_excavations();
-    snapshot.block_inventory = block_world.to_persisted_inventory();
+    snapshot.block_inventory = block_inventory;
+    snapshot.voxel_edit_overlay_schema_version = CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION;
+    snapshot.voxel_edits = voxel_edit_ledger
+        .entries_for_world(&target.world_id)
+        .into_iter()
+        .map(|(position, state)| PersistedVoxelBlockEdit { position, state })
+        .collect();
+    snapshot.voxel_inventory_schema_version = CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION;
+    snapshot.voxel_inventory = voxel_inventory.clone();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
@@ -159,10 +300,11 @@ fn save_world_on_f5(
     match snapshot.write_atomic(&target.state_path) {
         Ok(()) => {
             let message = format!(
-                "Saved {} body states, {} fragments, and {} excavated terrain columns.",
+                "Saved {} body states, {} fragments, {} excavated terrain columns, and {} edited voxel blocks.",
                 snapshot.bodies.len(),
                 snapshot.fragments.len(),
-                snapshot.block_excavations.len()
+                snapshot.block_excavations.len(),
+                snapshot.voxel_edits.len()
             );
             info!(
                 "{message} {} damage records saved to '{}'",
@@ -186,7 +328,54 @@ fn save_world_on_f5(
 
 #[cfg(test)]
 mod tests {
-    use super::{PersistedBodyState, WorldStateFile};
+    use std::{
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use bevy::prelude::*;
+
+    use crate::{
+        blocks::BlockWorld,
+        config::RuntimeConfig,
+        engine::AppMode,
+        physics::DestructionJournal,
+        ui::{MenuFeedback, MenuFeedbackTone},
+        voxel::{
+            BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory,
+            VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+        },
+        world::WorldOrigin,
+    };
+
+    use super::{
+        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
+        WorldSaveTarget, WorldStateFile, preserve_unavailable_legacy_block_data,
+        save_world_on_f5,
+    };
+
+    fn unique_save_path(label: &str) -> PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after the Unix epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "physics-sandbox-{label}-{}-{timestamp}.json",
+            std::process::id()
+        ))
+    }
+
+    fn cleanup_save_files(path: &Path) {
+        for candidate in [
+            path.to_owned(),
+            path.with_extension("json.tmp"),
+            path.with_extension("json.prev"),
+            path.with_extension("json.prev.tmp"),
+            path.with_extension("json.bak"),
+        ] {
+            let _ = std::fs::remove_file(candidate);
+        }
+    }
 
     #[test]
     fn f5_save_is_available_in_simulation_but_not_in_world_library() {
@@ -219,5 +408,294 @@ mod tests {
             snapshot.bodies["voxel:chunk_a:1:2:3"].linear_velocity_m_s,
             [1.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn unavailable_legacy_parcels_and_inventory_survive_an_unchanged_column_snapshot() {
+        let mut previous = WorldStateFile::new("test-world".to_owned());
+        previous.block_cells = vec![
+            PersistedBlockCell {
+                coordinate_xz: [1, -2],
+                block_id: "known:soil".to_owned(),
+                mass_units: 0.75,
+            },
+            PersistedBlockCell {
+                coordinate_xz: [1, -2],
+                block_id: "missing:modded_rock".to_owned(),
+                mass_units: 0.125,
+            },
+            PersistedBlockCell {
+                coordinate_xz: [3, 4],
+                block_id: "known:soil".to_owned(),
+                mass_units: 1.0,
+            },
+        ];
+        previous
+            .block_inventory
+            .insert("missing:modded_rock".to_owned(), 0.375);
+
+        let current_cells = vec![
+            PersistedBlockCell {
+                coordinate_xz: [1, -2],
+                block_id: "known:soil".to_owned(),
+                mass_units: 0.75,
+            },
+            PersistedBlockCell {
+                coordinate_xz: [3, 4],
+                block_id: "known:soil".to_owned(),
+                mass_units: 1.25,
+            },
+        ];
+        let mut current_inventory = std::collections::BTreeMap::new();
+        current_inventory.insert("known:soil".to_owned(), 0.5);
+        let known = std::collections::HashSet::from(["known:soil".to_owned()]);
+
+        let (cells, inventory) = preserve_unavailable_legacy_block_data(
+            &previous,
+            current_cells,
+            current_inventory,
+            &known,
+        )
+        .expect("unchanged unresolved columns should be preserved");
+
+        assert_eq!(cells.len(), 3);
+        assert_eq!(cells[0].coordinate_xz, [1, -2]);
+        assert_eq!(cells[0].block_id, "known:soil");
+        assert_eq!(cells[0].mass_units, 0.75);
+        assert_eq!(cells[1].coordinate_xz, [1, -2]);
+        assert_eq!(cells[1].block_id, "missing:modded_rock");
+        assert_eq!(cells[1].mass_units, 0.125);
+        assert_eq!(cells[2].coordinate_xz, [3, 4]);
+        assert_eq!(cells[2].mass_units, 1.25);
+        assert_eq!(inventory["known:soil"], 0.5);
+        assert_eq!(inventory["missing:modded_rock"], 0.375);
+    }
+
+    #[test]
+    fn save_snapshot_fails_closed_when_a_column_with_unavailable_legacy_parcels_changes() {
+        let mut previous = WorldStateFile::new("test-world".to_owned());
+        previous.block_cells = vec![
+            PersistedBlockCell {
+                coordinate_xz: [-1, 2],
+                block_id: "known:soil".to_owned(),
+                mass_units: 0.75,
+            },
+            PersistedBlockCell {
+                coordinate_xz: [-1, 2],
+                block_id: "missing:modded_rock".to_owned(),
+                mass_units: 0.125,
+            },
+        ];
+        let changed_current = vec![PersistedBlockCell {
+            coordinate_xz: [-1, 2],
+            block_id: "known:soil".to_owned(),
+            mass_units: 0.5,
+        }];
+        let known = std::collections::HashSet::from(["known:soil".to_owned()]);
+
+        let result = preserve_unavailable_legacy_block_data(
+            &previous,
+            changed_current,
+            std::collections::BTreeMap::new(),
+            &known,
+        );
+        assert!(
+            result.is_err(),
+            "F5 must refuse to rewrite an unresolved mixed column from an incomplete runtime projection"
+        );
+    }
+
+    #[test]
+    fn f5_system_persists_only_the_active_world_voxel_edits() {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let config = RuntimeConfig::load(
+            project_root.join("data"),
+            project_root.join("assets"),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("checked-in voxel world configuration should load");
+        let world_id = config.world.id.clone();
+        let save_path = unique_save_path("f5-voxel-edits");
+        let item_registry = VoxelItemRegistry::from_json(
+            include_str!("../../data/voxel_item_catalogue.json"),
+            VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+        )
+        .unwrap();
+        let mut voxel_inventory = VoxelInventory::default();
+        voxel_inventory
+            .insert(
+                &NamespacedId::parse("minecraft:stone").unwrap(),
+                12,
+                0,
+                &item_registry,
+            )
+            .unwrap();
+        voxel_inventory
+            .insert(
+                &NamespacedId::parse("minecraft:diamond_pickaxe").unwrap(),
+                1,
+                0,
+                &item_registry,
+            )
+            .unwrap();
+        voxel_inventory
+            .add_enchantment_to_slot(
+                1,
+                NamespacedId::parse("minecraft:silk_touch").unwrap(),
+                1,
+                &item_registry,
+            )
+            .unwrap();
+
+        let mut ledger = VoxelEditLedger::default();
+        ledger
+            .record(
+                &world_id,
+                BlockPosition {
+                    x: -1,
+                    y: -17,
+                    z: 4,
+                },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+            )
+            .expect("active-world edit should be recorded");
+        ledger
+            .record(
+                &world_id,
+                BlockPosition {
+                    x: -128,
+                    y: -64,
+                    z: 127,
+                },
+                BlockStateKey::air(),
+            )
+            .expect("active-world break should be recorded explicitly as air");
+        ledger
+            .record(
+                "unrelated-world",
+                BlockPosition { x: 8, y: 12, z: 3 },
+                BlockStateKey::simple("minecraft:dirt").unwrap(),
+            )
+            .expect("unrelated-world edit should be recorded");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::F5);
+
+        let mut app = App::new();
+        app.insert_resource(keys)
+            .insert_resource(State::new(AppMode::Simulation))
+            .insert_resource(config)
+            .insert_resource(WorldSaveTarget {
+                world_id: world_id.clone(),
+                state_path: save_path.clone(),
+            })
+            .insert_resource(MenuFeedback::default())
+            .insert_resource(WorldStateFile::new(world_id.clone()))
+            .insert_resource(ledger)
+            .insert_resource(WorldOrigin::default())
+            .insert_resource(DestructionJournal::default())
+            .insert_resource(BlockWorld::default())
+            .insert_resource(voxel_inventory)
+            .add_systems(Update, save_world_on_f5);
+
+        app.update();
+
+        let feedback = app.world().resource::<MenuFeedback>();
+        assert_eq!(feedback.tone, MenuFeedbackTone::Success);
+        assert!(feedback.message.contains("2 edited voxel blocks"));
+
+        let saved = WorldStateFile::load_or_default(&save_path, &world_id)
+            .expect("F5 system output should reload through the normal save loader");
+        assert_eq!(
+            saved.format_version,
+            super::state::CURRENT_WORLD_STATE_FORMAT_VERSION
+        );
+        assert_eq!(
+            saved.voxel_edit_overlay_schema_version,
+            CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+        );
+        assert_eq!(saved.voxel_edits.len(), 2);
+        assert_eq!(
+            saved.voxel_inventory_schema_version,
+            super::CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
+        );
+        assert_eq!(saved.voxel_inventory.slot(0).unwrap().item_id.to_string(), "minecraft:stone");
+        assert_eq!(saved.voxel_inventory.slot(0).unwrap().count, 12);
+        let saved_pickaxe = saved.voxel_inventory.slot(1).unwrap();
+        assert_eq!(saved_pickaxe.item_id.to_string(), "minecraft:diamond_pickaxe");
+        assert_eq!(
+            saved_pickaxe.enchantment_level(&NamespacedId::parse("minecraft:silk_touch").unwrap()),
+            Some(1)
+        );
+        assert!(saved.voxel_edits.iter().any(|edit| {
+            edit.position == [-1, -17, 4]
+                && edit.state == BlockStateKey::simple("minecraft:stone").unwrap()
+        }));
+        assert!(saved.voxel_edits.iter().any(|edit| {
+            edit.position == [-128, -64, 127] && edit.state == BlockStateKey::air()
+        }));
+
+        cleanup_save_files(&save_path);
+    }
+
+    #[test]
+    fn f5_failure_never_reports_a_disk_persistent_save() {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let config = RuntimeConfig::load(
+            project_root.join("data"),
+            project_root.join("assets"),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("checked-in voxel world configuration should load");
+        let world_id = config.world.id.clone();
+        let blocking_parent = unique_save_path("f5-failure-parent");
+        std::fs::write(&blocking_parent, b"this path is a file, not a directory")
+            .expect("isolated save-path blocker should be created");
+        let save_path = blocking_parent.join("world.json");
+
+        let mut ledger = VoxelEditLedger::default();
+        ledger
+            .record(
+                &world_id,
+                BlockPosition { x: -1, y: -17, z: 4 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+            )
+            .expect("active-world edit should be recorded in memory");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::F5);
+
+        let mut app = App::new();
+        app.insert_resource(keys)
+            .insert_resource(State::new(AppMode::Simulation))
+            .insert_resource(config)
+            .insert_resource(WorldSaveTarget {
+                world_id: world_id.clone(),
+                state_path: save_path.clone(),
+            })
+            .insert_resource(MenuFeedback::default())
+            .insert_resource(WorldStateFile::new(world_id.clone()))
+            .insert_resource(ledger)
+            .insert_resource(WorldOrigin::default())
+            .insert_resource(DestructionJournal::default())
+            .insert_resource(BlockWorld::default())
+            .insert_resource(VoxelInventory::default())
+            .add_systems(Update, save_world_on_f5);
+
+        app.update();
+
+        let feedback = app.world().resource::<MenuFeedback>();
+        assert_eq!(feedback.tone, MenuFeedbackTone::Notice);
+        assert!(feedback.message.contains("Save failed"));
+        assert!(!feedback.message.starts_with("Saved"));
+        assert!(!save_path.exists(), "a failed F5 write must not create a save");
+
+        std::fs::remove_file(&blocking_parent).expect("isolated blocker should be removed");
     }
 }

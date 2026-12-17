@@ -28,7 +28,13 @@ fn diurnal_temperature_factor(local_hour: f64) -> f32 {
     (((local_hour - 6.0) / 24.0) * std::f64::consts::TAU).cos() as f32
 }
 
-pub(super) fn evolve_weather(clock: Res<EnvironmentClock>, mut weather: ResMut<WeatherState>) {
+pub(super) fn evolve_weather(
+    clock: Res<EnvironmentClock>,
+    mut weather: ResMut<WeatherState>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
+    let _performance_timer = performance_timer.start("environment.evolve_weather");
+
     // Weather fronts evolve on monotonic time, independently of sunrise resets.
     // Keep phase evaluation in f64 to avoid long-session precision loss.
     let t = clock.elapsed_seconds();

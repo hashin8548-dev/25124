@@ -1,0 +1,124 @@
+//! Minecraft-aligned 1 m³ block-state storage.
+//!
+//! Runtime palette indices are local compression details. Persistent and cross-system identity
+//! is always a namespaced block ID plus canonical state properties.
+
+mod behavior;
+mod behavior_scheduler;
+mod block;
+mod catalogue;
+mod chunk;
+mod edit_ledger;
+mod id;
+mod interaction;
+mod interface;
+mod item;
+mod loot;
+mod mining;
+mod overlap;
+mod owner_epoch;
+mod projection;
+mod region;
+mod render_acceptance;
+mod section;
+mod snapshot;
+
+pub use behavior::{
+    BehaviorDisposition, BehaviorLifecycle, BlockBehaviorDefinition,
+    BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorNeighbor, BlockBehaviorRegistry,
+    BlockBehaviorTrigger, BlockBehaviorWrite, BlockLightBounds, BlockLightField,
+    BlockLightProperties, BlockMiningProperties, BlockPersistenceProperties,
+    BlockRandomTickPolicy, BlockScheduledTickPolicy,
+    BlockSupportRule, GrassSpreadTarget, evaluate_block_behavior,
+};
+pub use behavior_scheduler::{
+    derive_neighbor_update_requests, derive_neighbor_update_requests_from_snapshots,
+    BlockBehaviorNeighborhoodSample, BlockBehaviorNeighborhoodSnapshotSet,
+    BlockBehaviorOwnerEventCursor, BlockBehaviorOwnerScope, BlockBehaviorScheduleRequest,
+    BlockBehaviorScheduledEvent, BlockBehaviorScheduler,
+    MAX_BLOCK_BEHAVIOR_EVENTS_PER_STEP, MAX_BLOCK_BEHAVIOR_NEIGHBOR_CANDIDATES_PER_INGESTION,
+    MAX_PENDING_BLOCK_BEHAVIOR_EVENTS,
+};
+pub use block::{
+    BlockCapabilities, BlockFace, BlockInteractions, BlockModel, BlockModelSelection,
+    BlockModelTransform, BlockModelVariant, BlockStateDefinition, BlockStateRegistry,
+    CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps, FaceUvTransform,
+    FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, PhysicalProperties,
+    RenderClass, SelectionShape, StatePropertyDefinition, UnitBox, minecraft_block_rendering_seed,
+};
+pub use catalogue::{
+    CatalogueEntry, CatalogueLoadContext, LoadedBlockCatalogue, MappingStatus,
+    ShapeDefinition, SourceBehaviorClassification, SourceBehaviorEvidence,
+    TargetBlockSemanticsEvidence, VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION, load_block_catalogue,
+};
+pub use chunk::{
+    BlockPosition, ChunkAddress, DimensionBounds, SECTION_EDGE, SOURCE_CHUNK_EDGE,
+    VOXEL_CHUNK_SCHEMA_VERSION, VoxelAccessError, VoxelChunk, block_chunk_address, section_address,
+};
+pub use edit_ledger::{VoxelEditLedger, VoxelRegionEditSnapshot};
+pub use id::{BlockStateKey, NamespacedId};
+pub use interaction::{
+    BlockRay, BlockRayHit, BlockRayUnavailableReason, BlockRaycastError, BlockRaycastResult,
+    raycast_blocks,
+};
+pub use item::{
+    DEFAULT_VOXEL_HOTBAR_SLOT_COUNT, DEFAULT_VOXEL_INVENTORY_SLOT_COUNT,
+    ItemEnchantment, ItemStack, MAX_VOXEL_INVENTORY_SLOT_COUNT,
+    PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1, PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1,
+    PINNED_VOXEL_MATERIALS_GIT_BLOB_SHA1, VOXEL_ITEM_CATALOGUE_SCHEMA_VERSION,
+    VOXEL_ITEM_CATALOGUE_TARGET_VERSION, ResolvedBlockMiningProperties,
+    VoxelEnchantmentDefinition, VoxelInventory, VoxelItemDefinition, VoxelItemRegistry,
+};
+pub use loot::{
+    PINNED_MINECRAFT_1_19_2_BLOCKED_LOOT_TABLE_COUNT,
+    PINNED_MINECRAFT_1_19_2_BLOCK_LOOT_TABLE_COUNT,
+    PINNED_MINECRAFT_1_19_2_CLIENT_SHA1, PINNED_MINECRAFT_1_19_2_CLIENT_SHA256,
+    PINNED_MINECRAFT_1_19_2_SUPPORTED_LOOT_TABLE_COUNT, PINNED_VOXEL_LOOT_CATALOGUE_FNV1A64,
+    VOXEL_LOOT_CATALOGUE_SCHEMA_VERSION, VoxelLootDrop, VoxelLootRegistry,
+};
+pub use mining::{VoxelMiningSession, VoxelMiningTargetKey};
+pub use interface::{
+    VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
+    VoxelChunkLifecycleKind, VoxelChunkLifecycleNotice, VoxelChunkNoticeBatch, VoxelChunkReadStore,
+    VoxelChunkReadView,
+};
+pub use overlap::{CapsuleOverlapError, capsule_overlaps_collision_shape};
+pub use owner_epoch::{
+    VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT, VoxelBehaviorCommitResult,
+    VoxelBehaviorWriteCommitResult, VoxelEditCommitResult, VoxelOwnerEpochChangeKind,
+    VoxelOwnerEpochEditedCell, VoxelOwnerEpochEvent, VoxelWorldEpoch, VoxelWorldOwner,
+};
+pub use projection::{ColumnMaterialRun, VoxelColumnProjection};
+pub use region::{
+    SOURCE_CHUNKS_PER_TERRAIN_REGION, SOURCE_CHUNKS_PER_TERRAIN_REGION_AREA, VoxelChunkRegion,
+};
+pub use render_acceptance::{
+    VOXEL_RENDER_ACCEPTANCE_DIGEST_ALGORITHM,
+    VOXEL_RENDER_ACCEPTANCE_RECEIPT_SCHEMA_VERSION,
+    VOXEL_RENDER_ACCEPTANCE_EVIDENCE_RECORD_SCHEMA_VERSION,
+    VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_SCHEMA_VERSION,
+    VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_RELATIVE_PATH,
+    load_current_indexed_render_acceptance_evidence_record,
+    verify_current_render_acceptance_evidence_record,
+    VoxelRenderAcceptanceEvidenceIndex, VoxelRenderAcceptanceEvidenceIndexEntry,
+    build_current_granite_render_acceptance_evidence_record,
+    granite_render_acceptance_expectation,
+    load_current_granite_render_acceptance_evidence_record,
+    load_current_granite_render_acceptance_receipt,
+    load_verified_render_acceptance_receipt,
+    verify_current_granite_render_acceptance_evidence_record,
+    verify_granite_render_acceptance_receipt,
+    verify_render_acceptance_receipt, VoxelRenderAcceptanceAdapter,
+    VoxelRenderAcceptanceEvidenceReadback, VoxelRenderAcceptanceEvidenceRecord,
+    VoxelRenderAcceptanceEvidenceStatus, VoxelRenderAcceptanceExpectation,
+    VoxelRenderAcceptanceFingerprints,
+    VoxelRenderAcceptancePipeline, VoxelRenderAcceptanceReadback,
+    VoxelRenderAcceptanceReceipt, VoxelRenderAcceptanceRenderer,
+    VoxelRenderAcceptanceView, blake3_digest_hex, fingerprint_serializable,
+};
+pub use section::{SECTION_VOLUME, VoxelSection};
+pub use snapshot::{
+    CollisionShapeTable, SOURCE_COLLISION_SHAPE_CAPACITY, SourceCollisionShapeRecord,
+    SourceShapeColumn, VOXEL_COLLISION_SNAPSHOT_VERSION, VoxelCollisionSnapshot,
+    VoxelSnapshotAvailability, VoxelSnapshotSample,
+};

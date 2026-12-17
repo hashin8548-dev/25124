@@ -1,81 +1,1510 @@
 mod generation;
-mod vegetation_render;
-// WaterChunkData is an output representation for the existing Big Globe-derived generation path.
-#[allow(dead_code)]
-pub(crate) mod water;
+mod voxel_collision;
+mod voxel_mesh;
+mod voxel_state_cache;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use avian3d::prelude::{Collider, RigidBody};
+use bevy::ecs::system::SystemParam;
 use bevy::{
-    asset::RenderAssetUsages,
+    input::mouse::MouseButton,
     math::DVec3,
-    mesh::{Indices, Mesh, PrimitiveTopology},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future::poll_once},
+    text::FontSize,
 };
 
 use crate::{
-    blocks::{BlockMaterials, BlockParcel, BlockWorld},
+    blocks::BlockMaterials,
     camera::FreeFlyCamera,
-    config::{RuntimeConfig, WorldGeneration},
+    config::{RuntimeConfig, WorldDimension, WorldGeneration},
     engine::AppMode,
     grid::GridSpec,
-    world::WorldOrigin,
+    liquid::{CollisionSnapshotGpuConsumer, CollisionSnapshotOwner},
+    voxel::{
+        BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
+        CollisionShape, CollisionShapeTable, FaceTextureMaps, SOURCE_CHUNK_EDGE,
+        SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox, VoxelChunkEventFeed,
+        VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner, block_chunk_address, raycast_blocks,
+    },
+    world::{WorldOrigin, WorldSpawnCoordinator},
 };
 
-use generation::{CHUNK_CELLS, FACE_EDGE, TerrainChunkData, TerrainParameters};
+use generation::{CHUNK_CELLS, TerrainChunkData, TerrainParameters};
+use voxel_state_cache::{
+    VoxelChunkProductIdentity, VoxelProductOwnerRevision, VoxelSpawnColumn,
+};
+
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TerrainStreamingUpdateSet;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoxelChunkBuildIdentity {
+    world_id: String,
+    world_revision: u64,
+    shape_table_revision: u64,
+    terrain_coord: [i64; 2],
+    source_chunk_origin: [i64; 2],
+    dimension_bounds: crate::voxel::DimensionBounds,
+    target_chunk: [i64; 2],
+    source_chunk_revision: u64,
+    /// Cardinal horizontal neighbours only; None records an unloaded or absent neighbour.
+    neighbour_chunk_revisions: Vec<([i64; 2], Option<u64>)>,
+    /// Complete owner/registry/overlay/origin/chunk/halo identity used by all three builders.
+    /// `None` is retained only for lightweight unit fixtures; production captures require it.
+    product_identity: Option<VoxelChunkProductIdentity>,
+}
+
+impl VoxelChunkBuildIdentity {
+    pub(crate) fn world_id(&self) -> &str {
+        &self.world_id
+    }
+
+    pub(crate) fn world_revision(&self) -> u64 {
+        self.world_revision
+    }
+
+    pub(crate) fn shape_table_revision(&self) -> u64 {
+        self.shape_table_revision
+    }
+
+    pub(crate) fn terrain_coord(&self) -> [i64; 2] {
+        self.terrain_coord
+    }
+
+    pub(crate) fn source_chunk_origin(&self) -> [i64; 2] {
+        self.source_chunk_origin
+    }
+
+    pub(crate) fn target_chunk(&self) -> [i64; 2] {
+        self.target_chunk
+    }
+
+    pub(crate) fn source_chunk_revision(&self) -> u64 {
+        self.source_chunk_revision
+    }
+
+    pub(crate) fn neighbour_chunk_revisions(&self) -> &[([i64; 2], Option<u64>)] {
+        &self.neighbour_chunk_revisions
+    }
+
+    pub(crate) fn capture(
+        epoch: &crate::voxel::VoxelWorldEpoch,
+        build_region: &crate::voxel::VoxelChunkRegion,
+        target_chunk: [i64; 2],
+    ) -> Option<Self> {
+        let source = epoch.region().source_chunk(target_chunk)?;
+        if !epoch.is_chunk_loaded(target_chunk) {
+            return None;
+        }
+
+        let neighbour_coords = [
+            [target_chunk[0].checked_sub(1)?, target_chunk[1]],
+            [target_chunk[0].checked_add(1)?, target_chunk[1]],
+            [target_chunk[0], target_chunk[1].checked_sub(1)?],
+            [target_chunk[0], target_chunk[1].checked_add(1)?],
+        ];
+        let neighbour_chunk_revisions = neighbour_coords
+            .into_iter()
+            .map(|coord| {
+                let revision = if let Some(chunk) = epoch.region().source_chunk(coord) {
+                    epoch
+                        .is_chunk_loaded(coord)
+                        .then_some(chunk.chunk_revision())
+                } else {
+                    build_region
+                        .boundary_chunks()
+                        .find(|chunk| chunk.chunk_coord == coord)
+                        .map(|chunk| chunk.chunk_revision())
+                };
+                (coord, revision)
+            })
+            .collect();
+
+        Some(Self {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            shape_table_revision: epoch.shape_table_revision(),
+            terrain_coord: build_region.terrain_coord,
+            source_chunk_origin: build_region.source_chunk_origin,
+            dimension_bounds: build_region.dimension_bounds,
+            target_chunk,
+            source_chunk_revision: source.chunk_revision(),
+            neighbour_chunk_revisions,
+            product_identity: None,
+        })
+    }
+
+    fn from_product_identity(
+        product_identity: VoxelChunkProductIdentity,
+    ) -> Option<Self> {
+        let owner = product_identity.owner.as_ref()?;
+        Some(Self {
+            world_id: owner.world_id.clone(),
+            world_revision: owner.world_revision,
+            shape_table_revision: owner.shape_table_revision,
+            terrain_coord: product_identity.source_region.terrain_coord,
+            source_chunk_origin: product_identity.source_region.source_chunk_origin,
+            dimension_bounds: product_identity.source_region.dimension_bounds,
+            target_chunk: product_identity.source_chunk_coord,
+            source_chunk_revision: product_identity.source_chunk_revision,
+            neighbour_chunk_revisions: product_identity
+                .cardinal_neighbors
+                .iter()
+                .map(|neighbor| (neighbor.chunk_coord, neighbor.chunk_revision))
+                .collect(),
+            product_identity: Some(product_identity),
+        })
+    }
+
+    /// Captures the exact revision-aware identity that render and both collider builders use.
+    /// Callers processing multiple chunks in one immutable snapshot should precompute
+    /// `VoxelProductOwnerRevision` once and use this method rather than re-fingerprinting the
+    /// complete 64-chunk owner region for every target.
+    fn capture_with_product_revision(
+        owner_revision: &VoxelProductOwnerRevision,
+        build_region: &crate::voxel::VoxelChunkRegion,
+        target_chunk: [i64; 2],
+    ) -> Option<Self> {
+        let mut identities = voxel_state_cache::build_voxel_product_identities(
+            build_region,
+            Some(target_chunk),
+            Some(owner_revision),
+        )
+        .ok()?;
+        Self::from_product_identity(identities.remove(&target_chunk)?)
+    }
+
+    /// Uses a source-region fingerprint that has already been validated once for a
+    /// multi-chunk scheduler pass; only target and cardinal content fingerprints are computed
+    /// for each individual key.
+    fn capture_with_validated_product_revision(
+        owner_revision: &VoxelProductOwnerRevision,
+        build_region: &crate::voxel::VoxelChunkRegion,
+        target_chunk: [i64; 2],
+    ) -> Option<Self> {
+        let mut identities =
+            voxel_state_cache::build_voxel_product_identities_for_validated_owner_revision(
+                build_region,
+                Some(target_chunk),
+                owner_revision,
+            )
+            .ok()?;
+        Self::from_product_identity(identities.remove(&target_chunk)?)
+    }
+
+    fn capture_with_products(
+        epoch: &crate::voxel::VoxelWorldEpoch,
+        build_region: &crate::voxel::VoxelChunkRegion,
+        target_chunk: [i64; 2],
+        terrain_origin_absolute: DVec3,
+    ) -> Option<Self> {
+        let owner_revision = voxel_state_cache::voxel_product_owner_revision(
+            epoch,
+            terrain_origin_absolute,
+        )
+        .ok()?;
+        Self::capture_with_product_revision(&owner_revision, build_region, target_chunk)
+    }
+}
+
+/// The production completion gate shared by async rebuild installation and its regressions.
+/// Re-capture every geometry input from the current immutable owner epoch; comparing a task's
+/// captured identity to itself would not detect owner publication while mesh/collider work ran.
+fn voxel_chunk_rebuild_result_is_current(
+    requested: &VoxelChunkBuildIdentity,
+    expected_root_entity: Entity,
+    loaded_root_entity: Option<Entity>,
+    current_epoch: &crate::voxel::VoxelWorldEpoch,
+    current_build_region: &crate::voxel::VoxelChunkRegion,
+) -> bool {
+    loaded_root_entity == Some(expected_root_entity)
+        && VoxelChunkBuildIdentity::capture(
+            current_epoch,
+            current_build_region,
+            requested.target_chunk,
+        )
+        .is_some_and(|current| &current == requested)
+}
+
+#[derive(Clone)]
+struct VoxelRegionBuildSnapshot {
+    root_entity: Entity,
+    owner_epoch: Arc<crate::voxel::VoxelWorldEpoch>,
+    build_region: crate::voxel::VoxelChunkRegion,
+    registry: BlockStateRegistry,
+}
+
+#[derive(Clone)]
+struct VoxelChunkBuildRequest {
+    snapshot: Arc<VoxelRegionBuildSnapshot>,
+    identity: VoxelChunkBuildIdentity,
+}
+
+struct VoxelChunkRebuildTask {
+    request: VoxelChunkBuildRequest,
+    task: Task<Result<VoxelBuildOutput, String>>,
+}
+
+#[derive(Clone, Default)]
+struct VoxelChunkInstalledChildren {
+    collision_entities: Vec<Entity>,
+    render_entities: Vec<Entity>,
+    render_meshes: Vec<Handle<Mesh>>,
+    render_identity: Option<VoxelChunkBuildIdentity>,
+    collision_identity: Option<VoxelChunkBuildIdentity>,
+}
+
+/// A region is collision-ready only when every *currently loaded* owned source chunk has a
+/// matching render/collider identity from the current global geometry frame. The rebuild
+/// scheduler has already revalidated each local target/cardinal content key before marking it
+/// Current; this aggregate gate checks completeness without re-fingerprinting all 64 chunks
+/// after every individual install. Empty source chunks are valid when their identity is present.
+fn voxel_region_collision_products_ready(
+    owner_epoch: &crate::voxel::VoxelWorldEpoch,
+    build_region: &crate::voxel::VoxelChunkRegion,
+    terrain_origin_absolute: DVec3,
+    installed_chunks: &BTreeMap<[i64; 2], VoxelChunkInstalledChildren>,
+) -> bool {
+    let geometry_owner = match voxel_state_cache::voxel_product_geometry_owner_identity(
+        owner_epoch,
+        terrain_origin_absolute,
+    ) {
+        Ok(owner) => owner,
+        Err(_) => return false,
+    };
+    if build_region.terrain_coord != owner_epoch.region().terrain_coord
+        || build_region.source_chunk_origin != owner_epoch.region().source_chunk_origin
+        || build_region.dimension_bounds != owner_epoch.region().dimension_bounds
+        || geometry_owner.source_region.terrain_coord != build_region.terrain_coord
+        || geometry_owner.source_region.source_chunk_origin != build_region.source_chunk_origin
+        || geometry_owner.source_region.dimension_bounds != build_region.dimension_bounds
+    {
+        return false;
+    }
+    let loaded_chunk_count = owner_epoch
+        .region()
+        .source_chunks()
+        .filter(|chunk| owner_epoch.is_chunk_loaded(chunk.chunk_coord))
+        .count();
+    if loaded_chunk_count == 0 || installed_chunks.len() != loaded_chunk_count {
+        return false;
+    }
+    owner_epoch
+        .region()
+        .source_chunks()
+        .filter(|chunk| owner_epoch.is_chunk_loaded(chunk.chunk_coord))
+        .all(|source_chunk| {
+            let coord = source_chunk.chunk_coord;
+            let Some(installed) = installed_chunks.get(&coord) else {
+                return false;
+            };
+            let (Some(render), Some(collision)) =
+                (installed.render_identity.as_ref(), installed.collision_identity.as_ref())
+            else {
+                return false;
+            };
+            let Some(product_identity) = render.product_identity.as_ref() else {
+                return false;
+            };
+            render == collision
+                && render.target_chunk == coord
+                && product_identity.source_chunk_coord == coord
+                && product_identity.owner.as_ref() == Some(&geometry_owner)
+                && product_identity.source_region == geometry_owner.source_region
+        })
+}
+
+fn voxel_terrain_origin_absolute(terrain_coord: [i64; 2], grid: GridSpec) -> DVec3 {
+    let origin = grid.origin_absolute_world_units();
+    let cell_size = grid.cell_size_world_units();
+    DVec3::new(
+        origin.x + terrain_coord[0] as f64 * CHUNK_CELLS as f64 * cell_size,
+        0.0,
+        origin.z + terrain_coord[1] as f64 * CHUNK_CELLS as f64 * cell_size,
+    )
+}
+
+/// Constructs the initial immutable owner used by both the terrain installer and an initial
+/// generation worker. Sharing this constructor keeps the worker's product epoch identical to
+/// the owner that will become authoritative after the generated region is installed.
+fn create_initial_terrain_voxel_owner(
+    world_id: String,
+    world_revision: u64,
+    region: &crate::voxel::VoxelChunkRegion,
+    registry: BlockStateRegistry,
+    edit_ledger_revision: u64,
+) -> Result<VoxelWorldOwner, String> {
+    let shape_table = CollisionShapeTable::from_registry(&registry)?;
+    let initial_origin = BlockPosition {
+        x: region.source_chunk_origin[0]
+            .checked_mul(SOURCE_CHUNK_EDGE)
+            .ok_or_else(|| "terrain owner initial rebase X coordinate overflows".to_owned())?,
+        y: region.dimension_bounds.min_y,
+        z: region.source_chunk_origin[1]
+            .checked_mul(SOURCE_CHUNK_EDGE)
+            .ok_or_else(|| "terrain owner initial rebase Z coordinate overflows".to_owned())?,
+    };
+    VoxelWorldOwner::new_with_edit_ledger_revision(
+        world_id,
+        world_revision,
+        region.clone(),
+        registry,
+        shape_table,
+        BTreeSet::new(),
+        initial_origin,
+        edit_ledger_revision,
+    )
+}
+
+/// Externally readable coherence state for one source chunk's installed render/collider pair.
+/// A stale render may remain as a visual fallback, but a non-current collider is invalidated;
+/// targeting and spawn readiness remain gated until both product identities match desired input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VoxelChunkProductStatus {
+    WaitingForOwner,
+    Current {
+        identity: VoxelChunkBuildIdentity,
+    },
+    Rebuilding {
+        desired: VoxelChunkBuildIdentity,
+        render_identity: Option<VoxelChunkBuildIdentity>,
+        collision_identity: Option<VoxelChunkBuildIdentity>,
+        attempts: u8,
+    },
+    Degraded {
+        desired: VoxelChunkBuildIdentity,
+        render_identity: Option<VoxelChunkBuildIdentity>,
+        collision_identity: Option<VoxelChunkBuildIdentity>,
+        attempts: u8,
+        terminal: bool,
+        last_error: String,
+    },
+}
+
+impl VoxelChunkProductStatus {
+    pub(crate) fn is_current(&self) -> bool {
+        matches!(self, Self::Current { .. })
+    }
+
+    pub(crate) fn is_terminal(&self) -> bool {
+        matches!(self, Self::Degraded { terminal: true, .. })
+    }
+
+    pub(crate) fn desired_identity(&self) -> Option<&VoxelChunkBuildIdentity> {
+        match self {
+            Self::Current { identity } => Some(identity),
+            Self::Rebuilding { desired, .. } | Self::Degraded { desired, .. } => Some(desired),
+            Self::WaitingForOwner => None,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct VoxelChunkProductRegistry {
+    by_source_chunk: BTreeMap<([i64; 2], [i64; 2]), VoxelChunkProductStatus>,
+}
+
+impl VoxelChunkProductRegistry {
+    pub(crate) fn status_for(
+        &self,
+        region_origin: [i64; 2],
+        source_chunk: [i64; 2],
+    ) -> Option<&VoxelChunkProductStatus> {
+        self.by_source_chunk.get(&(region_origin, source_chunk))
+    }
+
+    /// Tests product readiness for an integer source-chunk coordinate. Euclidean division is
+    /// essential at negative world coordinates and avoids round-tripping chunk IDs through f64.
+    pub(crate) fn source_chunk_is_current(&self, source_chunk: [i64; 2]) -> bool {
+        let region_origin = [
+            source_chunk[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            source_chunk[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        ];
+        self.status_for(region_origin, source_chunk)
+            .is_some_and(VoxelChunkProductStatus::is_current)
+    }
+
+    /// Tests exact per-source-chunk product readiness at an absolute position. This is used by
+    /// the player controller to prevent entering a streamed chunk whose authoritative collider
+    /// is absent or rebuilding; region-wide readiness is intentionally more conservative.
+    pub(crate) fn source_chunk_is_current_at(&self, position: DVec3, grid: GridSpec) -> bool {
+        let Ok(cell) = grid.world_to_cell(position) else {
+            return false;
+        };
+        self.source_chunk_is_current([
+            cell.x.div_euclid(SOURCE_CHUNK_EDGE),
+            cell.z.div_euclid(SOURCE_CHUNK_EDGE),
+        ])
+    }
+
+    fn set(
+        &mut self,
+        region_origin: [i64; 2],
+        source_chunk: [i64; 2],
+        status: VoxelChunkProductStatus,
+    ) {
+        self.by_source_chunk.insert((region_origin, source_chunk), status);
+    }
+
+    fn retain_regions(&mut self, live_regions: &BTreeSet<[i64; 2]>) {
+        self.by_source_chunk
+            .retain(|(region_origin, _), _| live_regions.contains(region_origin));
+    }
+
+    fn invalidate_source_and_cardinal_neighbors(
+        &mut self,
+        region_origin: [i64; 2],
+        changed_chunk: [i64; 2],
+    ) -> Vec<([i64; 2], [i64; 2])> {
+        let mut affected = BTreeSet::from([changed_chunk]);
+        for neighbour in [
+            [changed_chunk[0].checked_sub(1), Some(changed_chunk[1])],
+            [changed_chunk[0].checked_add(1), Some(changed_chunk[1])],
+            [Some(changed_chunk[0]), changed_chunk[1].checked_sub(1)],
+            [Some(changed_chunk[0]), changed_chunk[1].checked_add(1)],
+        ] {
+            if let (Some(x), Some(z)) = (neighbour[0], neighbour[1]) {
+                affected.insert([x, z]);
+            }
+        }
+        let mut invalidated = Vec::with_capacity(affected.len());
+        for source_chunk in affected {
+            let source_region = if source_chunk == changed_chunk {
+                region_origin
+            } else {
+                [
+                    source_chunk[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                        * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                    source_chunk[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                        * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                ]
+            };
+            self.set(
+                source_region,
+                source_chunk,
+                VoxelChunkProductStatus::WaitingForOwner,
+            );
+            invalidated.push((source_region, source_chunk));
+        }
+        invalidated
+    }
+
+    fn clear(&mut self) {
+        self.by_source_chunk.clear();
+    }
+}
+
+fn invalidate_region_collision_products(
+    root: &mut TerrainChunkRoot,
+    commands: &mut Commands,
+) {
+    for installed in root.voxel_chunks.values_mut() {
+        for entity in installed.collision_entities.drain(..) {
+            commands.entity(entity).despawn();
+        }
+        installed.collision_identity = None;
+    }
+    root.voxel_collision_ready = false;
+}
+
+fn disable_invalidated_voxel_colliders(
+    commands: &mut Commands,
+    roots: &mut Query<&mut TerrainChunkRoot>,
+    invalidated: &[([i64; 2], [i64; 2])],
+) {
+    if invalidated.is_empty() {
+        return;
+    }
+    for mut root in roots.iter_mut() {
+        let Some(region) = root.data.voxel_region.as_ref() else {
+            continue;
+        };
+        let region_origin = region.source_chunk_origin;
+        let affected_chunks = invalidated
+            .iter()
+            .filter_map(|(affected_region, source_chunk)| {
+                (*affected_region == region_origin).then_some(*source_chunk)
+            })
+            .collect::<Vec<_>>();
+        for source_chunk in affected_chunks {
+            let Some(installed) = root.voxel_chunks.get_mut(&source_chunk) else {
+                continue;
+            };
+            // Keep a stale render as a visible degraded fallback, but remove its collider
+            // immediately. Physics must never continue using collision built from old occupancy.
+            for entity in installed.collision_entities.drain(..) {
+                commands.entity(entity).despawn();
+            }
+            installed.collision_identity = None;
+        }
+        root.voxel_collision_ready = false;
+    }
+}
+
+#[derive(Clone)]
+struct VoxelChunkRebuildFailure {
+    identity: VoxelChunkBuildIdentity,
+    attempts: u8,
+    retry_after: Instant,
+    last_error: String,
+}
+
+const VOXEL_REBUILD_MAX_ATTEMPTS: u8 = 5;
+const VOXEL_REBUILD_RETRY_BASE: Duration = Duration::from_millis(200);
+
+fn record_voxel_rebuild_failure(
+    state: &mut TerrainStreamingState,
+    products: &mut VoxelChunkProductRegistry,
+    task_key: ([i64; 2], [i64; 2]),
+    identity: VoxelChunkBuildIdentity,
+    error: String,
+) {
+    let previous_attempts = state
+        .rebuild_failed
+        .get(&task_key)
+        .filter(|failure| failure.identity == identity)
+        .map_or(0, |failure| failure.attempts);
+    let attempts = previous_attempts.saturating_add(1).min(VOXEL_REBUILD_MAX_ATTEMPTS);
+    let exponent = u32::from(attempts.saturating_sub(1)).min(4);
+    let delay = Duration::from_millis(
+        VOXEL_REBUILD_RETRY_BASE
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64
+            * (1_u64 << exponent),
+    );
+    let retry_after = Instant::now() + delay;
+    let terminal = attempts >= VOXEL_REBUILD_MAX_ATTEMPTS;
+
+    let (render_identity, collision_identity) = products
+        .status_for(task_key.0, task_key.1)
+        .map(|status| match status {
+            VoxelChunkProductStatus::Current { identity } => {
+                (Some(identity.clone()), Some(identity.clone()))
+            }
+            VoxelChunkProductStatus::Rebuilding {
+                render_identity,
+                collision_identity,
+                ..
+            }
+            | VoxelChunkProductStatus::Degraded {
+                render_identity,
+                collision_identity,
+                ..
+            } => (render_identity.clone(), collision_identity.clone()),
+            VoxelChunkProductStatus::WaitingForOwner => (None, None),
+        })
+        .unwrap_or((None, None));
+
+    state.rebuild_failed.insert(
+        task_key,
+        VoxelChunkRebuildFailure {
+            identity: identity.clone(),
+            attempts,
+            retry_after,
+            last_error: error.clone(),
+        },
+    );
+    products.set(
+        task_key.0,
+        task_key.1,
+        VoxelChunkProductStatus::Degraded {
+            desired: identity,
+            render_identity,
+            collision_identity,
+            attempts,
+            terminal,
+            last_error: error,
+        },
+    );
+}
 
 #[derive(Component)]
-struct TerrainChunkRoot {
+pub(crate) struct TerrainChunkRoot {
     coord: [i64; 2],
     data: TerrainChunkData,
-    surface_entities: Vec<Entity>,
-    block_revision: u64,
+    voxel_chunks: BTreeMap<[i64; 2], VoxelChunkInstalledChildren>,
+    voxel_collision_ready: bool,
+    voxel_registry: Option<BlockStateRegistry>,
+    voxel_spawn_bounds: Option<crate::voxel::DimensionBounds>,
+    voxel_spawn_columns: Vec<VoxelSpawnColumn>,
+}
+
+impl TerrainChunkRoot {
+    /// Resolve feet from the canonical occupied voxel columns owned by this region.
+    pub(crate) fn find_voxel_spawn_position(
+        &self,
+        preferred_absolute: DVec3,
+        capsule_radius_m: f32,
+        capsule_height_m: f32,
+        clearance_m: f64,
+        grid: GridSpec,
+    ) -> Option<DVec3> {
+        let bounds = self.voxel_spawn_bounds?;
+        if !preferred_absolute.is_finite()
+            || !capsule_radius_m.is_finite()
+            || capsule_radius_m <= 0.0
+            || capsule_radius_m >= 0.5
+            || !capsule_height_m.is_finite()
+            || capsule_height_m <= 0.0
+            || !clearance_m.is_finite()
+            || clearance_m < 0.0
+        {
+            return None;
+        }
+
+        let min_y = f64::from(bounds.min_y);
+        let max_y = f64::from(bounds.max_y_exclusive);
+        const MAX_SPAWN_HORIZONTAL_OFFSET_M: f64 = 32.0;
+        self.voxel_spawn_columns
+            .iter()
+            .filter_map(|column| {
+                let cell_size = grid.cell_size_world_units();
+                // Spawn columns are already in absolute world-zero block coordinates.
+                let feet = DVec3::new(
+                    (column.block_x as f64 + 0.5) * cell_size,
+                    f64::from(column.top_solid_y) + 1.0 + clearance_m,
+                    (column.block_z as f64 + 0.5) * cell_size,
+                );
+                let horizontal_distance_squared = (feet.x - preferred_absolute.x).powi(2)
+                    + (feet.z - preferred_absolute.z).powi(2);
+                (horizontal_distance_squared <= MAX_SPAWN_HORIZONTAL_OFFSET_M.powi(2)
+                    && feet.y >= min_y
+                    && feet.y + f64::from(capsule_height_m) < max_y)
+                    .then_some(feet)
+            })
+            .min_by(|left, right| {
+                let left_distance = (left.x - preferred_absolute.x).powi(2)
+                    + (left.z - preferred_absolute.z).powi(2);
+                let right_distance = (right.x - preferred_absolute.x).powi(2)
+                    + (right.z - preferred_absolute.z).powi(2);
+                left_distance
+                    .total_cmp(&right_distance)
+                    .then_with(|| left.x.total_cmp(&right.x))
+                    .then_with(|| left.z.total_cmp(&right.z))
+                    .then_with(|| left.y.total_cmp(&right.y))
+            })
+    }
+
+    pub(crate) fn coord(&self) -> [i64; 2] {
+        self.coord
+    }
+
+    pub(crate) fn voxel_dimension_bounds(&self) -> Option<crate::voxel::DimensionBounds> {
+        self.voxel_spawn_bounds
+    }
+
+    pub(crate) fn voxel_collision_ready(&self) -> bool {
+        self.voxel_collision_ready
+    }
+
+    pub(crate) fn covers_world_position(&self, position: DVec3, grid: GridSpec) -> bool {
+        let Ok(cell) = grid.world_to_cell(position) else {
+            return false;
+        };
+        [
+            cell.x.div_euclid(CHUNK_CELLS),
+            cell.z.div_euclid(CHUNK_CELLS),
+        ] == self.coord
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_terrain_chunk_root(coord: [i64; 2]) -> TerrainChunkRoot {
+    let start_cell = [
+        coord[0]
+            .checked_mul(CHUNK_CELLS)
+            .expect("test terrain chunk X coordinate must fit"),
+        coord[1]
+            .checked_mul(CHUNK_CELLS)
+            .expect("test terrain chunk Z coordinate must fit"),
+    ];
+    TerrainChunkRoot {
+        coord,
+        data: TerrainChunkData {
+            coord,
+            start_cell,
+            voxel_region: None,
+        },
+        voxel_chunks: BTreeMap::new(),
+        voxel_collision_ready: false,
+        voxel_registry: None,
+        voxel_spawn_bounds: None,
+        voxel_spawn_columns: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_terrain_chunk_root_with_voxel_spawn(
+    coord: [i64; 2],
+    bounds: crate::voxel::DimensionBounds,
+    columns: &[(i64, i64, i32)],
+) -> TerrainChunkRoot {
+    let mut root = test_terrain_chunk_root(coord);
+    root.voxel_spawn_bounds = Some(bounds);
+    root.voxel_spawn_columns = columns
+        .iter()
+        .map(|&(block_x, block_z, top_solid_y)| VoxelSpawnColumn {
+            block_x,
+            block_z,
+            top_solid_y,
+        })
+        .collect();
+    root
 }
 
 #[derive(Clone, Debug)]
 struct TerrainConfigFingerprint {
     world_id: String,
     generation: WorldGeneration,
+    dimension: Option<WorldDimension>,
     grid: GridSpec,
 }
 
 impl TerrainConfigFingerprint {
-    fn new(world_id: &str, generation: &WorldGeneration, grid: GridSpec) -> Self {
+    fn new(
+        world_id: &str,
+        generation: &WorldGeneration,
+        dimension: Option<WorldDimension>,
+        grid: GridSpec,
+    ) -> Self {
         Self {
             world_id: world_id.to_owned(),
             generation: generation.clone(),
+            dimension,
             grid,
         }
     }
 
-    fn matches(&self, world_id: &str, generation: &WorldGeneration, grid: GridSpec) -> bool {
-        self.world_id == world_id && self.generation.eq(generation) && self.grid == grid
+    fn matches(
+        &self,
+        world_id: &str,
+        generation: &WorldGeneration,
+        dimension: Option<WorldDimension>,
+        grid: GridSpec,
+    ) -> bool {
+        self.world_id == world_id
+            && self.generation.eq(generation)
+            && self.dimension == dimension
+            && self.grid == grid
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VoxelGenerationOwnerChunkIdentity {
+    source_chunk_coord: [i64; 2],
+    owner_region_origin: [i64; 2],
+    owner_present: bool,
+    owner_world_revision: Option<u64>,
+    owner_shape_table_revision: Option<u64>,
+    owner_edit_ledger_revision: Option<u64>,
+    owner_dimension_bounds: Option<crate::voxel::DimensionBounds>,
+    owner_chunk_loaded: bool,
+    owner_chunk_revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VoxelGenerationSnapshotIdentity {
+    world_id: String,
+    world_revision: u64,
+    terrain_coord: [i64; 2],
+    source_chunk_origin: [i64; 2],
+    dimension_bounds: crate::voxel::DimensionBounds,
+    edit_ledger_revision: u64,
+    /// The exact 64 owned chunks and 32 cardinal halo chunks observed at dispatch.
+    /// This records owner presence, availability and content revisions without pinning
+    /// unrelated owner-epoch changes.
+    owner_chunks: Vec<VoxelGenerationOwnerChunkIdentity>,
+}
+
+fn capture_voxel_generation_snapshot_identity(
+    world_id: &str,
+    world_revision: u64,
+    terrain_coord: [i64; 2],
+    dimension_bounds: crate::voxel::DimensionBounds,
+    edit_ledger_revision: u64,
+    owner_runtime: &TerrainVoxelOwnerRuntime,
+) -> Result<VoxelGenerationSnapshotIdentity, String> {
+    let edge = SOURCE_CHUNKS_PER_TERRAIN_REGION;
+    let start_x = terrain_coord[0]
+        .checked_mul(edge)
+        .ok_or_else(|| "voxel generation source X origin overflowed".to_owned())?;
+    let start_z = terrain_coord[1]
+        .checked_mul(edge)
+        .ok_or_else(|| "voxel generation source Z origin overflowed".to_owned())?;
+    let end_x = start_x
+        .checked_add(edge)
+        .ok_or_else(|| "voxel generation source X extent overflowed".to_owned())?;
+    let end_z = start_z
+        .checked_add(edge)
+        .ok_or_else(|| "voxel generation source Z extent overflowed".to_owned())?;
+    let min_x = start_x
+        .checked_sub(1)
+        .ok_or_else(|| "voxel generation west halo coordinate overflowed".to_owned())?;
+    let min_z = start_z
+        .checked_sub(1)
+        .ok_or_else(|| "voxel generation north halo coordinate overflowed".to_owned())?;
+
+    let mut source_chunks = BTreeSet::new();
+    for chunk_z in start_z..end_z {
+        for chunk_x in start_x..end_x {
+            source_chunks.insert([chunk_x, chunk_z]);
+        }
+    }
+    for offset in 0..edge {
+        let x = start_x
+            .checked_add(offset)
+            .ok_or_else(|| "voxel generation cardinal halo X coordinate overflowed".to_owned())?;
+        let z = start_z
+            .checked_add(offset)
+            .ok_or_else(|| "voxel generation cardinal halo Z coordinate overflowed".to_owned())?;
+        source_chunks.insert([min_x, z]);
+        source_chunks.insert([end_x, z]);
+        source_chunks.insert([x, min_z]);
+        source_chunks.insert([x, end_z]);
+    }
+
+    // Read each target/cardinal owner epoch once. Diagonal owners are deliberately excluded.
+    let mut owner_epochs: BTreeMap<
+        [i64; 2],
+        Option<Arc<crate::voxel::VoxelWorldEpoch>>,
+    > = BTreeMap::new();
+    let mut owner_chunks = Vec::with_capacity(source_chunks.len());
+    for source_chunk_coord in source_chunks {
+        let owner_region_origin = [
+            source_chunk_coord[0].div_euclid(edge) * edge,
+            source_chunk_coord[1].div_euclid(edge) * edge,
+        ];
+        if !owner_epochs.contains_key(&owner_region_origin) {
+            let epoch = match owner_runtime.by_region.get(&owner_region_origin) {
+                Some(owner) => Some(owner.read_epoch()?),
+                None => None,
+            };
+            owner_epochs.insert(owner_region_origin, epoch);
+        }
+
+        let owner_epoch = owner_epochs
+            .get(&owner_region_origin)
+            .expect("owner epoch cache entry was inserted");
+        let Some(epoch) = owner_epoch.as_deref() else {
+            owner_chunks.push(VoxelGenerationOwnerChunkIdentity {
+                source_chunk_coord,
+                owner_region_origin,
+                owner_present: false,
+                owner_world_revision: None,
+                owner_shape_table_revision: None,
+                owner_edit_ledger_revision: None,
+                owner_dimension_bounds: None,
+                owner_chunk_loaded: false,
+                owner_chunk_revision: None,
+            });
+            continue;
+        };
+
+        if epoch.world_id() != world_id {
+            return Err(format!(
+                "voxel generation boundary owner {:?} belongs to world '{}', expected '{}'",
+                owner_region_origin,
+                epoch.world_id(),
+                world_id
+            ));
+        }
+        if epoch.world_revision() != world_revision {
+            return Err(format!(
+                "voxel generation boundary owner {:?} has world revision {}, expected {}",
+                owner_region_origin,
+                epoch.world_revision(),
+                world_revision
+            ));
+        }
+        if epoch.region().dimension_bounds != dimension_bounds {
+            return Err(format!(
+                "voxel generation boundary owner {:?} has dimension {:?}, expected {:?}",
+                owner_region_origin,
+                epoch.region().dimension_bounds,
+                dimension_bounds
+            ));
+        }
+        let chunk = epoch.region().source_chunk(source_chunk_coord);
+        owner_chunks.push(VoxelGenerationOwnerChunkIdentity {
+            source_chunk_coord,
+            owner_region_origin,
+            owner_present: true,
+            owner_world_revision: Some(epoch.world_revision()),
+            owner_shape_table_revision: Some(epoch.shape_table_revision()),
+            owner_edit_ledger_revision: Some(epoch.edit_ledger_revision()),
+            owner_dimension_bounds: Some(epoch.region().dimension_bounds),
+            owner_chunk_loaded: epoch.is_chunk_loaded(source_chunk_coord),
+            owner_chunk_revision: chunk.map(|chunk| chunk.chunk_revision()),
+        });
+    }
+
+    Ok(VoxelGenerationSnapshotIdentity {
+        world_id: world_id.to_owned(),
+        world_revision,
+        terrain_coord,
+        source_chunk_origin: [start_x, start_z],
+        dimension_bounds,
+        edit_ledger_revision,
+        owner_chunks,
+    })
+}
+
+/// Replaces only the captured live-owner halo entries while preserving all generated fallback
+/// halo chunks for cardinal regions that are not currently loaded.
+fn merge_voxel_generation_boundary_overrides(
+    generated_region: crate::voxel::VoxelChunkRegion,
+    overrides: impl IntoIterator<Item = crate::voxel::VoxelChunk>,
+) -> Result<crate::voxel::VoxelChunkRegion, String> {
+    let mut boundary = generated_region
+        .boundary_chunks()
+        .map(|chunk| (chunk.chunk_coord, chunk.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for chunk in overrides {
+        boundary.insert(chunk.chunk_coord, chunk);
+    }
+    generated_region.with_boundary_chunks(boundary.into_values())
+}
+
+/// Captures loaded cardinal owner chunks so initial region meshing uses the same live halo
+/// authority as later source-chunk rebuilds. The matching snapshot identity is checked again
+/// after the worker completes and immediately before installation.
+fn capture_voxel_generation_boundary_overrides(
+    world_id: &str,
+    world_revision: u64,
+    terrain_coord: [i64; 2],
+    dimension_bounds: crate::voxel::DimensionBounds,
+    owner_runtime: &TerrainVoxelOwnerRuntime,
+) -> Result<Vec<crate::voxel::VoxelChunk>, String> {
+    let edge = SOURCE_CHUNKS_PER_TERRAIN_REGION;
+    let start_x = terrain_coord[0]
+        .checked_mul(edge)
+        .ok_or_else(|| "voxel generation halo X origin overflowed".to_owned())?;
+    let start_z = terrain_coord[1]
+        .checked_mul(edge)
+        .ok_or_else(|| "voxel generation halo Z origin overflowed".to_owned())?;
+    let end_x = start_x
+        .checked_add(edge)
+        .ok_or_else(|| "voxel generation halo X extent overflowed".to_owned())?;
+    let end_z = start_z
+        .checked_add(edge)
+        .ok_or_else(|| "voxel generation halo Z extent overflowed".to_owned())?;
+    let min_x = start_x
+        .checked_sub(1)
+        .ok_or_else(|| "voxel generation west halo coordinate overflowed".to_owned())?;
+    let min_z = start_z
+        .checked_sub(1)
+        .ok_or_else(|| "voxel generation north halo coordinate overflowed".to_owned())?;
+    let mut boundary_coords = BTreeSet::new();
+    for offset in 0..edge {
+        let x = start_x
+            .checked_add(offset)
+            .ok_or_else(|| "voxel generation halo X coordinate overflowed".to_owned())?;
+        let z = start_z
+            .checked_add(offset)
+            .ok_or_else(|| "voxel generation halo Z coordinate overflowed".to_owned())?;
+        boundary_coords.insert([min_x, z]);
+        boundary_coords.insert([end_x, z]);
+        boundary_coords.insert([x, min_z]);
+        boundary_coords.insert([x, end_z]);
+    }
+
+    let mut owner_epochs: BTreeMap<
+        [i64; 2],
+        Option<Arc<crate::voxel::VoxelWorldEpoch>>,
+    > = BTreeMap::new();
+    let mut overrides = Vec::with_capacity(boundary_coords.len());
+    for coord in boundary_coords {
+        let owner_region_origin = [
+            coord[0].div_euclid(edge) * edge,
+            coord[1].div_euclid(edge) * edge,
+        ];
+        if !owner_epochs.contains_key(&owner_region_origin) {
+            let epoch = match owner_runtime.by_region.get(&owner_region_origin) {
+                Some(owner) => Some(owner.read_epoch()?),
+                None => None,
+            };
+            owner_epochs.insert(owner_region_origin, epoch);
+        }
+        let Some(epoch) = owner_epochs
+            .get(&owner_region_origin)
+            .expect("owner epoch cache entry was inserted")
+            .as_deref()
+        else {
+            continue;
+        };
+        if epoch.world_id() != world_id {
+            return Err(format!(
+                "voxel generation halo owner {:?} belongs to world '{}', expected '{}'",
+                owner_region_origin,
+                epoch.world_id(),
+                world_id
+            ));
+        }
+        if epoch.world_revision() != world_revision {
+            return Err(format!(
+                "voxel generation halo owner {:?} has world revision {}, expected {}",
+                owner_region_origin,
+                epoch.world_revision(),
+                world_revision
+            ));
+        }
+        if epoch.region().dimension_bounds != dimension_bounds {
+            return Err(format!(
+                "voxel generation halo owner {:?} has dimension {:?}, expected {:?}",
+                owner_region_origin,
+                epoch.region().dimension_bounds,
+                dimension_bounds
+            ));
+        }
+        if !epoch.is_chunk_loaded(coord) {
+            continue;
+        }
+        if let Some(chunk) = epoch.region().source_chunk(coord) {
+            overrides.push(chunk.clone());
+        }
+    }
+    Ok(overrides)
+}
+
+/// A generation result is installable only when both the world-wide authored overlay cursor
+/// and every target/cardinal owner input still equal the immutable dispatch identity.
+fn voxel_generation_snapshot_is_current(
+    requested: &VoxelGenerationSnapshotIdentity,
+    world_id: &str,
+    world_revision: u64,
+    ledger: &VoxelEditLedger,
+    owner_runtime: &TerrainVoxelOwnerRuntime,
+) -> Result<bool, String> {
+    if requested.world_id != world_id || requested.world_revision != world_revision {
+        return Ok(false);
+    }
+    let ledger_revision = ledger.revision_for_world(world_id);
+    if requested.edit_ledger_revision != ledger_revision {
+        return Ok(false);
+    }
+    let current = capture_voxel_generation_snapshot_identity(
+        world_id,
+        world_revision,
+        requested.terrain_coord,
+        requested.dimension_bounds,
+        ledger_revision,
+        owner_runtime,
+    )?;
+    Ok(current == *requested)
+}
+
+#[derive(Clone)]
+struct VoxelGenerationRetryState {
+    attempts: u8,
+    retry_after: Instant,
+    last_error: String,
+}
+
+const VOXEL_GENERATION_MAX_STALE_RETRIES: u8 = 5;
+
+fn record_stale_voxel_generation(
+    state: &mut TerrainStreamingState,
+    coord: [i64; 2],
+    reason: String,
+) {
+    let attempts = state
+        .generation_retry
+        .get(&coord)
+        .map_or(0, |retry| retry.attempts)
+        .saturating_add(1)
+        .min(VOXEL_GENERATION_MAX_STALE_RETRIES);
+    let exponent = u32::from(attempts.saturating_sub(1)).min(4);
+    let delay = Duration::from_millis(200_u64.saturating_mul(1_u64 << exponent));
+    let terminal = attempts >= VOXEL_GENERATION_MAX_STALE_RETRIES;
+    state.generation_retry.insert(
+        coord,
+        VoxelGenerationRetryState {
+            attempts,
+            retry_after: Instant::now() + delay,
+            last_error: reason.clone(),
+        },
+    );
+    if terminal {
+        state.failed.insert(coord);
+        error!(
+            "[VOXEL GENERATION] region {coord:?} reached the bounded stale-snapshot retry limit ({attempts}); region remains uninstalled: {reason}"
+        );
+    } else {
+        warn!(
+            "[VOXEL GENERATION] rejected stale region {coord:?} snapshot (attempt {attempts}/{VOXEL_GENERATION_MAX_STALE_RETRIES}); retry scheduled in {} ms: {reason}",
+            delay.as_millis()
+        );
+    }
+}
+
+struct GeneratedTerrainChunk {
+    data: TerrainChunkData,
+    voxel_build: VoxelBuildOutput,
+    owner_epoch: Arc<crate::voxel::VoxelWorldEpoch>,
+    snapshot_identity: VoxelGenerationSnapshotIdentity,
+}
+
+struct VoxelChunkBuildOutput {
+    /// The exact shared identity returned by the render and both collider builders.
+    product_identity: VoxelChunkProductIdentity,
+    render_meshes: Vec<(String, Mesh)>,
+    collider: Option<Collider>,
+    partial_collider: Option<Collider>,
+    partial_collider_box_count: usize,
+    spawn_columns: Vec<VoxelSpawnColumn>,
+    collision_vertex_count: usize,
+    block_count: usize,
+    visible_face_count: usize,
+}
+
+struct VoxelBuildOutput {
+    chunks: BTreeMap<[i64; 2], VoxelChunkBuildOutput>,
+    block_count: usize,
+    visible_face_count: usize,
+    collision_vertex_count: usize,
+    partial_collider_box_count: usize,
+    meshing_elapsed: Duration,
+    collision_elapsed: Duration,
 }
 
 #[derive(Resource, Default)]
 struct TerrainStreamingState {
     fingerprint: Option<TerrainConfigFingerprint>,
-    pending: HashMap<[i64; 2], Task<Result<TerrainChunkData, String>>>,
-    ready: VecDeque<TerrainChunkData>,
+    world_revision: u64,
+    /// Terminal latch: no new world identity may reuse an exhausted revision.
+    world_revision_exhausted: bool,
+    pending: HashMap<[i64; 2], Task<Result<GeneratedTerrainChunk, String>>>,
+    ready: VecDeque<GeneratedTerrainChunk>,
+    rebuild_pending: HashMap<([i64; 2], [i64; 2]), VoxelChunkRebuildTask>,
+    rebuild_failed: HashMap<([i64; 2], [i64; 2]), VoxelChunkRebuildFailure>,
+    generation_retry: HashMap<[i64; 2], VoxelGenerationRetryState>,
     loaded: HashMap<[i64; 2], Entity>,
     failed: HashSet<[i64; 2]>,
 }
 
-#[derive(Resource, Default)]
-struct TerrainWaterMaterial(Option<Handle<StandardMaterial>>);
+impl TerrainStreamingState {
+    /// Advance to a fresh world identity, permanently latching when the counter is exhausted.
+    fn advance_world_revision(&mut self) -> bool {
+        if self.world_revision_exhausted {
+            return false;
+        }
+        let Some(next_revision) = self.world_revision.checked_add(1) else {
+            self.world_revision_exhausted = true;
+            return false;
+        };
+        self.world_revision = next_revision;
+        true
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct VoxelInteractionSettings {
+    /// Maximum block-targeting distance in metres.
+    pub reach_distance_m: f64,
+    /// Hard bound on cells visited by one camera ray.
+    pub max_cells_per_raycast: usize,
+}
+
+impl Default for VoxelInteractionSettings {
+    fn default() -> Self {
+        Self {
+            reach_distance_m: 6.0,
+            max_cells_per_raycast: 128,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum VoxelInteractionTargetStatus {
+    #[default]
+    Inactive,
+    OwnerUnavailable {
+        source_chunk_origin: [i64; 2],
+    },
+    Raycast(BlockRaycastResult),
+    Error(String),
+}
+
+#[derive(Resource, Clone, Debug, Default)]
+pub(crate) struct VoxelInteractionTarget {
+    pub status: VoxelInteractionTargetStatus,
+    pub world_id: Option<String>,
+    pub owner_epoch_sequence: Option<u64>,
+}
 
 #[derive(Resource, Default)]
-struct TerrainPlantMaterial(Option<Handle<StandardMaterial>>);
+struct TerrainVoxelOwnerRuntime {
+    by_region: BTreeMap<[i64; 2], Arc<VoxelWorldOwner>>,
+    active_owner: Option<Arc<VoxelWorldOwner>>,
+    /// Avoid rechecking immutable, already-published voxel source chunks on every Update.
+    published_regions: BTreeMap<[i64; 2], (Entity, u64)>,
+}
+
+impl TerrainVoxelOwnerRuntime {
+    /// Capture the source owner and only its four cardinal neighbors as one revision-coherent set.
+    ///
+    /// Every available owner publication read lock is acquired in the same address order as
+    /// cross-owner writers, and all epoch Arcs are cloned before any guard is released. The
+    /// captured set is then checked for map-key/world identity and common world, dimension,
+    /// registry, and edit-ledger revisions. Missing cardinal owners remain unavailable.
+    fn capture_behavior_neighborhood_snapshot_set(
+        &self,
+        ledger: &VoxelEditLedger,
+        source_scope: &crate::voxel::BlockBehaviorOwnerScope,
+    ) -> Result<(
+        Arc<crate::voxel::VoxelWorldEpoch>,
+        crate::voxel::BlockBehaviorNeighborhoodSnapshotSet,
+    ), String> {
+        let source_origin = source_scope.source_chunk_origin();
+        let world_id = source_scope.world_id();
+        let expected_ledger_revision = ledger.revision_for_world(world_id);
+        let edge = SOURCE_CHUNKS_PER_TERRAIN_REGION;
+
+        let source_owner = self
+            .by_region
+            .get(&source_origin)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "behavior source owner region {source_origin:?} is not currently loaded"
+                )
+            })?;
+        let mut owner_handles = BTreeMap::from([(source_origin, source_owner)]);
+        for neighbor_origin in [
+            source_origin[0].checked_sub(edge).map(|x| [x, source_origin[1]]),
+            source_origin[0].checked_add(edge).map(|x| [x, source_origin[1]]),
+            source_origin[1].checked_sub(edge).map(|z| [source_origin[0], z]),
+            source_origin[1].checked_add(edge).map(|z| [source_origin[0], z]),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(owner) = self.by_region.get(&neighbor_origin) {
+                owner_handles.insert(neighbor_origin, Arc::clone(owner));
+            }
+        }
+
+        let owner_refs = owner_handles.values().map(Arc::as_ref).collect::<Vec<_>>();
+        let owner_epochs = VoxelWorldOwner::read_epochs_consistently(&owner_refs)?;
+        let captured_epochs = owner_handles
+            .keys()
+            .copied()
+            .zip(owner_epochs)
+            .collect::<BTreeMap<_, _>>();
+        for (origin, epoch) in &captured_epochs {
+            if epoch.world_id() != world_id
+                || epoch.region().source_chunk_origin != *origin
+            {
+                return Err(format!(
+                    "behavior owner handle at {origin:?} no longer matches world '{world_id}' and its region key"
+                ));
+            }
+            if epoch.edit_ledger_revision() != expected_ledger_revision {
+                return Err(format!(
+                    "behavior owner {origin:?} has edit-ledger revision {}, current world ledger is {}",
+                    epoch.edit_ledger_revision(),
+                    expected_ledger_revision
+                ));
+            }
+        }
+
+        let source_epoch = captured_epochs
+            .get(&source_origin)
+            .cloned()
+            .ok_or_else(|| "behavior capture lost its source owner epoch".to_owned())?;
+        let source_world_revision = source_epoch.world_revision();
+        let source_dimension_bounds = source_epoch.region().dimension_bounds;
+        let source_registry_fingerprint =
+            source_epoch.shape_table().registry_fingerprint();
+
+        for (origin, epoch) in &captured_epochs {
+            if epoch.world_revision() != source_world_revision
+                || epoch.region().dimension_bounds != source_dimension_bounds
+                || epoch.shape_table().registry_fingerprint() != source_registry_fingerprint
+            {
+                return Err(format!(
+                    "behavior owner {origin:?} is not coherent with source world revision, dimension, and block registry"
+                ));
+            }
+        }
+
+        if ledger.revision_for_world(world_id) != expected_ledger_revision {
+            return Err(
+                "world edit ledger changed during behavior neighborhood snapshot capture"
+                    .to_owned(),
+            );
+        }
+
+        let neighbor_epochs = captured_epochs
+            .iter()
+            .filter(|(origin, _)| **origin != source_origin)
+            .map(|(_, epoch)| Arc::clone(epoch));
+        let snapshots = crate::voxel::BlockBehaviorNeighborhoodSnapshotSet::new(
+            source_scope.clone(),
+            Arc::clone(&source_epoch),
+            neighbor_epochs,
+        )?;
+        Ok((source_epoch, snapshots))
+    }
+}
 
 #[derive(Resource, Default)]
-struct TerrainIceMaterial(Option<Handle<StandardMaterial>>);
+struct VoxelCatalogueRuntime {
+    loaded: bool,
+    catalogue: Option<crate::voxel::LoadedBlockCatalogue>,
+    error: Option<String>,
+}
 
 #[derive(Resource, Default)]
-struct TerrainVegetationMaterials {
-    cutout: HashMap<String, (Handle<StandardMaterial>, Handle<StandardMaterial>)>,
+struct VoxelItemCatalogueRuntime {
+    loaded: bool,
+    registry: Option<crate::voxel::VoxelItemRegistry>,
+    loot_registry: Option<crate::voxel::VoxelLootRegistry>,
+    error: Option<String>,
+    active_world_id: Option<String>,
+    inventory_valid: bool,
+}
+
+const VOXEL_HOTBAR_SLOT_COUNT: usize = 9;
+
+#[derive(Component)]
+struct VoxelHotbarHudText;
+
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+struct VoxelHotbar {
+    slots: Vec<BlockStateKey>,
+    selected_slot: usize,
+}
+
+impl VoxelHotbar {
+    fn populate_from_catalogue(&mut self, catalogue: &crate::voxel::LoadedBlockCatalogue) {
+        self.slots = build_voxel_hotbar_slots(&catalogue.ordered_entries, &catalogue.registry);
+        self.selected_slot = 0;
+    }
+
+    fn selected_state(&self) -> Option<&BlockStateKey> {
+        self.slots.get(self.selected_slot)
+    }
+
+    fn select_slot(&mut self, slot: usize) -> bool {
+        if slot >= self.slots.len() {
+            return false;
+        }
+        self.selected_slot = slot;
+        true
+    }
+}
+
+/// Builds deterministic creative slots from catalogue order, excluding semantic or visual
+/// entries that the current canonical terrain renderer cannot safely install.
+fn build_voxel_hotbar_slots(
+    entries: &[crate::voxel::CatalogueEntry],
+    registry: &BlockStateRegistry,
+) -> Vec<BlockStateKey> {
+    entries
+        .iter()
+        .filter(|entry| entry.status == crate::voxel::MappingStatus::Available)
+        .filter_map(|entry| {
+            let raw_state = BlockStateKey::simple(&entry.block_id).ok()?;
+            let state = registry.canonicalize(&raw_state).ok()?;
+            let definition = registry.definition(&state.block_id)?;
+            let capabilities = &definition.capabilities;
+            (!state.is_air()
+                && capabilities.interactions.placeable
+                && capabilities.render_class == crate::voxel::RenderClass::Opaque
+                && capabilities.model.geometry.is_rendered())
+            .then_some(state)
+        })
+        .take(VOXEL_HOTBAR_SLOT_COUNT)
+        .collect()
+}
+
+fn spawn_voxel_hotbar_hud(mut commands: Commands) {
+    commands.spawn((
+        VoxelHotbarHudText,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            bottom: Val::Px(24.0),
+            width: Val::Px(720.0),
+            margin: UiRect::left(Val::Px(-360.0)),
+            padding: UiRect::all(Val::Px(10.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.025, 0.035, 0.045, 0.82)),
+        Text::new("Loading voxel catalogue..."),
+        TextFont {
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Visibility::Hidden,
+    ));
+}
+
+fn sync_voxel_hotbar_hud(
+    hotbar: Res<VoxelHotbar>,
+    inventory: Res<crate::voxel::VoxelInventory>,
+    mining_session: Res<crate::voxel::VoxelMiningSession>,
+    mode: Res<State<AppMode>>,
+    menu: Res<crate::ui::MenuState>,
+    console: Res<crate::console::ConsoleState>,
+    mut last_content: Local<Option<String>>,
+    mut hud: Query<(&mut Text, &mut Visibility), With<VoxelHotbarHudText>>,
+) {
+    let Ok((mut label, mut visibility)) = hud.single_mut() else {
+        return;
+    };
+    let should_show = *mode.get() == AppMode::Simulation && !menu.visible && !console.open;
+    *visibility = if should_show {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+
+    let slots = if hotbar.slots.is_empty() {
+        "No placeable opaque catalogue blocks".to_owned()
+    } else {
+        hotbar
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(slot, state)| {
+                if slot == hotbar.selected_slot {
+                    format!("[{}:{}]", slot + 1, state.block_id.path())
+                } else {
+                    format!(" {}:{} ", slot + 1, state.block_id.path())
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("   ")
+    };
+    let selected_item = inventory.selected_stack().map_or_else(
+        || "Empty hand".to_owned(),
+        |stack| format!("{} ×{}", stack.item_id.path(), stack.count),
+    );
+    let mining = if mining_session.progress() > 0.0 {
+        format!("Mining {:.0}%", mining_session.progress() * 100.0)
+    } else {
+        "Hold LMB to mine".to_owned()
+    };
+    let content = format!("1–9 select  |  {selected_item}  |  {mining}  |  RMB place\n{slots}");
+    if last_content.as_ref() == Some(&content) {
+        return;
+    }
+    *last_content = Some(content.clone());
+    *label = Text::new(content);
 }
 
 pub struct TerrainPlugin;
@@ -83,97 +1512,384 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TerrainStreamingState>()
-            .init_resource::<TerrainWaterMaterial>()
-            .init_resource::<TerrainPlantMaterial>()
-            .init_resource::<TerrainIceMaterial>()
-            .init_resource::<TerrainVegetationMaterials>()
+            .init_resource::<VoxelCatalogueRuntime>()
+            .init_resource::<VoxelItemCatalogueRuntime>()
+            .init_resource::<crate::voxel::VoxelInventory>()
+            .init_resource::<crate::voxel::VoxelMiningSession>()
+            .init_resource::<VoxelHotbar>()
+            .add_systems(
+                Startup,
+                (load_voxel_block_catalogue, spawn_voxel_hotbar_hud),
+            )
+            .init_resource::<VoxelChunkEventFeed>()
+            .init_resource::<VoxelChunkReadStore>()
+            .init_resource::<TerrainVoxelOwnerRuntime>()
+            .init_resource::<crate::voxel::BlockBehaviorScheduler>()
+            .init_resource::<crate::voxel::BlockBehaviorOwnerEventCursor>()
+            .init_resource::<VoxelChunkProductRegistry>()
+            .init_resource::<VoxelEditLedger>()
+            .init_resource::<VoxelInteractionSettings>()
+            .init_resource::<VoxelInteractionTarget>()
             .add_systems(
                 Update,
-                (stream_terrain_chunks, refresh_terrain_surfaces)
+                (
+                    sync_voxel_item_catalogue,
+                    stream_terrain_chunks,
+                    sync_voxel_chunk_read_views,
+                    rebuild_voxel_region_snapshots,
+                    update_voxel_interaction_target,
+                    handle_voxel_interaction_input,
+                    sync_voxel_hotbar_hud,
+                    draw_voxel_interaction_highlight,
+                )
                     .chain()
                     .after(crate::camera::CameraUpdateSet)
                     .after(crate::world::ChunkStreamingUpdateSet)
-                    .after(crate::blocks::BlockUpdateSet),
+                    .after(crate::blocks::BlockUpdateSet)
+                    .in_set(TerrainStreamingUpdateSet),
             );
     }
 }
 
-pub(crate) fn sample_surface_height(
-    config: &RuntimeConfig,
-    world_x: f64,
-    world_z: f64,
-) -> Option<f64> {
-    let generation = config.world.generation.as_ref()?;
-    generation::sample_surface_height(generation, world_x, world_z)
-}
-
-pub(crate) fn sample_surface_block_id(
-    config: &RuntimeConfig,
-    world_x: f64,
-    world_z: f64,
-    excavation_depth_m: f32,
-    cell_size_m: f64,
-) -> Option<String> {
-    let generation = config.world.generation.as_ref()?;
-    generation::sample_surface_block_id(
-        generation,
-        world_x,
-        world_z,
-        excavation_depth_m,
-        cell_size_m,
-    )
-}
-
-/// The chunk stream requires several independent Bevy resources and query sets.
-#[allow(clippy::too_many_arguments)]
-fn stream_terrain_chunks(
-    mode: Res<State<AppMode>>,
+fn sync_voxel_item_catalogue(
     config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    origin: Res<WorldOrigin>,
-    camera: Query<&Transform, With<FreeFlyCamera>>,
-    block_world: Res<BlockWorld>,
-    block_materials: Res<BlockMaterials>,
-    mut state: ResMut<TerrainStreamingState>,
-    mut water_material: ResMut<TerrainWaterMaterial>,
-    mut plant_material: ResMut<TerrainPlantMaterial>,
-    mut ice_material: ResMut<TerrainIceMaterial>,
-    mut vegetation_materials: ResMut<TerrainVegetationMaterials>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut standard_materials: ResMut<Assets<StandardMaterial>>,
-    roots: Query<(Entity, &TerrainChunkRoot)>,
+    world_state: Res<crate::persistence::WorldStateFile>,
+    mut runtime: ResMut<VoxelItemCatalogueRuntime>,
+    mut inventory: ResMut<crate::voxel::VoxelInventory>,
 ) {
-    if *mode.get() != AppMode::Simulation {
+    if !runtime.loaded {
+        runtime.loaded = true;
+        let path = config.paths.data_dir.join("voxel_item_catalogue.json");
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                let message = format!(
+                    "could not read production voxel item catalogue {}: {error}",
+                    path.display()
+                );
+                warn!("{message}; voxel item mutations remain disabled");
+                runtime.error = Some(message);
+                String::new()
+            }
+        };
+        if !source.is_empty() {
+            match crate::voxel::VoxelItemRegistry::from_json(
+                &source,
+                crate::voxel::VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+            ) {
+                Ok(registry) => {
+                    info!(
+                        "[VOXEL ITEMS] loaded {} canonical item identities and {} enchantments for Minecraft {} (items blob {}, materials blob {}, enchantments blob {})",
+                        registry.len(),
+                        registry.enchantment_count(),
+                        registry.target_version(),
+                        registry.source_item_blob_sha1(),
+                        registry.source_materials_blob_sha1(),
+                        registry.source_enchantments_blob_sha1()
+                    );
+                    let loot_path = config.paths.data_dir.join("voxel_loot_catalogue.json");
+                    match std::fs::read_to_string(&loot_path) {
+                        Ok(loot_source) => match crate::voxel::VoxelLootRegistry::from_json(
+                            &loot_source,
+                            crate::voxel::VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+                            &registry,
+                        ) {
+                            Ok(loot) => {
+                                info!(
+                                    "[VOXEL LOOT] loaded {} block loot tables for Minecraft {} ({} deterministic tables admitted; remainder blocked)",
+                                    loot.len(),
+                                    loot.target_version(),
+                                    loot.supported_count()
+                                );
+                                runtime.loot_registry = Some(loot);
+                            }
+                            Err(error) => {
+                                let message = format!("production voxel loot catalogue validation failed: {error}");
+                                error!("{message}; survival mining remains disabled");
+                                runtime.error = Some(message);
+                            }
+                        },
+                        Err(error) => {
+                            let message = format!(
+                                "could not read production voxel loot catalogue {}: {error}",
+                                loot_path.display()
+                            );
+                            error!("{message}; survival mining remains disabled");
+                            runtime.error = Some(message);
+                        }
+                    }
+                    runtime.registry = Some(registry);
+                }
+                Err(error) => {
+                    let message = format!("production voxel item catalogue validation failed: {error}");
+                    error!("{message}; numeric source IDs are not admitted as runtime item handles");
+                    runtime.error = Some(message);
+                }
+            }
+        }
+    }
+
+    let world_changed = runtime.active_world_id.as_deref() != Some(world_state.world_id.as_str())
+        || world_state.is_changed();
+    if !world_changed {
         return;
     }
+
+    // The world-state resource is the authoritative source when selecting or restoring a world.
+    // Copy even when registry validation fails so a fail-closed runtime never drops persisted data.
+    *inventory = world_state.voxel_inventory.clone();
+    runtime.active_world_id = Some(world_state.world_id.clone());
+    runtime.inventory_valid = false;
+    if let Some(registry) = runtime.registry.as_ref() {
+        match inventory.validate(registry) {
+            Ok(()) => {
+                runtime.inventory_valid = true;
+                info!(
+                    "[VOXEL ITEMS] restored {} inventory slots for world '{}'",
+                    inventory.slots().len(),
+                    world_state.world_id
+                );
+            }
+            Err(error) => {
+                let message = format!(
+                    "saved voxel inventory for world '{}' failed item-registry validation: {error}",
+                    world_state.world_id
+                );
+                error!("{message}; inventory is preserved but unavailable for gameplay");
+                runtime.error = Some(message);
+            }
+        }
+    }
+}
+
+fn load_voxel_block_catalogue(
+    config: Res<RuntimeConfig>,
+    mut runtime: ResMut<VoxelCatalogueRuntime>,
+    mut hotbar: ResMut<VoxelHotbar>,
+) {
+    if runtime.loaded {
+        return;
+    }
+    runtime.loaded = true;
+    let path = config.paths.data_dir.join("voxel_block_catalogue.json");
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => {
+            let message = format!(
+                "could not read production voxel catalogue {}: {error}",
+                path.display()
+            );
+            warn!(
+                "{message}; VoxelTerrain chunks will fail closed rather than use fallback geometry"
+            );
+            runtime.error = Some(message);
+            return;
+        }
+    };
+    let context = crate::voxel::CatalogueLoadContext {
+        project_root: config.paths.project_root.clone(),
+        data_root: config.paths.data_dir.clone(),
+        project_materials: &config.blocks,
+        assets_root: &config.paths.assets_dir,
+    };
+    match crate::voxel::load_block_catalogue(&source, context) {
+        Ok(catalogue) => {
+            let mut counts = [0_usize; 5];
+            for entry in &catalogue.ordered_entries {
+                let index = match entry.status {
+                    crate::voxel::MappingStatus::Available => 0,
+                    crate::voxel::MappingStatus::LocalOnly => 1,
+                    crate::voxel::MappingStatus::Unresolved => 2,
+                    crate::voxel::MappingStatus::Incompatible => 3,
+                    crate::voxel::MappingStatus::Unsupported => 4,
+                };
+                counts[index] += 1;
+            }
+            info!(
+                "Loaded voxel catalogue '{}' schema v{}: available={}, local_only={}, unresolved={}, incompatible={}, unsupported={}; registered semantic states={}",
+                catalogue.catalogue_id,
+                crate::voxel::VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION,
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+                counts[4],
+                catalogue.registry.definitions().count()
+            );
+            hotbar.populate_from_catalogue(&catalogue);
+            info!(
+                "[VOXEL HOTBAR] populated {} transient creative slots from available placeable opaque catalogue entries: {}",
+                hotbar.slots.len(),
+                hotbar
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .map(|(index, state)| format!("{}={}", index + 1, state.block_id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            runtime.catalogue = Some(catalogue);
+        }
+        Err(error) => {
+            let message = format!("production voxel catalogue validation failed: {error}");
+            error!("{message}; no block mapping was registered");
+            runtime.error = Some(message);
+        }
+    }
+}
+
+pub(crate) const TERRAIN_REGION_EDGE_CELLS: i64 = CHUNK_CELLS;
+
+#[derive(SystemParam)]
+struct TerrainStreamingSystemParams<'w, 's> {
+    mode: Res<'w, State<AppMode>>,
+    config: Res<'w, RuntimeConfig>,
+    grid: Res<'w, GridSpec>,
+    origin: Res<'w, WorldOrigin>,
+    camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
+    spawn_coordinator: ResMut<'w, WorldSpawnCoordinator>,
+    block_materials: Res<'w, BlockMaterials>,
+    voxel_catalogue: Res<'w, VoxelCatalogueRuntime>,
+    voxel_edit_ledger: Res<'w, VoxelEditLedger>,
+    owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
+    product_registry: ResMut<'w, VoxelChunkProductRegistry>,
+    state: ResMut<'w, TerrainStreamingState>,
+    voxel_events: ResMut<'w, VoxelChunkEventFeed>,
+    voxel_store: ResMut<'w, VoxelChunkReadStore>,
+    commands: Commands<'w, 's>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    roots: Query<'w, 's, (Entity, &'static TerrainChunkRoot)>,
+}
+
+fn stream_terrain_chunks(
+    params: TerrainStreamingSystemParams,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
+    let TerrainStreamingSystemParams {
+        mode,
+        config,
+        grid,
+        origin,
+        camera,
+        mut spawn_coordinator,
+        block_materials,
+        voxel_catalogue,
+        voxel_edit_ledger,
+        owner_runtime,
+        mut product_registry,
+        mut state,
+        mut voxel_events,
+        mut voxel_store,
+        mut commands,
+        mut meshes,
+        roots,
+    } = params;
+    let _performance_timer = performance_timer.start("terrain.stream_terrain_chunks");
+    if *mode.get() != AppMode::Simulation || state.world_revision_exhausted {
+        return;
+    }
+
     let Some(generation) = config.world.generation.as_ref() else {
-        clear_terrain(&mut state, &mut commands, &roots);
+        unload_voxel_views_for_loaded_terrain(
+            &config.world.id,
+            state.world_revision,
+            &state,
+            &roots,
+            &mut voxel_store,
+            &mut voxel_events,
+        );
+        clear_terrain(&mut state, &mut commands, &roots, &mut product_registry);
         return;
     };
-    let Some(parameters) = TerrainParameters::from_generation(generation) else {
-        clear_terrain(&mut state, &mut commands, &roots);
+    let WorldGeneration::VoxelTerrain { settings } = generation else {
+        error!(
+            "World '{}' does not use the supported canonical VoxelTerrain generation mode",
+            config.world.id
+        );
+        unload_voxel_views_for_loaded_terrain(
+            &config.world.id,
+            state.world_revision,
+            &state,
+            &roots,
+            &mut voxel_store,
+            &mut voxel_events,
+        );
+        clear_terrain(&mut state, &mut commands, &roots, &mut product_registry);
+        return;
+    };
+    let Some(parameters) =
+        TerrainParameters::from_generation_with_dimension(generation, config.world.dimension)
+    else {
+        error!(
+            "VoxelTerrain world '{}' has no valid world-owned dimension bounds",
+            config.world.id
+        );
+        unload_voxel_views_for_loaded_terrain(
+            &config.world.id,
+            state.world_revision,
+            &state,
+            &roots,
+            &mut voxel_store,
+            &mut voxel_events,
+        );
+        clear_terrain(&mut state, &mut commands, &roots, &mut product_registry);
         return;
     };
 
-    // Generated meshes, queued results, worker tasks, and failed-coordinate cache entries
-    // are valid only for the exact world-generation recipe and absolute grid they sampled.
-    // Compare against an owned snapshot without cloning the recipe on every Update; clone only
-    // when a changed configuration requires invalidation.
-    if state
-        .fingerprint
-        .as_ref()
-        .is_none_or(|current| !current.matches(&config.world.id, generation, *grid))
-    {
-        clear_terrain(&mut state, &mut commands, &roots);
+    if state.fingerprint.as_ref().is_none_or(|current| {
+        !current.matches(&config.world.id, generation, config.world.dimension, *grid)
+    }) {
+        let previous_world_id = state
+            .fingerprint
+            .as_ref()
+            .map_or(config.world.id.as_str(), |fingerprint| {
+                fingerprint.world_id.as_str()
+            });
+        unload_voxel_views_for_loaded_terrain(
+            previous_world_id,
+            state.world_revision,
+            &state,
+            &roots,
+            &mut voxel_store,
+            &mut voxel_events,
+        );
+        clear_terrain(&mut state, &mut commands, &roots, &mut product_registry);
+        if !state.advance_world_revision() {
+            error!(
+                "VoxelTerrain world '{}' exhausted its world revision identity space; streaming is disabled until process restart",
+                config.world.id
+            );
+            return;
+        }
         state.fingerprint = Some(TerrainConfigFingerprint::new(
             &config.world.id,
             generation,
+            config.world.dimension,
             *grid,
         ));
     }
 
-    let camera_local = camera.iter().next().map_or_else(
+    let Some(catalogue) = voxel_catalogue.catalogue.as_ref() else {
+        error!(
+            "VoxelTerrain world '{}' cannot stream because its production voxel catalogue is unavailable: {:?}",
+            config.world.id, voxel_catalogue.error
+        );
+        return;
+    };
+    if !catalogue.ordered_entries.iter().any(|entry| {
+        entry.block_id == settings.block_id
+            && entry.status == crate::voxel::MappingStatus::Available
+    }) {
+        error!(
+            "VoxelTerrain block '{}' has no validated available catalogue mapping",
+            settings.block_id
+        );
+        return;
+    }
+    let worker_context = (config.as_ref().clone(), catalogue.registry.clone());
+
+    let camera_transform = camera.iter().next();
+    let camera_local = camera_transform.map_or_else(
         || {
             (DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from)) - origin.0)
                 .as_vec3()
@@ -181,34 +1897,53 @@ fn stream_terrain_chunks(
         |transform| transform.translation,
     );
     let camera_absolute = origin.0 + camera_local.as_dvec3();
+    let camera_absolute = spawn_coordinator
+        .stream_focus(camera_absolute)
+        .unwrap_or(camera_absolute);
+
     let Ok(camera_cell) = grid.world_to_cell(camera_absolute) else {
         return;
     };
-    let center_chunk = [
+    let center_region = [
         camera_cell.x.div_euclid(CHUNK_CELLS),
         camera_cell.z.div_euclid(CHUNK_CELLS),
     ];
-    let load_radius = i64::from(config.engine.streaming.load_radius_chunks);
-    let unload_radius = i64::from(config.engine.streaming.unload_radius_chunks);
-    let chunk_world_size = CHUNK_CELLS as f64 * grid.cell_size_world_units();
+    let load_radius = i64::from(config.engine.streaming.voxel_region_load_radius);
+    let unload_radius = i64::from(config.engine.streaming.voxel_region_unload_radius);
+    let region_world_size = CHUNK_CELLS as f64 * grid.cell_size_world_units();
 
-    // Unload outside the hysteresis radius. Child render meshes are removed with their root.
+    // Unload regions outside the configured residency hysteresis radius.
     let unload = state
         .loaded
         .iter()
         .filter_map(|(coord, entity)| {
             let distance =
                 horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, *coord, *grid);
-            (distance > unload_radius as f64 * chunk_world_size).then_some((*coord, *entity))
+            (distance > unload_radius as f64 * region_world_size).then_some((*coord, *entity))
         })
         .collect::<Vec<_>>();
     for (coord, entity) in unload {
+        if let Ok((_, root)) = roots.get(entity)
+            && let Some(region) = root.data.voxel_region.as_ref()
+        {
+            voxel_store.publish_region_unloaded(
+                &config.world.id,
+                state.world_revision,
+                region,
+                &mut voxel_events,
+            );
+            state
+                .rebuild_pending
+                .retain(|(origin, _), _| origin != &region.source_chunk_origin);
+            state
+                .rebuild_failed
+                .retain(|(origin, _), _| origin != &region.source_chunk_origin);
+        }
         commands.entity(entity).despawn();
         state.loaded.remove(&coord);
     }
 
-    // Poll background jobs. Workers return only deterministic terrain data; ECS entities,
-    // render assets and collision meshes are created on the main thread after residency checks.
+    // Collect only completed worker tasks; Update never waits for a region build.
     let mut completed = Vec::new();
     for (coord, task) in &mut state.pending {
         if let Some(result) = block_on(poll_once(task)) {
@@ -218,10 +1953,30 @@ fn stream_terrain_chunks(
     for (coord, result) in completed {
         state.pending.remove(&coord);
         match result {
-            Ok(data) => state.ready.push_back(data),
+            Ok(generated) => {
+                match voxel_generation_snapshot_is_current(
+                    &generated.snapshot_identity,
+                    &config.world.id,
+                    state.world_revision,
+                    &voxel_edit_ledger,
+                    &owner_runtime,
+                ) {
+                    Ok(true) => state.ready.push_back(generated),
+                    Ok(false) => record_stale_voxel_generation(
+                        &mut state,
+                        coord,
+                        "overlay cursor or target/cardinal owner inputs changed while the generation worker ran".to_owned(),
+                    ),
+                    Err(error) => record_stale_voxel_generation(
+                        &mut state,
+                        coord,
+                        format!("could not revalidate completed generation snapshot: {error}"),
+                    ),
+                }
+            }
             Err(error) => {
                 state.failed.insert(coord);
-                error!("Could not generate terrain chunk {:?}: {error}", coord);
+                error!("Could not generate VoxelTerrain region {coord:?}: {error}");
             }
         }
     }
@@ -229,22 +1984,36 @@ fn stream_terrain_chunks(
     let mut candidates = Vec::new();
     for dz in -load_radius..=load_radius {
         for dx in -load_radius..=load_radius {
-            let Some(x) = center_chunk[0].checked_add(dx) else {
+            let Some(x) = center_region[0].checked_add(dx) else {
                 continue;
             };
-            let Some(z) = center_chunk[1].checked_add(dz) else {
+            let Some(z) = center_region[1].checked_add(dz) else {
                 continue;
             };
             let coord = [x, z];
             let distance =
                 horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, coord, *grid);
-            if distance > load_radius as f64 * chunk_world_size
+            if distance > load_radius as f64 * region_world_size
                 || state.loaded.contains_key(&coord)
                 || state.pending.contains_key(&coord)
-                || state.ready.iter().any(|data| data.coord == coord)
+                || state
+                    .ready
+                    .iter()
+                    .any(|generated| generated.data.coord == coord)
                 || state.failed.contains(&coord)
+                || state
+                    .generation_retry
+                    .get(&coord)
+                    .is_some_and(|retry| Instant::now() < retry.retry_after)
             {
                 continue;
+            }
+            if let Some(retry) = state.generation_retry.get(&coord) {
+                info!(
+                    "[VOXEL GENERATION] retrying region {coord:?} after stale snapshot attempt {}: {}",
+                    retry.attempts,
+                    retry.last_error
+                );
             }
             candidates.push((distance, coord));
         }
@@ -255,16 +2024,148 @@ fn stream_terrain_chunks(
             .then_with(|| left.1.cmp(&right.1))
     });
 
-    let parallel_budget = config
-        .engine
-        .streaming
-        .max_parallel_chunk_loads
-        .saturating_sub(state.pending.len() as u32) as usize;
+    let parallel_limit = config.engine.streaming.max_parallel_voxel_region_builds;
+    let parallel_budget = parallel_limit.saturating_sub(state.pending.len() as u32) as usize;
     for (_, coord) in candidates.into_iter().take(parallel_budget) {
-        let grid = *grid;
+        let edit_snapshot = match voxel_edit_ledger.snapshot_region(&config.world.id, coord) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                state.failed.insert(coord);
+                error!("Could not snapshot player voxel edits for region {coord:?}: {error}");
+                continue;
+            }
+        };
+        let replayed_edit_count = edit_snapshot.edited_block_count();
+        let edit_ledger_revision = edit_snapshot.ledger_revision();
+        let snapshot_identity = match capture_voxel_generation_snapshot_identity(
+            &config.world.id,
+            state.world_revision,
+            coord,
+            parameters.dimension_bounds,
+            edit_ledger_revision,
+            &owner_runtime,
+        ) {
+            Ok(identity) => identity,
+            Err(error) => {
+                record_stale_voxel_generation(
+                    &mut state,
+                    coord,
+                    format!("could not capture target/cardinal owner identity at dispatch: {error}"),
+                );
+                continue;
+            }
+        };
+        let worker_boundary_overrides = match capture_voxel_generation_boundary_overrides(
+            &config.world.id,
+            state.world_revision,
+            coord,
+            parameters.dimension_bounds,
+            &owner_runtime,
+        ) {
+            Ok(overrides) => overrides,
+            Err(error) => {
+                record_stale_voxel_generation(
+                    &mut state,
+                    coord,
+                    format!("could not snapshot loaded cardinal owner chunks: {error}"),
+                );
+                continue;
+            }
+        };
+        let owner_halo_override_count = worker_boundary_overrides.len();
+        let worker_snapshot_identity = snapshot_identity.clone();
+        let worker_world_revision = state.world_revision;
         let task_parameters = parameters.owned_clone();
-        let task = AsyncComputeTaskPool::get()
-            .spawn(async move { generation::generate_chunk(coord, task_parameters, grid) });
+        let (worker_config, worker_registry) = worker_context.clone();
+        let task_grid = *grid;
+        let dispatch_origin = grid.origin_absolute_world_units();
+        let dispatch_cell_size = grid.cell_size_world_units();
+        let absolute_region_origin = DVec3::new(
+            dispatch_origin.x + coord[0] as f64 * CHUNK_CELLS as f64 * dispatch_cell_size,
+            0.0,
+            dispatch_origin.z + coord[1] as f64 * CHUNK_CELLS as f64 * dispatch_cell_size,
+        );
+        info!(
+            "[VOXEL DISPATCH] world='{}' region={coord:?} camera_absolute={camera_absolute:?} camera_local={camera_local:?} region_origin_absolute={absolute_region_origin:?} world_origin={:?} dimension={:?}",
+            config.world.id, origin.0, config.world.dimension
+        );
+
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let worker_started = Instant::now();
+            let mut data = generation::generate_chunk_with_edit_snapshot(
+                coord,
+                task_parameters,
+                task_grid,
+                &worker_registry,
+                edit_snapshot,
+            )?;
+            if !worker_boundary_overrides.is_empty() {
+                let generated_region = data
+                    .voxel_region
+                    .as_ref()
+                    .ok_or_else(|| {
+                        format!("VoxelTerrain worker returned no canonical region for {coord:?}")
+                    })?
+                    .clone();
+                data.voxel_region = Some(merge_voxel_generation_boundary_overrides(
+                    generated_region,
+                    worker_boundary_overrides,
+                )?);
+            }
+            if replayed_edit_count > 0 {
+                info!(
+                    "[VOXEL EDIT REPLAY] world='{}' region={coord:?} replayed_blocks={replayed_edit_count} ledger_revision={edit_ledger_revision}",
+                    worker_config.world.id
+                );
+            }
+            let region = data.voxel_region.as_ref().ok_or_else(|| {
+                format!("VoxelTerrain worker returned no canonical voxel region for {coord:?}")
+            })?;
+            // Build against the exact initial owner epoch that sync_voxel_chunk_read_views
+            // will construct after installation. This binds registry, shape table, world and
+            // overlay cursor before any render/collider products are accepted.
+            let worker_owner = create_initial_terrain_voxel_owner(
+                worker_config.world.id.clone(),
+                worker_world_revision,
+                region,
+                worker_registry.clone(),
+                edit_ledger_revision,
+            )?;
+            let worker_owner_epoch = worker_owner.read_epoch()?;
+
+            let voxel_build = build_voxel_region_output(
+                region,
+                &worker_registry,
+                &worker_config,
+                &worker_owner_epoch,
+                absolute_region_origin,
+                None,
+            )?;
+            if voxel_build.chunks.values().all(|chunk| chunk.spawn_columns.is_empty()) {
+                warn!(
+                    "[VOXEL SPAWN] region {coord:?} contains no full-cube occupied columns suitable for player support"
+                );
+            }
+
+            info!(
+                "[VOXEL WORKER COMPLETE] region={coord:?} owner_halo_overrides={owner_halo_override_count} occupied_blocks={} visible_faces={} render_meshes={} spawn_columns={} collision_vertices={} partial_boxes={} mesh_ms={:.2} collision_ms={:.2} total_ms={:.2}",
+                voxel_build.block_count,
+                voxel_build.visible_face_count,
+                voxel_build.chunks.values().map(|chunk| chunk.render_meshes.len()).sum::<usize>(),
+                voxel_build.chunks.values().map(|chunk| chunk.spawn_columns.len()).sum::<usize>(),
+                voxel_build.collision_vertex_count,
+                voxel_build.partial_collider_box_count,
+                voxel_build.meshing_elapsed.as_secs_f64() * 1000.0,
+                voxel_build.collision_elapsed.as_secs_f64() * 1000.0,
+                worker_started.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(GeneratedTerrainChunk {
+                data,
+                voxel_build,
+                owner_epoch: worker_owner_epoch,
+                snapshot_identity: worker_snapshot_identity,
+            })
+        });
         state.pending.insert(coord, task);
     }
 
@@ -272,323 +2173,225 @@ fn stream_terrain_chunks(
         return;
     }
 
-    // Build nearest ready chunks first and discard jobs which completed after the camera moved
-    // beyond the unload radius.
     let mut ready = state.ready.drain(..).collect::<Vec<_>>();
     ready.sort_by(|left, right| {
-        horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, left.coord, *grid)
+        horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, left.data.coord, *grid)
             .total_cmp(&horizontal_distance_to_chunk(
                 camera_absolute.x,
                 camera_absolute.z,
-                right.coord,
+                right.data.coord,
                 *grid,
             ))
-            .then_with(|| left.coord.cmp(&right.coord))
+            .then_with(|| left.data.coord.cmp(&right.data.coord))
     });
 
     let mut spawned = 0_u32;
-    for data in ready {
+    for generated in ready {
+        let GeneratedTerrainChunk {
+            data,
+            voxel_build,
+            owner_epoch,
+            snapshot_identity,
+        } = generated;
+        let coord = data.coord;
+        match voxel_generation_snapshot_is_current(
+            &snapshot_identity,
+            &config.world.id,
+            state.world_revision,
+            &voxel_edit_ledger,
+            &owner_runtime,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                record_stale_voxel_generation(
+                    &mut state,
+                    coord,
+                    "overlay cursor or target/cardinal owner inputs changed before initial region installation".to_owned(),
+                );
+                continue;
+            }
+            Err(error) => {
+                record_stale_voxel_generation(
+                    &mut state,
+                    coord,
+                    format!("could not revalidate initial region before installation: {error}"),
+                );
+                continue;
+            }
+        }
         let distance =
-            horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, data.coord, *grid);
-        if distance > unload_radius as f64 * chunk_world_size {
+            horizontal_distance_to_chunk(camera_absolute.x, camera_absolute.z, coord, *grid);
+        if distance > unload_radius as f64 * region_world_size {
             continue;
         }
         if spawned >= config.engine.streaming.max_chunk_spawns_per_frame {
-            state.ready.push_back(data);
+            state.ready.push_back(GeneratedTerrainChunk {
+                data,
+                voxel_build,
+                owner_epoch,
+                snapshot_identity,
+            });
             continue;
         }
 
-        let coord = data.coord;
-        let (minimum_height, maximum_height) = data.heights.iter().copied().fold(
-            (f32::INFINITY, f32::NEG_INFINITY),
-            |(minimum, maximum), height| (minimum.min(height), maximum.max(height)),
-        );
-        let (surface_meshes, collider_mesh) =
-            build_terrain_meshes(&data, &block_world, &config, *grid, &parameters);
-        let surface_group_count = surface_meshes.len();
-        let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
+        let install_started = Instant::now();
+        let region = data
+            .voxel_region
+            .as_ref()
+            .ok_or_else(|| format!("ready VoxelTerrain chunk {coord:?} lost its canonical region"));
+        let Ok(region) = region else {
+            state.failed.insert(coord);
+            continue;
+        };
+
+        if let Some((missing_key, _)) = voxel_build
+            .chunks
+            .values()
+            .flat_map(|chunk| chunk.render_meshes.iter())
+            .find(|(key, _)| !block_materials.materials.contains_key(key))
+        {
             state.failed.insert(coord);
             error!(
-                "Terrain chunk {:?} did not produce a valid collision mesh",
+                "VoxelTerrain chunk {:?} has no resolved StandardMaterial handle for '{missing_key}'",
                 coord
             );
             continue;
-        };
+        }
+
+        let voxel_registry = catalogue.registry.clone();
+        let voxel_spawn_bounds = Some(region.dimension_bounds);
+        let voxel_spawn_columns = voxel_build
+            .chunks
+            .values()
+            .flat_map(|chunk| chunk.spawn_columns.iter().copied())
+            .collect::<Vec<_>>();
+        let block_count = voxel_build.block_count;
+        let visible_face_count = voxel_build.visible_face_count;
+        let partial_collider_box_count = voxel_build.partial_collider_box_count;
 
         let start_x = grid.origin_absolute_world_units().x
             + data.start_cell[0] as f64 * grid.cell_size_world_units();
         let start_z = grid.origin_absolute_world_units().z
             + data.start_cell[1] as f64 * grid.cell_size_world_units();
-        let base_y = f64::from(parameters.base_height_m);
+        let root_local_translation = Vec3::new(
+            (start_x - origin.0.x) as f32,
+            -origin.0.y as f32,
+            (start_z - origin.0.z) as f32,
+        );
         let root = commands
             .spawn((
-                Name::new(format!("terrain:{}:{}", coord[0], coord[1])),
+                Name::new(format!("voxel-region:{}:{}", coord[0], coord[1])),
                 RigidBody::Static,
-                collider,
-                Transform::from_translation(Vec3::new(
-                    (start_x - origin.0.x) as f32,
-                    (base_y - origin.0.y) as f32,
-                    (start_z - origin.0.z) as f32,
-                )),
+                Visibility::default(),
+                Transform::from_translation(root_local_translation),
             ))
             .id();
 
-        let mut surface_entities = Vec::new();
-        for (block_id, mesh) in surface_meshes {
-            let Some(material) = block_materials.materials.get(&block_id) else {
-                continue;
-            };
-            let child = commands
-                .spawn((
-                    Name::new(format!("terrain:{}:{}:{block_id}", coord[0], coord[1])),
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material.clone()),
-                    Transform::default(),
-                    ChildOf(root),
-                ))
-                .id();
-            surface_entities.push(child);
-        }
+        let mut installed_chunks = BTreeMap::new();
+        let mut render_vertex_count = 0_usize;
+        for (source_coord, chunk_build) in voxel_build.chunks {
+            let installed_identity = VoxelChunkBuildIdentity::from_product_identity(
+                chunk_build.product_identity.clone(),
+            )
+            .expect("revision-aware terrain builders return owner-bound product identities");
+            let mut installed = VoxelChunkInstalledChildren::default();
 
-        // Lake plants are render-only features owned by the same generated terrain chunk.
-        // They do not enter BlockWorld or the static terrain collider.
-        if let Some(plant_mesh) = build_lake_surface_plant_mesh(
-            &data.lake_surface_features,
-            data.start_cell,
-            *grid,
-            base_y,
-        ) {
-            let material = if let Some(material) = &plant_material.0 {
-                material.clone()
-            } else {
-                let material = standard_materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.18, 0.43, 0.12),
-                    perceptual_roughness: 0.92,
-                    ..default()
-                });
-                plant_material.0 = Some(material.clone());
-                material
-            };
-            commands.spawn((
-                Name::new(format!("lake-plants:{}:{}", coord[0], coord[1])),
-                Mesh3d(meshes.add(plant_mesh)),
-                MeshMaterial3d(material),
-                Transform::default(),
-                ChildOf(root),
-            ));
-        }
+            if let Some(collider) = chunk_build.collider {
+                let child = commands
+                    .spawn((
+                        Name::new(format!(
+                            "terrain-voxel-full-collision:{}:{}:{}:{}",
+                            coord[0], coord[1], source_coord[0], source_coord[1]
+                        )),
+                        collider,
+                        Transform::default(),
+                        ChildOf(root),
+                    ))
+                    .id();
+                installed.collision_entities.push(child);
+            }
+            if let Some(collider) = chunk_build.partial_collider {
+                let child = commands
+                    .spawn((
+                        Name::new(format!(
+                            "terrain-voxel-partial-collision:{}:{}:{}:{}",
+                            coord[0], coord[1], source_coord[0], source_coord[1]
+                        )),
+                        collider,
+                        Transform::default(),
+                        ChildOf(root),
+                    ))
+                    .id();
+                installed.collision_entities.push(child);
+            }
 
-        // Ice is a render-only, opaque child. Its depth is visible as edge geometry, but it
-        // never mutates the one-interval water payload or enters the terrain collider.
-        if let Some(ice_mesh) = build_lake_ice_mesh(&data.lake_ice, data.start_cell, *grid, base_y)
-        {
-            let material = if let Some(material) = &ice_material.0 {
-                material.clone()
-            } else {
-                let material = standard_materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.64, 0.82, 0.92),
-                    metallic: 0.02,
-                    perceptual_roughness: 0.2,
-                    ..default()
-                });
-                ice_material.0 = Some(material.clone());
-                material
-            };
-            commands.spawn((
-                Name::new(format!("lake-ice:{}:{}", coord[0], coord[1])),
-                Mesh3d(meshes.add(ice_mesh)),
-                MeshMaterial3d(material),
-                Transform::default(),
-                ChildOf(root),
-            ));
-        }
-
-        // Lily pads are likewise visual-only children and are emitted only after the
-        // source water-below gate has observed the ice replacement result.
-        if let Some(lily_mesh) =
-            build_lake_lily_pad_mesh(&data.lake_lily_pads, data.start_cell, *grid, base_y)
-        {
-            let material = if let Some(material) = &plant_material.0 {
-                material.clone()
-            } else {
-                let material = standard_materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.18, 0.43, 0.12),
-                    perceptual_roughness: 0.92,
-                    ..default()
-                });
-                plant_material.0 = Some(material.clone());
-                material
-            };
-            commands.spawn((
-                Name::new(format!("lake-lily-pads:{}:{}", coord[0], coord[1])),
-                Mesh3d(meshes.add(lily_mesh)),
-                MeshMaterial3d(material),
-                Transform::default(),
-                ChildOf(root),
-            ));
-        }
-
-        // Water is a render-only child of the same generated terrain chunk. It consumes the
-        // worker's WaterChunkData and never enters the static terrain collider or block world.
-        if let Some(water_mesh) =
-            build_water_surface_mesh(&data.water, &data.waterfall_mesh_halo, *grid, base_y)
-        {
-            let material = if let Some(material) = &water_material.0 {
-                material.clone()
-            } else {
-                let material = standard_materials.add(StandardMaterial {
-                    base_color: Color::srgba(0.035, 0.20, 0.31, 0.76),
-                    metallic: 0.04,
-                    perceptual_roughness: 0.16,
-                    alpha_mode: AlphaMode::Blend,
-                    ..default()
-                });
-                water_material.0 = Some(material.clone());
-                material
-            };
-            commands.spawn((
-                Name::new(format!("water:{}:{}", coord[0], coord[1])),
-                Mesh3d(meshes.add(water_mesh)),
-                MeshMaterial3d(material),
-                Transform::default(),
-                ChildOf(root),
-            ));
-        }
-
-        // Tree logs, canopies, and ground plants are render children of this terrain chunk.
-        // The same feature data also contributes bounded static trunk geometry to the chunk collider.
-        for (block_id, mesh) in
-            vegetation_render::build_vegetation_meshes(&data.vegetation, &config)
-        {
-            let uses_cutout = matches!(
-                block_id.as_str(),
-                "oak_leaves" | "dandelion" | "poppy" | "brown_mushroom" | "red_mushroom"
-            );
-            let material = if uses_cutout {
-                vegetation_render::cutout_material(
-                    &block_id,
-                    &block_materials,
-                    &mut standard_materials,
-                    &mut vegetation_materials.cutout,
-                )
-            } else {
-                block_materials
+            for (material_key, mesh) in chunk_build.render_meshes {
+                let material = block_materials
                     .materials
-                    .get(&block_id)
-                    .or_else(|| {
-                        (block_id == "oak_log::top")
-                            .then(|| block_materials.materials.get("oak_log"))
-                            .flatten()
-                    })
-                    .cloned()
-            };
-            let Some(material) = material else {
-                warn!(
-                    "Vegetation material '{block_id}' is unavailable; skipping this feature mesh"
-                );
-                continue;
-            };
-            commands.spawn((
-                Name::new(format!("vegetation:{}:{}:{block_id}", coord[0], coord[1])),
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material),
-                Transform::default(),
-                ChildOf(root),
-            ));
+                    .get(&material_key)
+                    .expect("voxel material keys were validated before entity creation");
+                render_vertex_count = render_vertex_count.saturating_add(mesh.count_vertices());
+                let mesh_handle = meshes.add(mesh);
+                let child = commands
+                    .spawn((
+                        Name::new(format!(
+                            "terrain-voxel:{}:{}:{}:{}:{material_key}",
+                            coord[0], coord[1], source_coord[0], source_coord[1]
+                        )),
+                        Mesh3d(mesh_handle.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Visibility::Inherited,
+                        Transform::default(),
+                        ChildOf(root),
+                    ))
+                    .id();
+                installed.render_entities.push(child);
+                installed.render_meshes.push(mesh_handle);
+            }
+            installed.render_identity = Some(installed_identity.clone());
+            installed.collision_identity = Some(installed_identity);
+            installed_chunks.insert(source_coord, installed);
         }
+        let voxel_collision_ready = voxel_region_collision_products_ready(
+            &owner_epoch,
+            region,
+            voxel_terrain_origin_absolute(coord, *grid),
+            &installed_chunks,
+        );
+
+        info!(
+            "[VOXEL INSTALL] world='{}' region={coord:?} root={root:?} occupied_blocks={block_count} visible_faces={visible_face_count} render_vertices={render_vertex_count} spawn_columns={} source_chunks={} partial_boxes={} child_avian_colliders_installed={voxel_collision_ready} origin_absolute=({start_x}, {}, {start_z}) origin_local={root_local_translation:?} world_origin={:?}",
+            config.world.id,
+            voxel_spawn_columns.len(),
+            installed_chunks.len(),
+            partial_collider_box_count,
+            -origin.0.y,
+            origin.0
+        );
 
         commands.entity(root).insert(TerrainChunkRoot {
             coord,
             data,
-            surface_entities,
-            block_revision: block_world.revision(),
+            voxel_chunks: installed_chunks,
+            voxel_collision_ready,
+            voxel_registry: Some(voxel_registry),
+            voxel_spawn_bounds,
+            voxel_spawn_columns,
         });
         state.loaded.insert(coord, root);
+        state.generation_retry.remove(&coord);
         info!(
-            "Streamed terrain chunk {:?}: elevation {:.1}..{:.1} m, {} surface material groups",
-            coord, minimum_height, maximum_height, surface_group_count
+            "[VOXEL WORLD] streamed {:?}: {} canonical occupied blocks, {} visible voxel faces, source-chunk meshes/colliders installed",
+            coord, block_count, visible_face_count
+        );
+        info!(
+            target: "performance",
+            "TERRAIN_INSTALL region={coord:?} main_thread_install_ms={:.2} worker_mesh_ms={:.2} worker_collision_ms={:.2}",
+            install_started.elapsed().as_secs_f64() * 1000.0,
+            voxel_build.meshing_elapsed.as_secs_f64() * 1000.0,
+            voxel_build.collision_elapsed.as_secs_f64() * 1000.0
         );
         spawned += 1;
-    }
-}
-
-fn refresh_terrain_surfaces(
-    mut commands: Commands,
-    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
-    mut block_world: ResMut<BlockWorld>,
-    block_materials: Res<BlockMaterials>,
-    config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    if !block_materials.is_ready() {
-        return;
-    }
-    let Some(generation) = config.world.generation.as_ref() else {
-        return;
-    };
-    let Some(parameters) = TerrainParameters::from_generation(generation) else {
-        return;
-    };
-
-    let revision = block_world.revision();
-    let dirty_columns = block_world.dirty_columns().collect::<Vec<_>>();
-    let mut refresh_failed = false;
-    for (entity, mut root) in &mut roots {
-        if root.block_revision == revision {
-            continue;
-        }
-
-        // Terrain chunks only depend on the overlay columns touched by their height halo.
-        // Changes in distant chunks advance the global revision but do not rebuild this mesh.
-        let first_x = root.data.start_cell[0] - 2;
-        let last_x = root.data.start_cell[0] + CHUNK_CELLS + 1;
-        let first_z = root.data.start_cell[1] - 2;
-        let last_z = root.data.start_cell[1] + CHUNK_CELLS + 1;
-        let intersects_dirty = dirty_columns
-            .iter()
-            .any(|&(x, z)| (first_x..=last_x).contains(&x) && (first_z..=last_z).contains(&z));
-        if !intersects_dirty {
-            root.block_revision = revision;
-            continue;
-        }
-
-        let (surfaces, collider_mesh) =
-            build_terrain_meshes(&root.data, &block_world, &config, *grid, &parameters);
-        let Some(collider) = Collider::trimesh_from_mesh(&collider_mesh) else {
-            refresh_failed = true;
-            continue;
-        };
-
-        for child in root.surface_entities.drain(..) {
-            commands.entity(child).despawn();
-        }
-        for (block_id, mesh) in surfaces {
-            let Some(material) = block_materials.materials.get(&block_id) else {
-                continue;
-            };
-            let child = commands
-                .spawn((
-                    Name::new(format!(
-                        "terrain:{}:{}:{block_id}",
-                        root.coord[0], root.coord[1]
-                    )),
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material.clone()),
-                    Transform::default(),
-                    ChildOf(entity),
-                ))
-                .id();
-            root.surface_entities.push(child);
-        }
-
-        commands.entity(entity).insert(collider);
-        root.block_revision = revision;
-    }
-    // Keep dirty coordinates until every intersecting resident chunk has rebuilt. A
-    // transient collider failure must not make an edit disappear from the next refresh pass.
-    if !refresh_failed {
-        block_world.clear_dirty_columns();
     }
 }
 
@@ -596,14 +2399,20 @@ fn clear_terrain(
     state: &mut TerrainStreamingState,
     commands: &mut Commands,
     roots: &Query<(Entity, &TerrainChunkRoot)>,
+    products: &mut VoxelChunkProductRegistry,
 ) {
     for (entity, _) in roots {
         commands.entity(entity).despawn();
     }
     state.pending.clear();
     state.ready.clear();
+    state.rebuild_pending.clear();
+    state.rebuild_failed.clear();
+    state.generation_retry.clear();
     state.loaded.clear();
     state.failed.clear();
+    products.clear();
+    // Clearing installed terrain does not mint an identity or reset revision exhaustion.
     state.fingerprint = None;
 }
 
@@ -616,2075 +2425,3802 @@ fn horizontal_distance_to_chunk(x: f64, z: f64, coord: [i64; 2], grid: GridSpec)
     ((x - nearest_x).powi(2) + (z - nearest_z).powi(2)).sqrt()
 }
 
-#[derive(Clone, Copy)]
-enum TerrainCellEdge {
-    PositiveX,
-    PositiveZ,
-}
-
-#[derive(Clone, Copy)]
-enum QuadWinding {
-    Up,
-    PositiveX,
-    NegativeX,
-    PositiveZ,
-    NegativeZ,
-}
-
-impl QuadWinding {
-    fn indices(self) -> [u32; 6] {
-        match self {
-            Self::PositiveX | Self::NegativeZ => [0, 2, 1, 1, 2, 3],
-            Self::Up | Self::NegativeX | Self::PositiveZ => [0, 1, 2, 2, 1, 3],
-        }
+fn resolve_voxel_material_key(
+    state: &BlockStateKey,
+    face: BlockFace,
+    maps: &FaceTextureMaps,
+    config: &RuntimeConfig,
+) -> Result<String, String> {
+    if state.block_id.namespace() != "minecraft" {
+        return Err(format!(
+            "voxel material resolver has no verified catalogue namespace for {}",
+            state.block_id
+        ));
     }
-}
+    let block_id = state.block_id.path();
+    let definition = config.blocks.blocks.get(block_id).ok_or_else(|| {
+        format!(
+            "voxel block '{}' has no existing project material definition",
+            state.block_id
+        )
+    })?;
 
-#[derive(Default)]
-struct TerrainMeshBuffers {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    tangents: Vec<[f32; 4]>,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
-    shared_vertex_indices: HashMap<u64, u32>,
-}
-
-impl TerrainMeshBuffers {
-    fn push_quad(
-        &mut self,
-        positions: [[f32; 3]; 4],
-        normals: [[f32; 3]; 4],
-        tangents: [[f32; 4]; 4],
-        uvs: [[f32; 2]; 4],
-        winding: QuadWinding,
-    ) {
-        let base = self.positions.len() as u32;
-        self.positions.extend(positions);
-        self.normals.extend(normals);
-        self.tangents.extend(tangents);
-        self.uvs.extend(uvs);
-        self.indices
-            .extend(winding.indices().into_iter().map(|index| base + index));
-    }
-
-    fn push_quad_shared(
-        &mut self,
-        positions: [[f32; 3]; 4],
-        normals: [[f32; 3]; 4],
-        tangents: [[f32; 4]; 4],
-        uvs: [[f32; 2]; 4],
-        vertex_keys: [u64; 4],
-        winding: QuadWinding,
-    ) {
-        let mut quad_indices = [0_u32; 4];
-        for index in 0..4 {
-            let vertex_index =
-                if let Some(&cached) = self.shared_vertex_indices.get(&vertex_keys[index]) {
-                    cached
-                } else {
-                    let vertex_index = self.positions.len() as u32;
-                    self.positions.push(positions[index]);
-                    self.normals.push(normals[index]);
-                    self.tangents.push(tangents[index]);
-                    self.uvs.push(uvs[index]);
-                    self.shared_vertex_indices
-                        .insert(vertex_keys[index], vertex_index);
-                    vertex_index
-                };
-            quad_indices[index] = vertex_index;
-        }
-        self.indices.extend(
-            winding
-                .indices()
-                .into_iter()
-                .map(|index| quad_indices[index as usize]),
-        );
-    }
-
-    fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
-        mesh.insert_indices(Indices::U32(self.indices));
-        mesh
-    }
-}
-
-/// Stable collision-vertex key combining the regular terrain-grid vertex with its
-/// discrete vertical surface offset. UV seams do not affect collider vertex sharing.
-fn collision_vertex_key(vertex_index: usize, surface_offset: f32) -> u64 {
-    ((vertex_index as u64) << 32) | u64::from(surface_offset.to_bits())
-}
-
-fn append_collider_quad_shared(
-    positions: &mut Vec<[f32; 3]>,
-    indices: &mut Vec<u32>,
-    shared_vertex_indices: &mut HashMap<u64, u32>,
-    quad: [[f32; 3]; 4],
-    vertex_keys: [u64; 4],
-    winding: QuadWinding,
-) {
-    let mut quad_indices = [0_u32; 4];
-    for index in 0..4 {
-        let vertex_index = if let Some(&cached) = shared_vertex_indices.get(&vertex_keys[index]) {
-            cached
-        } else {
-            let vertex_index = positions.len() as u32;
-            positions.push(quad[index]);
-            shared_vertex_indices.insert(vertex_keys[index], vertex_index);
-            vertex_index
-        };
-        quad_indices[index] = vertex_index;
-    }
-    indices.extend(
-        winding
-            .indices()
-            .into_iter()
-            .map(|index| quad_indices[index as usize]),
-    );
-}
-
-fn append_collider_quad(
-    positions: &mut Vec<[f32; 3]>,
-    indices: &mut Vec<u32>,
-    quad: [[f32; 3]; 4],
-    winding: QuadWinding,
-) {
-    let base = positions.len() as u32;
-    positions.extend(quad);
-    indices.extend(winding.indices().into_iter().map(|index| base + index));
-}
-
-fn append_double_sided_plant_quad(
-    positions: &mut Vec<[f32; 3]>,
-    normals: &mut Vec<[f32; 3]>,
-    uvs: &mut Vec<[f32; 2]>,
-    indices: &mut Vec<u32>,
-    vertices: [[f32; 3]; 4],
-    normal: [f32; 3],
-    texture_height: f32,
-) {
-    let base = positions.len() as u32;
-    positions.extend(vertices);
-    normals.extend([normal; 4]);
-    uvs.extend([
-        [0.0, 0.0],
-        [1.0, 0.0],
-        [0.0, texture_height],
-        [1.0, texture_height],
-    ]);
-    indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-
-    let back_base = positions.len() as u32;
-    positions.extend([vertices[0], vertices[2], vertices[1], vertices[3]]);
-    normals.extend([[-normal[0], -normal[1], -normal[2]]; 4]);
-    uvs.extend([
-        [0.0, 0.0],
-        [0.0, texture_height],
-        [1.0, 0.0],
-        [1.0, texture_height],
-    ]);
-    indices.extend([
-        back_base,
-        back_base + 1,
-        back_base + 2,
-        back_base + 2,
-        back_base + 1,
-        back_base + 3,
-    ]);
-}
-
-/// Build a two-plane, render-only sugar-cane stalk for source attempts that pass the
-/// mud-support and adjacent-water placement conditions. The target still has no plant
-/// block state or collider; requested height is represented visually in metres.
-fn build_lake_surface_plant_mesh(
-    features: &[water::LakeSurfaceFeatureAttempt],
-    chunk_start: [i64; 2],
-    grid: GridSpec,
-    base_height_m: f64,
-) -> Option<Mesh> {
-    let cell_size_m = grid.cell_size_world_units();
-    if (cell_size_m - 1.0).abs() > 1.0e-9 {
-        return None;
-    }
-
-    let (Some(chunk_end_x), Some(chunk_end_z)) = (
-        chunk_start[0].checked_add(CHUNK_CELLS),
-        chunk_start[1].checked_add(CHUNK_CELLS),
-    ) else {
-        return None;
+    let face_key = match face {
+        BlockFace::Up => "top",
+        BlockFace::Down
+        | BlockFace::North
+        | BlockFace::South
+        | BlockFace::West
+        | BlockFace::East => "side",
     };
-    let valid_count = features
-        .iter()
-        .filter(|feature| {
-            feature.kind == water::LakeSurfaceFeatureKind::SugarCane
-                && feature.water_adjacent
-                && (1..=4).contains(&feature.requested_height)
-                && (chunk_start[0]..chunk_end_x).contains(&feature.cell[0])
-                && (chunk_start[1]..chunk_end_z).contains(&feature.cell[1])
-        })
-        .count();
-    if valid_count == 0 {
-        return None;
+    let variant = definition.textures.face_variants.get(face_key);
+    let expected_albedo = variant
+        .map(|variant| variant.albedo.as_str())
+        .unwrap_or(definition.textures.albedo.as_str());
+    let expected_normal = variant
+        .and_then(|variant| variant.normal.as_deref())
+        .or(definition.textures.normal.as_deref());
+    let expected_specular = variant
+        .and_then(|variant| variant.specular.as_deref())
+        .or(definition.textures.specular.as_deref());
+
+    if maps.albedo.as_deref() != Some(expected_albedo)
+        || maps.normal.as_deref() != expected_normal
+        || maps.specular.as_deref() != expected_specular
+    {
+        return Err(format!(
+            "voxel {face:?} face maps for '{block_id}' do not exactly match its configured project texture definition"
+        ));
     }
+    for path in [
+        maps.albedo.as_deref(),
+        maps.normal.as_deref(),
+        maps.specular.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !config.paths.assets_dir.join(path).is_file() {
+            return Err(format!(
+                "voxel {face:?} face references missing asset '{path}' for '{block_id}'"
+            ));
+        }
+    }
+    Ok(if variant.is_some() {
+        format!("{block_id}::{face_key}")
+    } else {
+        block_id.to_owned()
+    })
+}
 
-    let mut positions = Vec::with_capacity(valid_count * 16);
-    let mut normals = Vec::with_capacity(valid_count * 16);
-    let mut uvs = Vec::with_capacity(valid_count * 16);
-    let mut indices = Vec::with_capacity(valid_count * 48);
-    let cell_size = cell_size_m as f32;
-    let half_width = cell_size * 0.38;
+fn source_region_matches_owner_epoch(
+    root_region: &crate::voxel::VoxelChunkRegion,
+    epoch: &crate::voxel::VoxelWorldEpoch,
+) -> bool {
+    let owner_region = epoch.region();
+    root_region.terrain_coord == owner_region.terrain_coord
+        && root_region.source_chunk_origin == owner_region.source_chunk_origin
+        && root_region.dimension_bounds == owner_region.dimension_bounds
+        && root_region.source_chunks().count() == owner_region.source_chunks().count()
+        && owner_region
+            .source_chunks()
+            .all(|chunk| root_region.source_chunk(chunk.chunk_coord) == Some(chunk))
+}
 
-    for feature in features {
-        if feature.kind != water::LakeSurfaceFeatureKind::SugarCane
-            || !feature.water_adjacent
-            || !(1..=4).contains(&feature.requested_height)
+fn make_voxel_region_build_snapshot(
+    root_entity: Entity,
+    owner: Arc<VoxelWorldOwner>,
+    owner_runtime: &TerrainVoxelOwnerRuntime,
+) -> Result<Arc<VoxelRegionBuildSnapshot>, String> {
+    const REGION_SOURCE_CHUNKS: i64 = 8;
+
+    let owner_epoch = owner.read_epoch()?;
+    let source_origin = owner_epoch.region().source_chunk_origin;
+    let end_x = source_origin[0]
+        .checked_add(REGION_SOURCE_CHUNKS)
+        .ok_or_else(|| "voxel rebuild region X source-chunk extent overflows".to_owned())?;
+    let end_z = source_origin[1]
+        .checked_add(REGION_SOURCE_CHUNKS)
+        .ok_or_else(|| "voxel rebuild region Z source-chunk extent overflows".to_owned())?;
+    let min_x = source_origin[0].saturating_sub(1);
+    let min_z = source_origin[1].saturating_sub(1);
+
+    // Keep the generator's deterministic cardinal halo when a neighbouring region is not
+    // streamed yet. Loaded neighbouring owners below supersede these cached copies by key.
+    let mut boundary_chunks = owner_epoch
+        .region()
+        .boundary_chunks()
+        .filter(|chunk| {
+            let [chunk_x, chunk_z] = chunk.chunk_coord;
+            ((chunk_x == min_x || chunk_x == end_x) && (source_origin[1]..end_z).contains(&chunk_z))
+                || ((chunk_z == min_z || chunk_z == end_z)
+                    && (source_origin[0]..end_x).contains(&chunk_x))
+        })
+        .map(|chunk| (chunk.chunk_coord, chunk.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for neighbour_owner in owner_runtime.by_region.values() {
+        if Arc::ptr_eq(neighbour_owner, &owner) {
+            continue;
+        }
+        let neighbour_epoch = neighbour_owner.read_epoch()?;
+        if neighbour_epoch.world_id() != owner_epoch.world_id()
+            || neighbour_epoch.region().dimension_bounds != owner_epoch.region().dimension_bounds
         {
             continue;
         }
-        let local_x = feature.cell[0] - chunk_start[0];
-        let local_z = feature.cell[1] - chunk_start[1];
-        if !(0..CHUNK_CELLS).contains(&local_x) || !(0..CHUNK_CELLS).contains(&local_z) {
-            continue;
+        for chunk in neighbour_epoch.region().source_chunks() {
+            let [chunk_x, chunk_z] = chunk.chunk_coord;
+            // The voxel mesher asks only for face-adjacent chunks. Do not capture the four
+            // diagonal corner owners: they are neither culling dependencies nor part of the
+            // generated region's 32-chunk cardinal halo.
+            let in_cardinal_halo = ((chunk_x == min_x || chunk_x == end_x)
+                && (source_origin[1]..end_z).contains(&chunk_z))
+                || ((chunk_z == min_z || chunk_z == end_z)
+                    && (source_origin[0]..end_x).contains(&chunk_x));
+            if !in_cardinal_halo {
+                continue;
+            }
+            if neighbour_epoch.world_revision() != owner_epoch.world_revision()
+                || neighbour_epoch.shape_table().registry_fingerprint()
+                    != owner_epoch.shape_table().registry_fingerprint()
+            {
+                return Err(format!(
+                    "cardinal voxel owner {:?} is not on the same world/registry epoch as region {:?}",
+                    neighbour_epoch.region().source_chunk_origin,
+                    source_origin
+                ));
+            }
+            if neighbour_epoch.is_chunk_loaded(chunk.chunk_coord) {
+                boundary_chunks.insert(chunk.chunk_coord, chunk.clone());
+            } else {
+                // A live owner that explicitly unloaded this source chunk supersedes any
+                // generator-cached boundary copy. Keeping old bytes here would make the
+                // render/collider builders treat the unavailable neighbor as real geometry.
+                boundary_chunks.remove(&chunk.chunk_coord);
+            }
         }
-
-        let center_x = (local_x as f32 + 0.5) * cell_size;
-        let center_z = (local_z as f32 + 0.5) * cell_size;
-        let bottom_y = (f64::from(feature.surface_y) - base_height_m) as f32;
-        let top_y = bottom_y + f32::from(feature.requested_height) * cell_size;
-        let texture_height = f32::from(feature.requested_height);
-
-        // Two intersecting vertical planes match the cross-shaped plant-model convention.
-        append_double_sided_plant_quad(
-            &mut positions,
-            &mut normals,
-            &mut uvs,
-            &mut indices,
-            [
-                [center_x - half_width, bottom_y, center_z - half_width],
-                [center_x + half_width, bottom_y, center_z + half_width],
-                [center_x - half_width, top_y, center_z - half_width],
-                [center_x + half_width, top_y, center_z + half_width],
-            ],
-            [
-                -std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-            ],
-            texture_height,
-        );
-        append_double_sided_plant_quad(
-            &mut positions,
-            &mut normals,
-            &mut uvs,
-            &mut indices,
-            [
-                [center_x - half_width, bottom_y, center_z + half_width],
-                [center_x + half_width, bottom_y, center_z - half_width],
-                [center_x - half_width, top_y, center_z + half_width],
-                [center_x + half_width, top_y, center_z - half_width],
-            ],
-            [
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-            ],
-            texture_height,
-        );
     }
 
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices));
-    Some(mesh)
+    let build_region = owner_epoch
+        .region()
+        .clone()
+        .with_boundary_chunks(boundary_chunks.into_values())?;
+    let registry = owner_epoch.registry().clone();
+    Ok(Arc::new(VoxelRegionBuildSnapshot {
+        root_entity,
+        owner_epoch,
+        build_region,
+        registry,
+    }))
 }
 
-fn waterfall_neighbor_matches(
-    water: &water::WaterChunkData,
-    neighbor_halo: &[water::WaterfallSourceCell],
-    local_x: usize,
-    local_z: usize,
-    offset_x: isize,
-    offset_z: isize,
-    body_id: water::WaterBodyId,
-    bed_height_m: f32,
-    surface_height_m: f32,
-) -> bool {
-    let neighbor_x = local_x.checked_add_signed(offset_x);
-    let neighbor_z = local_z.checked_add_signed(offset_z);
-    if let (Some(neighbor_x), Some(neighbor_z)) = (neighbor_x, neighbor_z)
-        && neighbor_x < FACE_EDGE
-        && neighbor_z < FACE_EDGE
-    {
-        let neighbor = neighbor_z * FACE_EDGE + neighbor_x;
-        return water.coverage[neighbor] >= 1.0 - f32::EPSILON
-            && water.kinds[neighbor] == water::WaterBodyKind::Waterfall
-            && water.body_ids[neighbor] == body_id
-            && water.bed_height_m[neighbor] == bed_height_m
-            && water.surface_height_m[neighbor] == surface_height_m;
-    }
-
-    // A source in the adjacent chunk is render-only here. It remains owned and counted by
-    // its own TerrainChunkData, but its interval lets this chunk suppress the shared side.
-    let neighbor_cell = [
-        water.start_cell[0] + local_x as i64 + offset_x as i64,
-        water.start_cell[1] + local_z as i64 + offset_z as i64,
-    ];
-    neighbor_halo.iter().any(|source| {
-        source.cell == neighbor_cell
-            && source.body_id == body_id
-            && source.surface_height_m == surface_height_m
-            && source.surface_height_m - 1.0 == bed_height_m
-    })
-}
-
-fn append_waterfall_quad(
-    positions: &mut Vec<[f32; 3]>,
-    normals: &mut Vec<[f32; 3]>,
-    uvs: &mut Vec<[f32; 2]>,
-    indices: &mut Vec<u32>,
-    vertices: [[f32; 3]; 4],
-    normal: [f32; 3],
-    uv: [[f32; 2]; 4],
-) {
-    let base = positions.len() as u32;
-    positions.extend(vertices);
-    normals.extend([normal; 4]);
-    uvs.extend(uv);
-    indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-}
-
-fn build_lake_ice_mesh(
-    features: &[water::LakeIceColumn],
-    chunk_start: [i64; 2],
-    grid: GridSpec,
-    base_height_m: f64,
-) -> Option<Mesh> {
-    let cell_size = grid.cell_size_world_units();
-    if (cell_size - 1.0).abs() > 1.0e-9 {
-        return None;
-    }
-
-    let mut positions = Vec::<[f32; 3]>::new();
-    let mut normals = Vec::<[f32; 3]>::new();
-    let mut uvs = Vec::<[f32; 2]>::new();
-    let mut indices = Vec::<u32>::new();
-
-    for feature in features {
-        if feature.replaced_water_blocks <= 0 {
-            continue;
-        }
-        let local_x = feature.cell[0] - chunk_start[0];
-        let local_z = feature.cell[1] - chunk_start[1];
-        if !(0..CHUNK_CELLS).contains(&local_x) || !(0..CHUNK_CELLS).contains(&local_z) {
-            continue;
-        }
-
-        let x0 = local_x as f32;
-        let x1 = x0 + 1.0;
-        let z0 = local_z as f32;
-        let z1 = z0 + 1.0;
-        let top = (f64::from(feature.surface_y) - base_height_m) as f32 + 0.015;
-        let bottom = top - feature.replaced_water_blocks as f32;
-        push_render_quad(
-            &mut positions,
-            &mut normals,
-            &mut uvs,
-            &mut indices,
-            [[x0, top, z0], [x0, top, z1], [x1, top, z0], [x1, top, z1]],
-            [0.0, 1.0, 0.0],
-        );
-        // Explicit side faces make the source ice-depth output visible without changing water.
-        for (vertices, normal) in [
-            (
-                [
-                    [x0, bottom, z0],
-                    [x0, bottom, z1],
-                    [x0, top, z0],
-                    [x0, top, z1],
-                ],
-                [-1.0, 0.0, 0.0],
-            ),
-            (
-                [
-                    [x1, bottom, z1],
-                    [x1, bottom, z0],
-                    [x1, top, z1],
-                    [x1, top, z0],
-                ],
-                [1.0, 0.0, 0.0],
-            ),
-            (
-                [
-                    [x1, bottom, z0],
-                    [x0, bottom, z0],
-                    [x1, top, z0],
-                    [x0, top, z0],
-                ],
-                [0.0, 0.0, -1.0],
-            ),
-            (
-                [
-                    [x0, bottom, z1],
-                    [x1, bottom, z1],
-                    [x0, top, z1],
-                    [x1, top, z1],
-                ],
-                [0.0, 0.0, 1.0],
-            ),
-        ] {
-            push_render_quad(
-                &mut positions,
-                &mut normals,
-                &mut uvs,
-                &mut indices,
-                vertices,
-                normal,
-            );
-        }
-    }
-
-    (!indices.is_empty()).then(|| {
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        mesh.insert_indices(Indices::U32(indices));
-        mesh
-    })
-}
-
-fn build_lake_lily_pad_mesh(
-    features: &[water::LakeLilyPadAttempt],
-    chunk_start: [i64; 2],
-    grid: GridSpec,
-    base_height_m: f64,
-) -> Option<Mesh> {
-    if (grid.cell_size_world_units() - 1.0).abs() > 1.0e-9 {
-        return None;
-    }
-
-    let mut positions = Vec::<[f32; 3]>::new();
-    let mut normals = Vec::<[f32; 3]>::new();
-    let mut uvs = Vec::<[f32; 2]>::new();
-    let mut indices = Vec::<u32>::new();
-
-    for feature in features {
-        let local_x = feature.cell[0] - chunk_start[0];
-        let local_z = feature.cell[1] - chunk_start[1];
-        if !(0..CHUNK_CELLS).contains(&local_x) || !(0..CHUNK_CELLS).contains(&local_z) {
-            continue;
-        }
-        let center_x = local_x as f32 + 0.5;
-        let center_z = local_z as f32 + 0.5;
-        let y = (f64::from(feature.surface_y) - base_height_m) as f32 + 0.035;
-        let radius = 0.43_f32;
-        let outline = [
-            [-0.15, -0.43],
-            [0.15, -0.43],
-            [0.43, -0.15],
-            [0.43, 0.15],
-            [0.15, 0.43],
-            [-0.15, 0.43],
-            [-0.43, 0.15],
-            [-0.43, -0.15],
+fn build_voxel_region_output(
+    region: &crate::voxel::VoxelChunkRegion,
+    registry: &BlockStateRegistry,
+    config: &RuntimeConfig,
+    owner_epoch: &crate::voxel::VoxelWorldEpoch,
+    terrain_origin_absolute: DVec3,
+    target_chunk: Option<[i64; 2]>,
+) -> Result<VoxelBuildOutput, String> {
+    let owner_revision = voxel_state_cache::voxel_product_owner_revision(
+        owner_epoch,
+        terrain_origin_absolute,
+    )?;
+    let mut spawn_columns =
+        voxel_state_cache::build_voxel_spawn_columns_for_chunk(region, registry, target_chunk)?;
+    spawn_columns.retain(|column| {
+        let source_chunk = [
+            column.block_x.div_euclid(SOURCE_CHUNK_EDGE),
+            column.block_z.div_euclid(SOURCE_CHUNK_EDGE),
         ];
-        let center = positions.len() as u32;
-        positions.push([center_x, y, center_z]);
-        normals.push([0.0, 1.0, 0.0]);
-        uvs.push([0.5, 0.5]);
-        for [dx, dz] in outline {
-            positions.push([center_x + dx * radius, y, center_z + dz * radius]);
-            normals.push([0.0, 1.0, 0.0]);
-            uvs.push([0.5 + dx * 0.5, 0.5 + dz * 0.5]);
+        !owner_revision.unloaded_chunk_coords.contains(&source_chunk)
+    });
+
+    let meshing_started = Instant::now();
+    let render = voxel_mesh::build_voxel_region_products(
+        region,
+        registry,
+        terrain_origin_absolute,
+        target_chunk,
+        false,
+        &owner_revision,
+        |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
+    )?;
+    let meshing_elapsed = meshing_started.elapsed();
+
+    let collision_started = Instant::now();
+    let collision_meshes = voxel_collision::build_voxel_collision_products(
+        region,
+        registry,
+        terrain_origin_absolute,
+        target_chunk,
+        &owner_revision,
+    )?;
+    let partial_collision_shapes = voxel_mesh::build_voxel_partial_collision_products(
+        region,
+        registry,
+        terrain_origin_absolute,
+        target_chunk,
+        &owner_revision,
+    )?;
+
+    if render.product_identities != collision_meshes.product_identities
+        || render.product_identities != partial_collision_shapes.product_identities
+    {
+        return Err(
+            "revision-aware render, full-collider and partial-collider builders returned different per-source-chunk product identities"
+                .to_owned(),
+        );
+    }
+
+    // The product map defines the exact loaded source-chunk set. This deliberately excludes
+    // owner-marked unloaded chunks even if their old bytes remain in a region snapshot.
+    let product_identities = render.product_identities.clone();
+    let mut chunks = BTreeMap::new();
+    for (coord, product_identity) in &product_identities {
+        chunks.insert(
+            *coord,
+            VoxelChunkBuildOutput {
+                product_identity: product_identity.clone(),
+                render_meshes: Vec::new(),
+                collider: None,
+                partial_collider: None,
+                partial_collider_box_count: 0,
+                spawn_columns: Vec::new(),
+                collision_vertex_count: 0,
+                block_count: 0,
+                visible_face_count: 0,
+            },
+        );
+    }
+
+    for (chunk_coord, _material_key, mesh) in render.meshes {
+        if let Some(chunk) = chunks.get_mut(&chunk_coord) {
+            chunk.render_meshes.push((_material_key, mesh));
         }
-        for index in 0..8_u32 {
-            indices.extend([center, center + 1 + index, center + 1 + ((index + 1) % 8)]);
+    }
+    for column in spawn_columns {
+        let chunk_coord = [
+            column.block_x.div_euclid(SOURCE_CHUNK_EDGE),
+            column.block_z.div_euclid(SOURCE_CHUNK_EDGE),
+        ];
+        if let Some(chunk) = chunks.get_mut(&chunk_coord) {
+            chunk.spawn_columns.push(column);
         }
     }
 
-    (!indices.is_empty()).then(|| {
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        mesh.insert_indices(Indices::U32(indices));
-        mesh
+    let mut collision_vertex_count = 0_usize;
+    for (chunk_coord, mesh) in collision_meshes.meshes {
+        let vertices = mesh.count_vertices();
+        let collider = Collider::trimesh_from_mesh(&mesh).ok_or_else(|| {
+            format!(
+                "canonical voxel collision mesh for source chunk {chunk_coord:?} in region {:?} is not a valid Avian trimesh",
+                region.terrain_coord
+            )
+        })?;
+        let chunk = chunks
+            .get_mut(&chunk_coord)
+            .expect("collision builder only returns requested source chunks");
+        chunk.collision_vertex_count = vertices;
+        chunk.collider = Some(collider);
+        collision_vertex_count = collision_vertex_count.saturating_add(vertices);
+    }
+
+    let mut partial_collider_box_count = 0_usize;
+    for (chunk_coord, shapes) in partial_collision_shapes.shapes {
+        let box_count = shapes.len();
+        let chunk = chunks
+            .get_mut(&chunk_coord)
+            .expect("partial collision builder only returns requested source chunks");
+        if !shapes.is_empty() {
+            chunk.partial_collider = Some(Collider::compound(shapes));
+        }
+        chunk.partial_collider_box_count = box_count;
+        partial_collider_box_count = partial_collider_box_count.saturating_add(box_count);
+    }
+
+    let block_count = render.block_count;
+    let visible_face_count = render.visible_face_count;
+    if let Some(target) = target_chunk
+        && let Some(chunk) = chunks.get_mut(&target)
+    {
+        chunk.block_count = block_count;
+        chunk.visible_face_count = visible_face_count;
+    }
+
+    let collision_elapsed = collision_started.elapsed();
+    Ok(VoxelBuildOutput {
+        chunks,
+        block_count,
+        visible_face_count,
+        collision_vertex_count,
+        partial_collider_box_count,
+        meshing_elapsed,
+        collision_elapsed,
     })
 }
 
-fn push_render_quad(
-    positions: &mut Vec<[f32; 3]>,
-    normals: &mut Vec<[f32; 3]>,
-    uvs: &mut Vec<[f32; 2]>,
-    indices: &mut Vec<u32>,
-    vertices: [[f32; 3]; 4],
-    normal: [f32; 3],
+fn unload_voxel_views_for_loaded_terrain(
+    world_id: &str,
+    world_revision: u64,
+    state: &TerrainStreamingState,
+    roots: &Query<(Entity, &TerrainChunkRoot)>,
+    store: &mut VoxelChunkReadStore,
+    events: &mut VoxelChunkEventFeed,
 ) {
-    let base = positions.len() as u32;
-    positions.extend(vertices);
-    normals.extend([normal; 4]);
-    uvs.extend([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]);
-    indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+    for entity in state.loaded.values() {
+        if let Ok((_, root)) = roots.get(*entity)
+            && let Some(region) = root.data.voxel_region.as_ref()
+        {
+            store.publish_region_unloaded(world_id, world_revision, region, events);
+        }
+    }
 }
 
-/// Build a render-only water surface from full-coverage cells in the generated chunk payload.
-/// Fractional coverage remains in WaterChunkData but is omitted until a geometric footprint
-/// is available; the Big Globe lake, ocean, and waterfall source outputs currently emit full cells.
-fn build_water_surface_mesh(
-    water: &water::WaterChunkData,
-    waterfall_mesh_halo: &[water::WaterfallSourceCell],
-    grid: GridSpec,
-    base_height_m: f64,
-) -> Option<Mesh> {
-    let cell_size_m = grid.cell_size_world_units();
-    let grid_origin = grid.origin_absolute_world_units();
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
+fn sync_voxel_chunk_read_views(
+    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
+    config: Res<RuntimeConfig>,
+    state: Res<TerrainStreamingState>,
+    voxel_edit_ledger: Res<VoxelEditLedger>,
+    grid: Res<GridSpec>,
+    origin: Res<WorldOrigin>,
+    mut store: ResMut<VoxelChunkReadStore>,
+    mut events: ResMut<VoxelChunkEventFeed>,
+    mut owner_runtime: ResMut<TerrainVoxelOwnerRuntime>,
+    mut behavior_scheduler: ResMut<crate::voxel::BlockBehaviorScheduler>,
+    mut behavior_owner_event_cursor: ResMut<crate::voxel::BlockBehaviorOwnerEventCursor>,
+    mut products: ResMut<VoxelChunkProductRegistry>,
+    mut collision_owner: Option<ResMut<CollisionSnapshotOwner>>,
+    collision_consumer: Option<Res<CollisionSnapshotGpuConsumer>>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
+    let _performance_timer = performance_timer.start("terrain.sync_voxel_chunk_read_views");
+    let mut live_region_origins = BTreeSet::new();
+    for (root_entity, root) in &mut roots {
+        let (Some(root_region), Some(root_registry)) = (
+            root.data.voxel_region.as_ref(),
+            root.voxel_registry.as_ref(),
+        ) else {
+            continue;
+        };
+        let region_key = root_region.source_chunk_origin;
+        live_region_origins.insert(region_key);
 
-    let wet_cell_count = water
-        .coverage
-        .iter()
-        .filter(|coverage| **coverage >= 1.0 - f32::EPSILON)
-        .count();
-    if wet_cell_count == 0 {
-        return None;
+        // Once an owner exists, it—not the root's originally generated region—is the
+        // authoritative post-edit source for read views and downstream snapshots. The edit
+        // ledger cursor is per-world, so every loaded owner region must catch up after a write
+        // committed in another region before it can accept its own next edit.
+        let mut owner_epoch_snapshot = if let Some(owner) =
+            owner_runtime.by_region.get(&region_key).cloned()
+        {
+            let mut epoch = match owner.read_epoch() {
+                Ok(epoch) => epoch,
+                Err(error) => {
+                    error!("Could not read canonical voxel owner for {:?}: {error}", root.coord);
+                    continue;
+                }
+            };
+            let ledger_revision = voxel_edit_ledger.revision_for_world(&config.world.id);
+            if ledger_revision < epoch.edit_ledger_revision() {
+                error!(
+                    "VoxelTerrain region {:?} owner overlay cursor {} is ahead of world ledger {}",
+                    root.coord,
+                    epoch.edit_ledger_revision(),
+                    ledger_revision
+                );
+                continue;
+            }
+            if ledger_revision > epoch.edit_ledger_revision() {
+                let edit_snapshot = match voxel_edit_ledger.snapshot_region(
+                    &config.world.id,
+                    epoch.region().terrain_coord,
+                ) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        error!("Could not snapshot remote voxel edits for {:?}: {error}", root.coord);
+                        continue;
+                    }
+                };
+                if edit_snapshot.ledger_revision() != ledger_revision {
+                    warn!(
+                        "VoxelTerrain region {:?} edit snapshot changed during owner catch-up (captured {}, current {})",
+                        root.coord,
+                        edit_snapshot.ledger_revision(),
+                        ledger_revision
+                    );
+                    continue;
+                }
+                let replayed_region = match edit_snapshot.apply_to_region(epoch.region(), epoch.registry()) {
+                    Ok(region) => region,
+                    Err(error) => {
+                        error!("Could not replay world edit overlay into {:?}: {error}", root.coord);
+                        continue;
+                    }
+                };
+                if let Err(error) = owner.publish_region_with_edit_ledger_revision(
+                    replayed_region,
+                    epoch.world_revision(),
+                    ledger_revision,
+                ) {
+                    error!("Could not synchronize voxel owner overlay cursor for {:?}: {error}", root.coord);
+                    continue;
+                }
+                epoch = match owner.read_epoch() {
+                    Ok(epoch) => epoch,
+                    Err(error) => {
+                        error!("Could not reread synchronized voxel owner for {:?}: {error}", root.coord);
+                        continue;
+                    }
+                };
+            }
+            Some(epoch)
+        } else {
+            None
+        };
+        let (region, registry, world_revision, owner_sequence, edit_revision) =
+            if let Some(epoch) = owner_epoch_snapshot.as_deref() {
+                (
+                    epoch.region(),
+                    root_registry,
+                    epoch.world_revision(),
+                    Some(epoch.owner_epoch_sequence()),
+                    Some(epoch.edit_ledger_revision()),
+                )
+            } else {
+                (
+                    root_region,
+                    root_registry,
+                    state.world_revision,
+                    None,
+                    None,
+                )
+            };
+        let shape_table = match CollisionShapeTable::from_registry(registry) {
+            Ok(table) => table,
+            Err(error) => {
+                error!(
+                    "Terrain {:?} has no source-representable collision shape table: {error}",
+                    root.coord
+                );
+                behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                owner_runtime.by_region.remove(&region_key);
+                continue;
+            }
+        };
+
+        // The read interface represents only owner-loaded chunks. Old chunk bytes may remain
+        // in the immutable owner region after an unload, but they are unavailable to interaction,
+        // collision adapters and liquid consumers until the owner explicitly reloads them.
+        let unloaded_source_chunks = owner_epoch_snapshot
+            .as_deref()
+            .map(|epoch| epoch.unloaded_chunks().clone())
+            .unwrap_or_default();
+
+        // Validate the cache against exact canonical source-chunk revisions and availability. A
+        // mere key-presence check would retain stale pre-edit or owner-unloaded snapshots.
+        let publication_is_current = owner_runtime
+            .published_regions
+            .get(&region_key)
+            .is_some_and(|(published_entity, published_revision)| {
+                *published_entity == root_entity && *published_revision == state.world_revision
+            })
+            && owner_runtime.by_region.contains_key(&region_key)
+            && owner_epoch_snapshot.as_deref().is_some_and(|epoch| {
+                epoch.shape_table().registry_fingerprint() == shape_table.registry_fingerprint()
+            })
+            && region
+                .source_chunks()
+                .filter(|chunk| !unloaded_source_chunks.contains(&chunk.chunk_coord))
+                .all(|chunk| {
+                    store.contains_source_chunk_snapshot(
+                        &config.world.id,
+                        world_revision,
+                        chunk.chunk_coord,
+                        chunk.chunk_revision(),
+                        owner_sequence,
+                        edit_revision,
+                    )
+                })
+            && region
+                .source_chunks()
+                .filter(|chunk| unloaded_source_chunks.contains(&chunk.chunk_coord))
+                .all(|chunk| !store.contains_source_chunk(chunk.chunk_coord));
+        if publication_is_current {
+            continue;
+        }
+
+        let previous_sequence = events.latest_sequence();
+        if let Err(error) = store.publish_region_loaded_with_metadata_excluding_unloaded(
+            &config.world.id,
+            world_revision,
+            owner_sequence,
+            edit_revision,
+            &unloaded_source_chunks,
+            region,
+            registry,
+            &mut events,
+        ) {
+            error!(
+                "Could not publish voxel read interface for terrain chunk {:?}: {error}",
+                root.coord
+            );
+            continue;
+        }
+            let published_notices = events.latest_sequence().saturating_sub(previous_sequence);
+            if published_notices > 0 {
+                info!(
+                    "[VOXEL INTERFACE] terrain {:?} published {} source-chunk lifecycle notices (world revision {})",
+                    root.coord, published_notices, state.world_revision
+                );
+            }
+
+            let existing = owner_runtime.by_region.get(&region_key).cloned();
+            let owner = if let Some(owner) = existing {
+                let epoch = match owner.read_epoch() {
+                    Ok(epoch) => epoch,
+                    Err(error) => {
+                        error!("Could not read terrain voxel owner epoch: {error}");
+                        behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                        owner_runtime.by_region.remove(&region_key);
+                        continue;
+                    }
+                };
+                let incompatible_region = epoch.world_id() != config.world.id
+                    || epoch.region().terrain_coord != region.terrain_coord
+                    || epoch.region().source_chunk_origin != region.source_chunk_origin
+                    || epoch.region().dimension_bounds != region.dimension_bounds;
+
+                if incompatible_region {
+                    None
+                } else {
+                    let registry_changed = epoch.shape_table().registry_fingerprint()
+                        != shape_table.registry_fingerprint();
+                    let shape_table_changed =
+                        epoch.shape_table_revision() != shape_table.revision();
+                    let mut revision_published = false;
+                    if registry_changed {
+                        if let Err(error) = owner.replace_registry_and_shape_table(
+                            registry.clone(),
+                            shape_table.clone(),
+                            state.world_revision,
+                        ) {
+                            error!("Could not publish terrain voxel registry/shape epoch: {error}");
+                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                            owner_runtime.by_region.remove(&region_key);
+                            continue;
+                        }
+                        revision_published = true;
+                    } else if shape_table_changed {
+                        if let Err(error) =
+                            owner.replace_shape_table(shape_table.clone(), state.world_revision)
+                        {
+                            error!("Could not publish terrain collision shape epoch: {error}");
+                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                            owner_runtime.by_region.remove(&region_key);
+                            continue;
+                        }
+                        revision_published = true;
+                    }
+
+                    let latest = match owner.read_epoch() {
+                        Ok(epoch) => epoch,
+                        Err(error) => {
+                            error!("Could not reread terrain voxel owner epoch: {error}");
+                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                            owner_runtime.by_region.remove(&region_key);
+                            continue;
+                        }
+                    };
+                    if latest.region() != region
+                        || (latest.world_revision() != state.world_revision && !revision_published)
+                    {
+                        if let Err(error) =
+                            owner.publish_region(region.clone(), state.world_revision)
+                        {
+                            error!("Could not publish terrain source-region revision: {error}");
+                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                            owner_runtime.by_region.remove(&region_key);
+                            continue;
+                        }
+                    }
+                    Some(owner)
+                }
+            } else {
+                None
+            };
+
+            let owner = if let Some(owner) = owner {
+                owner
+            } else {
+                match create_initial_terrain_voxel_owner(
+                    config.world.id.clone(),
+                    state.world_revision,
+                    region,
+                    registry.clone(),
+                    voxel_edit_ledger.revision_for_world(&config.world.id),
+                ) {
+                    Ok(owner) => Arc::new(owner),
+                    Err(error) => {
+                        error!(
+                            "Could not construct terrain VoxelWorldOwner for {:?}: {error}",
+                            root.coord
+                        );
+                        behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                        owner_runtime.by_region.remove(&region_key);
+                        continue;
+                    }
+                }
+            };
+            if owner_runtime
+                .by_region
+                .get(&region_key)
+                .is_some_and(|current| !Arc::ptr_eq(current, &owner))
+            {
+                behavior_owner_event_cursor
+                    .forget_owner_region(&mut behavior_scheduler, region_key);
+            }
+            owner_runtime.by_region.insert(region_key, owner);
+            owner_runtime
+                .published_regions
+                .insert(region_key, (root_entity, state.world_revision));
+    }
+    let unloaded_owner_regions = owner_runtime
+        .by_region
+        .keys()
+        .copied()
+        .filter(|region_origin| !live_region_origins.contains(region_origin))
+        .collect::<Vec<_>>();
+    for region_origin in unloaded_owner_regions {
+        behavior_owner_event_cursor
+            .forget_owner_region(&mut behavior_scheduler, region_origin);
+    }
+    owner_runtime
+        .by_region
+        .retain(|region_origin, _| live_region_origins.contains(region_origin));
+    owner_runtime
+        .published_regions
+        .retain(|region_origin, _| live_region_origins.contains(region_origin));
+    products.retain_regions(&live_region_origins);
+
+    let rebase_position = if (grid.cell_size_world_units() - 1.0).abs() <= 1.0e-9 {
+        absolute_world_origin_block_position(origin.0).ok()
+    } else {
+        None
+    };
+    let active_owner = rebase_position.and_then(|rebase| {
+        owner_runtime.by_region.values().find_map(|owner| {
+            let epoch = owner.read_epoch().ok()?;
+            let region = epoch.region();
+            let expected_x = region.source_chunk_origin[0].checked_mul(SOURCE_CHUNK_EDGE)?;
+            let expected_z = region.source_chunk_origin[1].checked_mul(SOURCE_CHUNK_EDGE)?;
+            let max_y = rebase.y.checked_add(96)?;
+            (rebase.x == expected_x
+                && rebase.z == expected_z
+                && rebase.y >= region.dimension_bounds.min_y
+                && max_y <= region.dimension_bounds.max_y_exclusive)
+                .then(|| (owner.clone(), rebase))
+        })
+    });
+
+    if let (Some((owner, rebase)), Some(snapshot_owner), Some(consumer)) = (
+        active_owner,
+        collision_owner.as_deref_mut(),
+        collision_consumer.as_deref(),
+    ) {
+        let current_origin = owner
+            .read_epoch()
+            .map(|epoch| epoch.absolute_rebase_origin());
+        if current_origin != Ok(rebase) {
+            if let Err(error) = owner.publish_rebase(rebase) {
+                error!("Could not publish terrain collision rebase: {error}");
+                if owner_runtime.active_owner.take().is_some() {
+                    consumer.invalidate_all();
+                    snapshot_owner.clear_owner();
+                }
+                return;
+            }
+        }
+
+        let changed = owner_runtime
+            .active_owner
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(active, &owner));
+        if changed || !snapshot_owner.has_owner() {
+            if changed {
+                consumer.invalidate_all();
+            }
+            match owner.read_epoch() {
+                Ok(epoch) => info!(
+                    "[VOXEL COLLISION] installed terrain owner world={} world_revision={} owner_epoch={} chunk_feed={} shape_revision={} region={:?} rebase={:?}",
+                    epoch.world_id(),
+                    epoch.world_revision(),
+                    epoch.owner_epoch_sequence(),
+                    epoch.event_feed_sequence(),
+                    epoch.shape_table_revision(),
+                    epoch.region().source_chunk_origin,
+                    epoch.absolute_rebase_origin(),
+                ),
+                Err(error) => {
+                    error!("Could not inspect installed terrain owner epoch: {error}");
+                    consumer.invalidate_all();
+                    snapshot_owner.clear_owner();
+                    owner_runtime.active_owner = None;
+                    return;
+                }
+            }
+            snapshot_owner.set_owner_from_registry(owner.clone());
+            owner_runtime.active_owner = Some(owner);
+        }
+    } else if let (Some(snapshot_owner), Some(consumer)) = (
+        collision_owner.as_deref_mut(),
+        collision_consumer.as_deref(),
+    ) {
+        if owner_runtime.active_owner.take().is_some() {
+            consumer.invalidate_all();
+            snapshot_owner.clear_owner();
+        }
     }
 
-    let quad_capacity = wet_cell_count;
-    positions.reserve(quad_capacity * 4);
-    normals.reserve(quad_capacity * 4);
-    uvs.reserve(quad_capacity * 4);
-    indices.reserve(quad_capacity * 6);
+    // Initial products predate owner creation. Record separate render and collider identities
+    // only when their immutable input still equals the newly published owner epoch.
+    for (root_entity, mut root) in &mut roots {
+        let Some(region) = root.data.voxel_region.as_ref() else {
+            continue;
+        };
+        let region_origin = region.source_chunk_origin;
+        let Some(owner) = owner_runtime.by_region.get(&region_origin) else {
+            continue;
+        };
+        let Ok(epoch) = owner.read_epoch() else {
+            continue;
+        };
+        if !source_region_matches_owner_epoch(region, &epoch) {
+            let source_chunks = root.voxel_chunks.keys().copied().collect::<Vec<_>>();
+            for source_chunk in source_chunks {
+                products.set(
+                    region_origin,
+                    source_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+            }
+            continue;
+        }
+        let Ok(snapshot) = make_voxel_region_build_snapshot(root_entity, owner.clone(), &owner_runtime) else {
+            continue;
+        };
+        let terrain_origin_absolute =
+            voxel_terrain_origin_absolute(snapshot.owner_epoch.region().terrain_coord, *grid);
+        let owner_revision = match voxel_state_cache::voxel_product_owner_revision(
+            &snapshot.owner_epoch,
+            terrain_origin_absolute,
+        ) {
+            Ok(revision) => revision,
+            Err(error) => {
+                warn!("Could not capture VoxelTerrain product revision for {:?}: {error}", root.coord);
+                continue;
+            }
+        };
+        if let Err(error) = voxel_state_cache::validate_voxel_product_owner_revision(
+            &owner_revision,
+            &snapshot.build_region,
+            &snapshot.registry,
+            terrain_origin_absolute,
+        ) {
+            warn!("VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}", root.coord);
+            for source_chunk in root.voxel_chunks.keys().copied() {
+                products.set(
+                    region_origin,
+                    source_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+            }
+            continue;
+        }
+        let identities = root
+            .voxel_chunks
+            .keys()
+            .map(|source_coord| {
+                (
+                    *source_coord,
+                    VoxelChunkBuildIdentity::capture_with_validated_product_revision(
+                        &owner_revision,
+                        &snapshot.build_region,
+                        *source_coord,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (source_coord, identity) in identities {
+            let Some(identity) = identity else {
+                products.set(
+                    region_origin,
+                    source_coord,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+                continue;
+            };
+            if let Some(installed) = root.voxel_chunks.get_mut(&source_coord) {
+                // Never infer product provenance from the current owner snapshot. Initial and
+                // rebuilt products must carry the exact identity returned by their builders.
+                let render_identity = installed.render_identity.clone();
+                let collision_identity = installed.collision_identity.clone();
+                if render_identity.as_ref() == Some(&identity)
+                    && collision_identity.as_ref() == Some(&identity)
+                {
+                    products.set(
+                        region_origin,
+                        source_coord,
+                        VoxelChunkProductStatus::Current { identity },
+                    );
+                } else {
+                    products.set(
+                        region_origin,
+                        source_coord,
+                        VoxelChunkProductStatus::Rebuilding {
+                            desired: identity,
+                            render_identity,
+                            collision_identity,
+                            attempts: 0,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
 
-    for local_z in 0..FACE_EDGE {
-        for local_x in 0..FACE_EDGE {
-            let index = local_z * FACE_EDGE + local_x;
-            if water.coverage[index] < 1.0 - f32::EPSILON {
+/// Rebuilds only source chunks whose own or cardinal-neighbour geometry inputs changed.
+///
+/// Each task is bounded to one 16×16 source chunk and carries the complete product identity
+/// from one immutable owner/halo snapshot. The stale render may remain as a visual fallback,
+/// but outdated collision is invalidated and target/spawn readiness remain gated on failure.
+fn rebuild_voxel_region_snapshots(
+    mode: Res<State<AppMode>>,
+    config: Res<RuntimeConfig>,
+    grid: Res<GridSpec>,
+    origin: Res<WorldOrigin>,
+    camera: Query<&Transform, With<FreeFlyCamera>>,
+    block_materials: Res<BlockMaterials>,
+    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
+    mut state: ResMut<TerrainStreamingState>,
+    mut products: ResMut<VoxelChunkProductRegistry>,
+    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
+    mut store: ResMut<VoxelChunkReadStore>,
+    mut events: ResMut<VoxelChunkEventFeed>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
+    let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
+    if *mode.get() != AppMode::Simulation || !block_materials.is_ready() {
+        return;
+    }
+
+    // Poll completed work without blocking the Update schedule.
+    let mut completed = Vec::new();
+    for (task_key, pending) in &mut state.rebuild_pending {
+        if let Some(result) = block_on(poll_once(&mut pending.task)) {
+            completed.push((*task_key, result));
+        }
+    }
+
+    for (task_key, result) in completed {
+        let Some(pending) = state.rebuild_pending.remove(&task_key) else {
+            continue;
+        };
+        let request = pending.request;
+        let target_chunk = request.identity.target_chunk;
+        let region_origin = request.identity.source_chunk_origin;
+        let voxel_build = match result {
+            Ok(build) => build,
+            Err(error) => {
+                error!(
+                    "VoxelTerrain rebuild failed for source chunk {target_chunk:?} in region {:?}: {error}; leaving the installed state unchanged and readiness gated by current product identity",
+                    request.identity.terrain_coord
+                );
+                record_voxel_rebuild_failure(
+                    &mut state,
+                    &mut products,
+                    task_key,
+                    request.identity.clone(),
+                    error.clone(),
+                );
+                continue;
+            }
+        };
+
+        let Some(current_owner) = owner_runtime.by_region.get(&region_origin) else {
+            products.set(
+                region_origin,
+                target_chunk,
+                VoxelChunkProductStatus::WaitingForOwner,
+            );
+            continue;
+        };
+        let current_snapshot = match make_voxel_region_build_snapshot(
+            request.snapshot.root_entity,
+            current_owner.clone(),
+            &owner_runtime,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                warn!(
+                    "Could not validate VoxelTerrain source chunk {target_chunk:?} in region {:?}: {error}",
+                    request.identity.terrain_coord
+                );
+                record_voxel_rebuild_failure(
+                    &mut state,
+                    &mut products,
+                    task_key,
+                    request.identity.clone(),
+                    error,
+                );
+                continue;
+            }
+        };
+        let loaded_root_entity = state
+            .loaded
+            .get(&request.identity.terrain_coord)
+            .copied();
+        let terrain_origin_absolute = voxel_terrain_origin_absolute(
+            request.identity.terrain_coord,
+            *grid,
+        );
+        let current_owner_revision = voxel_state_cache::voxel_product_owner_revision(
+            &current_snapshot.owner_epoch,
+            terrain_origin_absolute,
+        )
+        .ok();
+        let current_identity = current_owner_revision.as_ref().and_then(|owner_revision| {
+            VoxelChunkBuildIdentity::capture_with_product_revision(
+                owner_revision,
+                &current_snapshot.build_region,
+                target_chunk,
+            )
+        });
+        if loaded_root_entity != Some(request.snapshot.root_entity)
+            || current_identity.as_ref() != Some(&request.identity)
+        {
+            if loaded_root_entity != Some(request.snapshot.root_entity)
+                || current_identity.is_none()
+            {
+                products.set(
+                    region_origin,
+                    target_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+            } else {
+                // A stale worker is never installed. Expose the latest desired identity as
+                // degraded and back off before scheduling its replacement; preserve only the
+                // existing render fallback, never a collider whose identity no longer matches.
+                let current_identity =
+                    current_identity.expect("the current identity was checked above");
+                let message = format!(
+                    "discarded stale async build captured from {:?}; current target/cardinal identity is {:?}",
+                    request.identity, current_identity
+                );
+                warn!(
+                    "VoxelTerrain stale rebuild rejected for source chunk {target_chunk:?} in region {:?}: {message}; stale collision remains invalidated and only a visual fallback may remain",
+                    request.identity.terrain_coord
+                );
+                record_voxel_rebuild_failure(
+                    &mut state,
+                    &mut products,
+                    task_key,
+                    current_identity,
+                    message,
+                );
+            }
+            continue;
+        }
+
+        let Some(mut chunk_build) = voxel_build
+            .chunks
+            .into_iter()
+            .next()
+            .map(|(_, build)| build)
+        else {
+            error!(
+                "VoxelTerrain rebuild produced no output for requested source chunk {target_chunk:?}; retaining its installed pair"
+            );
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                request.identity.clone(),
+                "worker returned no source chunk result".to_owned(),
+            );
+            continue;
+        };
+
+        if let Some((missing_key, _)) = chunk_build
+            .render_meshes
+            .iter()
+            .find(|(key, _)| !block_materials.materials.contains_key(key))
+        {
+            let message = format!("source chunk references unavailable material '{missing_key}'");
+            error!(
+                "VoxelTerrain source chunk {target_chunk:?} references unavailable material '{missing_key}'; retaining its installed pair"
+            );
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                request.identity.clone(),
+                message,
+            );
+            continue;
+        }
+
+        let Some(source_chunk) = current_snapshot.build_region.source_chunk(target_chunk) else {
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                request.identity.clone(),
+                format!("current build region omitted target source chunk {target_chunk:?}"),
+            );
+            continue;
+        };
+        if let Err(error) = source_chunk.validate_with_registry(&current_snapshot.registry) {
+            error!(
+                "VoxelTerrain source chunk {target_chunk:?} failed validation before install: {error}; retaining its installed pair"
+            );
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                request.identity.clone(),
+                error.clone(),
+            );
+            continue;
+        }
+
+        let Ok((_, mut root)) = roots.get_mut(request.snapshot.root_entity) else {
+            products.set(
+                region_origin,
+                target_chunk,
+                VoxelChunkProductStatus::WaitingForOwner,
+            );
+            continue;
+        };
+        if root.coord != request.identity.terrain_coord
+            || root.data.voxel_region.as_ref().is_none_or(|region| {
+                region.source_chunk_origin != request.identity.source_chunk_origin
+            })
+        {
+            products.set(
+                region_origin,
+                target_chunk,
+                VoxelChunkProductStatus::WaitingForOwner,
+            );
+            continue;
+        }
+
+        // Re-read the owner immediately before replacing installed products. The completion
+        // snapshot above is not sufficient: the owner may advance while material/read-cache
+        // checks run. Require both the exact request identity and the builder-returned identity
+        // to match this final immutable owner epoch.
+        let install_snapshot = match make_voxel_region_build_snapshot(
+            request.snapshot.root_entity,
+            current_owner.clone(),
+            &owner_runtime,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                record_voxel_rebuild_failure(
+                    &mut state,
+                    &mut products,
+                    task_key,
+                    request.identity.clone(),
+                    format!("could not capture final owner epoch before product installation: {error}"),
+                );
+                continue;
+            }
+        };
+        let produced_identity_matches_request = request.identity.product_identity.as_ref()
+            == Some(&chunk_build.product_identity);
+        let install_owner_revision = match voxel_state_cache::voxel_product_owner_revision(
+            &install_snapshot.owner_epoch,
+            terrain_origin_absolute,
+        ) {
+            Ok(revision) => revision,
+            Err(error) => {
+                record_voxel_rebuild_failure(
+                    &mut state,
+                    &mut products,
+                    task_key,
+                    request.identity.clone(),
+                    format!("could not capture final voxel owner revision: {error}"),
+                );
+                continue;
+            }
+        };
+        let final_scheduler_identity = VoxelChunkBuildIdentity::capture_with_product_revision(
+            &install_owner_revision,
+            &install_snapshot.build_region,
+            target_chunk,
+        );
+        let final_product_current = final_scheduler_identity
+            .as_ref()
+            .and_then(|identity| identity.product_identity.as_ref())
+            == Some(&chunk_build.product_identity);
+        if !produced_identity_matches_request
+            || !final_product_current
+            || final_scheduler_identity.as_ref() != Some(&request.identity)
+        {
+            let failure_identity = final_scheduler_identity.unwrap_or_else(|| request.identity.clone());
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                failure_identity,
+                "rejected voxel products because their captured owner/overlay/registry/origin/chunk/halo identity changed immediately before installation".to_owned(),
+            );
+            continue;
+        }
+
+        // Publish the same final snapshot that authorized the product replacement.
+        if let Err(error) = store.publish_region_loaded_with_metadata_excluding_unloaded(
+            &request.identity.world_id,
+            request.identity.world_revision,
+            Some(install_snapshot.owner_epoch.owner_epoch_sequence()),
+            Some(install_snapshot.owner_epoch.edit_ledger_revision()),
+            install_snapshot.owner_epoch.unloaded_chunks(),
+            &install_snapshot.build_region,
+            &install_snapshot.registry,
+            &mut events,
+        ) {
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                request.identity.clone(),
+                format!("could not publish final read view before product installation: {error}"),
+            );
+            continue;
+        }
+
+        if let Some(previous) = root.voxel_chunks.remove(&target_chunk) {
+            for child in previous.collision_entities {
+                commands.entity(child).despawn();
+            }
+            for child in previous.render_entities {
+                commands.entity(child).despawn();
+            }
+        }
+
+        let partial_box_count = chunk_build.partial_collider_box_count;
+        let collision_vertex_count = chunk_build.collision_vertex_count;
+        let block_count = chunk_build.block_count;
+        let visible_face_count = chunk_build.visible_face_count;
+        let mut installed = VoxelChunkInstalledChildren::default();
+
+        if let Some(collider) = chunk_build.collider.take() {
+            let child = commands
+                .spawn((
+                    Name::new(format!(
+                        "terrain-voxel-full-collision:{}:{}:{}:{}",
+                        root.coord[0], root.coord[1], target_chunk[0], target_chunk[1]
+                    )),
+                    collider,
+                    Transform::default(),
+                    ChildOf(request.snapshot.root_entity),
+                ))
+                .id();
+            installed.collision_entities.push(child);
+        }
+        if let Some(collider) = chunk_build.partial_collider.take() {
+            let child = commands
+                .spawn((
+                    Name::new(format!(
+                        "terrain-voxel-partial-collision:{}:{}:{}:{}",
+                        root.coord[0], root.coord[1], target_chunk[0], target_chunk[1]
+                    )),
+                    collider,
+                    Transform::default(),
+                    ChildOf(request.snapshot.root_entity),
+                ))
+                .id();
+            installed.collision_entities.push(child);
+        }
+
+        let mut render_vertex_count = 0_usize;
+        for (material_key, mesh) in chunk_build.render_meshes {
+            let material = block_materials
+                .materials
+                .get(&material_key)
+                .expect("voxel material keys were preflighted before chunk replacement");
+            render_vertex_count = render_vertex_count.saturating_add(mesh.count_vertices());
+            let mesh_handle = meshes.add(mesh);
+            let child = commands
+                .spawn((
+                    Name::new(format!(
+                        "terrain-voxel:{}:{}:{}:{}:{material_key}",
+                        root.coord[0], root.coord[1], target_chunk[0], target_chunk[1]
+                    )),
+                    Mesh3d(mesh_handle.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Visibility::Inherited,
+                    Transform::default(),
+                    ChildOf(request.snapshot.root_entity),
+                ))
+                .id();
+            installed.render_entities.push(child);
+            installed.render_meshes.push(mesh_handle);
+        }
+
+        let installed_identity = VoxelChunkBuildIdentity::from_product_identity(
+            chunk_build.product_identity.clone(),
+        )
+        .expect("revision-aware rebuild output contains an owner-bound product identity");
+        installed.render_identity = Some(installed_identity.clone());
+        installed.collision_identity = Some(installed_identity.clone());
+        root.voxel_chunks.insert(target_chunk, installed);
+        products.set(
+            region_origin,
+            target_chunk,
+            VoxelChunkProductStatus::Current {
+                identity: installed_identity,
+            },
+        );
+        root.data.voxel_region = Some(install_snapshot.build_region.clone());
+        root.voxel_registry = Some(install_snapshot.registry.clone());
+        root.voxel_spawn_bounds = Some(install_snapshot.owner_epoch.region().dimension_bounds);
+        root.voxel_collision_ready = voxel_region_collision_products_ready(
+            &install_snapshot.owner_epoch,
+            &install_snapshot.build_region,
+            terrain_origin_absolute,
+            &root.voxel_chunks,
+        );
+        root.voxel_spawn_columns.retain(|column| {
+            [
+                column.block_x.div_euclid(SOURCE_CHUNK_EDGE),
+                column.block_z.div_euclid(SOURCE_CHUNK_EDGE),
+            ] != target_chunk
+        });
+        root.voxel_spawn_columns
+            .extend(chunk_build.spawn_columns.into_iter());
+
+        info!(
+            "[VOXEL CHUNK REBUILD INSTALL] world='{}' region={:?} source_chunk={target_chunk:?} owner_epoch={} source_revision={} neighbour_revisions={:?} block_count={block_count} visible_faces={visible_face_count} render_vertices={render_vertex_count} render_meshes={} collision_vertices={collision_vertex_count} partial_boxes={partial_box_count} collision_ready={} mesh_ms={:.2} collision_ms={:.2}",
+            request.identity.world_id,
+            request.identity.terrain_coord,
+            install_snapshot.owner_epoch.owner_epoch_sequence(),
+            request.identity.source_chunk_revision,
+            request.identity.neighbour_chunk_revisions,
+            root.voxel_chunks
+                .get(&target_chunk)
+                .map_or(0, |chunk| chunk.render_entities.len()),
+            root.voxel_collision_ready,
+            voxel_build.meshing_elapsed.as_secs_f64() * 1000.0,
+            voxel_build.collision_elapsed.as_secs_f64() * 1000.0,
+        );
+        state.rebuild_failed.remove(&task_key);
+    }
+
+    // One immutable region/halo snapshot is shared by all candidate source-chunk tasks.
+    // Work remains bounded by the existing max_parallel_voxel_region_builds setting.
+    let camera_absolute = camera.iter().next().map_or_else(
+        || DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from)),
+        |transform| origin.0 + transform.translation.as_dvec3(),
+    );
+    let dispatch_origin = grid.origin_absolute_world_units();
+    let cell_size = grid.cell_size_world_units();
+    let mut candidates = Vec::new();
+
+    for (root_entity, mut root) in roots.iter_mut() {
+        let Some(region) = root.data.voxel_region.as_ref() else {
+            continue;
+        };
+        let region_origin = region.source_chunk_origin;
+        let Some(owner) = owner_runtime.by_region.get(&region_origin) else {
+            invalidate_region_collision_products(&mut root, &mut commands);
+            for source_chunk in root.voxel_chunks.keys().copied() {
+                products.set(
+                    region_origin,
+                    source_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+            }
+            continue;
+        };
+        let snapshot = match make_voxel_region_build_snapshot(
+            root_entity,
+            owner.clone(),
+            &owner_runtime,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                warn!(
+                    "Could not snapshot VoxelTerrain region {:?} for source-chunk rebuild: {error}",
+                    root.coord
+                );
+                invalidate_region_collision_products(&mut root, &mut commands);
+                for source_chunk in root.voxel_chunks.keys().copied() {
+                    products.set(
+                        region_origin,
+                        source_chunk,
+                        VoxelChunkProductStatus::WaitingForOwner,
+                    );
+                }
+                continue;
+            }
+        };
+
+        let terrain_origin_absolute =
+            voxel_terrain_origin_absolute(snapshot.owner_epoch.region().terrain_coord, *grid);
+        let owner_revision = match voxel_state_cache::voxel_product_owner_revision(
+            &snapshot.owner_epoch,
+            terrain_origin_absolute,
+        ) {
+            Ok(revision) => revision,
+            Err(error) => {
+                warn!("Could not capture VoxelTerrain product revision for {:?}: {error}", root.coord);
+                invalidate_region_collision_products(&mut root, &mut commands);
+                continue;
+            }
+        };
+        if let Err(error) = voxel_state_cache::validate_voxel_product_owner_revision(
+            &owner_revision,
+            &snapshot.build_region,
+            &snapshot.registry,
+            terrain_origin_absolute,
+        ) {
+            warn!("VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}", root.coord);
+            invalidate_region_collision_products(&mut root, &mut commands);
+            continue;
+        }
+
+        for source_chunk in snapshot.owner_epoch.region().source_chunks() {
+            let target_chunk = source_chunk.chunk_coord;
+            if !snapshot.owner_epoch.is_chunk_loaded(target_chunk) {
+                // Owner unload is a real lifecycle transition, not an instruction to keep
+                // displaying/using the previous source chunk. Remove both product classes and
+                // any spawn candidates; the readiness gate stays closed until a later load has
+                // rebuilt and installed a current revision-aware pair.
+                if let Some(unloaded) = root.voxel_chunks.remove(&target_chunk) {
+                    for entity in unloaded.collision_entities {
+                        commands.entity(entity).despawn();
+                    }
+                    for entity in unloaded.render_entities {
+                        commands.entity(entity).despawn();
+                    }
+                }
+                root.voxel_spawn_columns.retain(|column| {
+                    [
+                        column.block_x.div_euclid(SOURCE_CHUNK_EDGE),
+                        column.block_z.div_euclid(SOURCE_CHUNK_EDGE),
+                    ] != target_chunk
+                });
+                root.voxel_collision_ready = false;
+                products.set(
+                    region_origin,
+                    target_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+                continue;
+            }
+            let Some(identity) = VoxelChunkBuildIdentity::capture_with_validated_product_revision(
+                &owner_revision,
+                &snapshot.build_region,
+                target_chunk,
+            ) else {
+                products.set(
+                    region_origin,
+                    target_chunk,
+                    VoxelChunkProductStatus::WaitingForOwner,
+                );
+                continue;
+            };
+            let task_key = (region_origin, target_chunk);
+
+            let (render_identity, mut collision_identity) = root
+                .voxel_chunks
+                .get(&target_chunk)
+                .map(|chunk| {
+                    (
+                        chunk.render_identity.clone(),
+                        chunk.collision_identity.clone(),
+                    )
+                })
+                .unwrap_or((None, None));
+
+            if collision_identity.as_ref() != Some(&identity) {
+                if let Some(installed) = root.voxel_chunks.get_mut(&target_chunk) {
+                    // A newer owner/build identity invalidates the old collider immediately.
+                    // Preserve only its stale render fallback while the bounded replacement runs.
+                    for entity in installed.collision_entities.drain(..) {
+                        commands.entity(entity).despawn();
+                    }
+                    installed.collision_identity = None;
+                }
+                collision_identity = None;
+                root.voxel_collision_ready = false;
+            }
+
+            if render_identity.as_ref() == Some(&identity)
+                && collision_identity.as_ref() == Some(&identity)
+            {
+                products.set(
+                    region_origin,
+                    target_chunk,
+                    VoxelChunkProductStatus::Current {
+                        identity: identity.clone(),
+                    },
+                );
+                state.rebuild_failed.remove(&task_key);
                 continue;
             }
 
-            let world_x =
-                grid_origin.x + (water.start_cell[0] + local_x as i64) as f64 * cell_size_m;
-            let world_z =
-                grid_origin.z + (water.start_cell[1] + local_z as i64) as f64 * cell_size_m;
-            let x0 = local_x as f32 * cell_size_m as f32;
-            let x1 = (local_x + 1) as f32 * cell_size_m as f32;
-            let z0 = local_z as f32 * cell_size_m as f32;
-            let z1 = (local_z + 1) as f32 * cell_size_m as f32;
-            let surface_y = (f64::from(water.surface_height_m[index]) - base_height_m) as f32;
-            let base = positions.len() as u32;
-
-            positions.extend([
-                [x0, surface_y, z0],
-                [x0, surface_y, z1],
-                [x1, surface_y, z0],
-                [x1, surface_y, z1],
-            ]);
-            normals.extend([[0.0, 1.0, 0.0]; 4]);
-            uvs.extend([
-                world_aligned_material_uv(grid_origin.x, grid_origin.z, world_x, world_z, 8.0),
-                world_aligned_material_uv(
-                    grid_origin.x,
-                    grid_origin.z,
-                    world_x,
-                    world_z + cell_size_m,
-                    8.0,
-                ),
-                world_aligned_material_uv(
-                    grid_origin.x,
-                    grid_origin.z,
-                    world_x + cell_size_m,
-                    world_z,
-                    8.0,
-                ),
-                world_aligned_material_uv(
-                    grid_origin.x,
-                    grid_origin.z,
-                    world_x + cell_size_m,
-                    world_z + cell_size_m,
-                    8.0,
-                ),
-            ]);
-            indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-
-            if water.kinds[index] == water::WaterBodyKind::Waterfall {
-                let bed_height_m = water.bed_height_m[index];
-                let bottom_y = (f64::from(bed_height_m) - base_height_m) as f32;
-                let body_id = water.body_ids[index];
-                let u_x0 = ((world_x - grid_origin.x) / 8.0) as f32;
-                let u_x1 = ((world_x + cell_size_m - grid_origin.x) / 8.0) as f32;
-                let u_z0 = ((world_z - grid_origin.z) / 8.0) as f32;
-                let u_z1 = ((world_z + cell_size_m - grid_origin.z) / 8.0) as f32;
-                let v_bottom = (f64::from(bed_height_m) - base_height_m) as f32 / 8.0;
-                let v_top = surface_y / 8.0;
-
-                // Big Globe places one actual water block at each source cell. Its bottom is
-                // also exposed because the source preflight requires the volume below to be
-                // replaceable; this is a source block, not a terrain-to-surface water column.
-                append_waterfall_quad(
-                    &mut positions,
-                    &mut normals,
-                    &mut uvs,
-                    &mut indices,
-                    [
-                        [x0, bottom_y, z0],
-                        [x1, bottom_y, z0],
-                        [x0, bottom_y, z1],
-                        [x1, bottom_y, z1],
-                    ],
-                    [0.0, -1.0, 0.0],
-                    [[u_x0, u_z0], [u_x1, u_z0], [u_x0, u_z1], [u_x1, u_z1]],
+            if state
+                .rebuild_pending
+                .get(&task_key)
+                .is_some_and(|pending| pending.request.identity != identity)
+            {
+                state.rebuild_pending.remove(&task_key);
+            }
+            if state
+                .rebuild_pending
+                .get(&task_key)
+                .is_some_and(|pending| pending.request.identity == identity)
+            {
+                let attempts = state
+                    .rebuild_failed
+                    .get(&task_key)
+                    .filter(|failure| failure.identity == identity)
+                    .map_or(0, |failure| failure.attempts);
+                products.set(
+                    region_origin,
+                    target_chunk,
+                    VoxelChunkProductStatus::Rebuilding {
+                        desired: identity.clone(),
+                        render_identity,
+                        collision_identity,
+                        attempts,
+                    },
                 );
-
-                if !waterfall_neighbor_matches(
-                    water,
-                    waterfall_mesh_halo,
-                    local_x,
-                    local_z,
-                    -1,
-                    0,
-                    body_id,
-                    bed_height_m,
-                    water.surface_height_m[index],
-                ) {
-                    append_waterfall_quad(
-                        &mut positions,
-                        &mut normals,
-                        &mut uvs,
-                        &mut indices,
-                        [
-                            [x0, bottom_y, z0],
-                            [x0, bottom_y, z1],
-                            [x0, surface_y, z0],
-                            [x0, surface_y, z1],
-                        ],
-                        [-1.0, 0.0, 0.0],
-                        [
-                            [u_z0, v_bottom],
-                            [u_z1, v_bottom],
-                            [u_z0, v_top],
-                            [u_z1, v_top],
-                        ],
-                    );
-                }
-                if !waterfall_neighbor_matches(
-                    water,
-                    waterfall_mesh_halo,
-                    local_x,
-                    local_z,
-                    1,
-                    0,
-                    body_id,
-                    bed_height_m,
-                    water.surface_height_m[index],
-                ) {
-                    append_waterfall_quad(
-                        &mut positions,
-                        &mut normals,
-                        &mut uvs,
-                        &mut indices,
-                        [
-                            [x1, bottom_y, z0],
-                            [x1, surface_y, z0],
-                            [x1, bottom_y, z1],
-                            [x1, surface_y, z1],
-                        ],
-                        [1.0, 0.0, 0.0],
-                        [
-                            [u_z0, v_bottom],
-                            [u_z0, v_top],
-                            [u_z1, v_bottom],
-                            [u_z1, v_top],
-                        ],
-                    );
-                }
-                if !waterfall_neighbor_matches(
-                    water,
-                    waterfall_mesh_halo,
-                    local_x,
-                    local_z,
-                    0,
-                    -1,
-                    body_id,
-                    bed_height_m,
-                    water.surface_height_m[index],
-                ) {
-                    append_waterfall_quad(
-                        &mut positions,
-                        &mut normals,
-                        &mut uvs,
-                        &mut indices,
-                        [
-                            [x0, bottom_y, z0],
-                            [x0, surface_y, z0],
-                            [x1, bottom_y, z0],
-                            [x1, surface_y, z0],
-                        ],
-                        [0.0, 0.0, -1.0],
-                        [
-                            [u_x0, v_bottom],
-                            [u_x0, v_top],
-                            [u_x1, v_bottom],
-                            [u_x1, v_top],
-                        ],
-                    );
-                }
-                if !waterfall_neighbor_matches(
-                    water,
-                    waterfall_mesh_halo,
-                    local_x,
-                    local_z,
-                    0,
-                    1,
-                    body_id,
-                    bed_height_m,
-                    water.surface_height_m[index],
-                ) {
-                    append_waterfall_quad(
-                        &mut positions,
-                        &mut normals,
-                        &mut uvs,
-                        &mut indices,
-                        [
-                            [x0, bottom_y, z1],
-                            [x1, bottom_y, z1],
-                            [x0, surface_y, z1],
-                            [x1, surface_y, z1],
-                        ],
-                        [0.0, 0.0, 1.0],
-                        [
-                            [u_x0, v_bottom],
-                            [u_x1, v_bottom],
-                            [u_x0, v_top],
-                            [u_x1, v_top],
-                        ],
-                    );
-                }
+                continue;
             }
-        }
-    }
 
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices));
-    Some(mesh)
-}
-
-/// Build an independently offset top quad for every material column. Shared vertices are not
-/// suitable for excavation: averaging adjacent cut depths preserves the continuous surface cut into a
-/// shallow depression. Duplicated face vertices let the mesher close each real height step with
-/// a vertical, geology-aware wall while retaining smooth normals over the natural heightfield.
-fn build_terrain_meshes(
-    data: &TerrainChunkData,
-    block_world: &BlockWorld,
-    config: &RuntimeConfig,
-    grid: GridSpec,
-    parameters: &TerrainParameters<'_>,
-) -> (Vec<(String, Mesh)>, Mesh) {
-    let cell_size = grid.cell_size_world_units() as f32;
-    let cell_size_world = grid.cell_size_world_units();
-    let absolute_origin = grid.origin_absolute_world_units();
-    let chunk_origin_x = absolute_origin.x + data.start_cell[0] as f64 * cell_size_world;
-    let chunk_origin_z = absolute_origin.z + data.start_cell[1] as f64 * cell_size_world;
-    let base_height = parameters.base_height_m;
-    let vertex_edge = CHUNK_CELLS as usize + 1;
-    let mut vertex_frames = Vec::with_capacity(vertex_edge * vertex_edge);
-    for vertex_z in 0..vertex_edge {
-        for vertex_x in 0..vertex_edge {
-            vertex_frames.push(terrain_vertex_frame(data, vertex_x, vertex_z, cell_size));
-        }
-    }
-
-    let mut groups = HashMap::<String, TerrainMeshBuffers>::new();
-    let mut collider_positions = Vec::with_capacity(vertex_edge * vertex_edge);
-    let mut collider_top_vertex_indices = HashMap::with_capacity(vertex_edge * vertex_edge);
-    let mut collider_indices = Vec::with_capacity(128 * 128 * 6);
-
-    for z in 0..128_usize {
-        for x in 0..128_usize {
-            let cell_x = data.start_cell[0] + x as i64;
-            let cell_z = data.start_cell[1] + z as i64;
-            let cell = [cell_x, cell_z];
-            let excavation = block_world.excavation_depth(cell_x, cell_z);
-            let overlay_height = block_world.column_height(cell_x, cell_z, config);
-            let surface_offset = -excavation + overlay_height;
-            let biome = &parameters.biomes[data.biome_sample(x, z)];
-            let geology = generation::SurfaceGeology {
-                biome_index: data.biome_sample(x, z),
-                naturally_exposed_rock: data.material_sample(x, z) == 1,
-                soil_depth_m: data.soil_depth_sample(x, z),
-                surface_material_index: data.surface_material_index_sample(x, z),
-                column_cell: cell,
-                lake_clay_depth_m: data.lake_clay_depth_sample(x, z),
-            };
-            let generated_block_id =
-                generation::surface_block_id_for_geology(parameters, &geology, biome, excavation);
-            let block_id = block_world
-                .top_block_id(cell_x, cell_z)
-                .filter(|id| config.blocks.blocks.contains_key(*id))
-                .map(str::to_owned)
-                .unwrap_or(generated_block_id);
-
-            let positions = [
-                terrain_vertex_position(data, x, z, surface_offset, base_height, cell_size),
-                terrain_vertex_position(data, x, z + 1, surface_offset, base_height, cell_size),
-                terrain_vertex_position(data, x + 1, z, surface_offset, base_height, cell_size),
-                terrain_vertex_position(data, x + 1, z + 1, surface_offset, base_height, cell_size),
-            ];
-            let frame_indices = [
-                z * vertex_edge + x,
-                (z + 1) * vertex_edge + x,
-                z * vertex_edge + x + 1,
-                (z + 1) * vertex_edge + x + 1,
-            ];
-            let normals = frame_indices.map(|index| vertex_frames[index].0);
-            let tangents = frame_indices.map(|index| vertex_frames[index].1);
-            let vertex_keys =
-                frame_indices.map(|index| collision_vertex_key(index, surface_offset));
-            // Match top-face scale to the material's configured world-space texture period.
-            // The same world-aligned mapping is used for sidewalls, so parallax displacement
-            // has the intended physical scale and remains continuous across chunk boundaries.
-            let texture_scale = block_texture_scale(config, &block_id);
-            let local_x_world = x as f64 * cell_size_world;
-            let local_z_world = z as f64 * cell_size_world;
-            let uvs = [
-                world_aligned_material_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    local_x_world,
-                    local_z_world,
-                    texture_scale,
-                ),
-                world_aligned_material_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    local_x_world,
-                    local_z_world + cell_size_world,
-                    texture_scale,
-                ),
-                world_aligned_material_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    local_x_world + cell_size_world,
-                    local_z_world,
-                    texture_scale,
-                ),
-                world_aligned_material_uv(
-                    chunk_origin_x,
-                    chunk_origin_z,
-                    local_x_world + cell_size_world,
-                    local_z_world + cell_size_world,
-                    texture_scale,
-                ),
-            ];
-            groups
-                .entry(terrain_face_material_key(config, &block_id, "top"))
-                .or_default()
-                .push_quad_shared(
-                    positions,
-                    normals,
-                    tangents,
-                    uvs,
-                    vertex_keys,
-                    QuadWinding::Up,
-                );
-            // Physics geometry remains position-shared; it has no UV seam requirement.
-            append_collider_quad_shared(
-                &mut collider_positions,
-                &mut collider_indices,
-                &mut collider_top_vertex_indices,
-                positions,
-                vertex_keys,
-                QuadWinding::Up,
-            );
-
-            // Emit each undirected edge once: the west/south cell owns its +X/+Z boundary.
-            // A neighboring chunk's sample halo supplies the exact shared edge heights, while
-            // the outside face's biome profile is sampled deterministically from absolute space.
-            let east_cell = [cell_x + 1, cell_z];
-            let east_excavation = block_world.excavation_depth(east_cell[0], east_cell[1]);
-            let east_overlay = block_world.column_height(east_cell[0], east_cell[1], config);
-            append_boundary_wall(
-                TerrainCellEdge::PositiveX,
-                cell,
-                east_cell,
-                excavation,
-                surface_offset,
-                east_excavation,
-                -east_excavation + east_overlay,
-                data,
-                block_world,
-                config,
-                grid,
-                parameters,
-                chunk_origin_x,
-                chunk_origin_z,
-                &mut groups,
-                &mut collider_positions,
-                &mut collider_indices,
-            );
-
-            let north_cell = [cell_x, cell_z + 1];
-            let north_excavation = block_world.excavation_depth(north_cell[0], north_cell[1]);
-            let north_overlay = block_world.column_height(north_cell[0], north_cell[1], config);
-            append_boundary_wall(
-                TerrainCellEdge::PositiveZ,
-                cell,
-                north_cell,
-                excavation,
-                surface_offset,
-                north_excavation,
-                -north_excavation + north_overlay,
-                data,
-                block_world,
-                config,
-                grid,
-                parameters,
-                chunk_origin_x,
-                chunk_origin_z,
-                &mut groups,
-                &mut collider_positions,
-                &mut collider_indices,
-            );
-        }
-    }
-
-    vegetation_render::append_trunk_colliders(
-        &data.vegetation.trunk_colliders,
-        &mut collider_positions,
-        &mut collider_indices,
-    );
-
-    let usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-    let mut collider = Mesh::new(PrimitiveTopology::TriangleList, usage);
-    collider.insert_attribute(Mesh::ATTRIBUTE_POSITION, collider_positions);
-    collider.insert_indices(Indices::U32(collider_indices));
-
-    let mut surface_meshes = Vec::new();
-    let mut material_groups = groups.into_iter().collect::<Vec<_>>();
-    material_groups.sort_by(|left, right| left.0.cmp(&right.0));
-    for (block_id, buffers) in material_groups {
-        surface_meshes.push((block_id, buffers.into_mesh(usage)));
-    }
-
-    (surface_meshes, collider)
-}
-
-fn terrain_vertex_position(
-    data: &TerrainChunkData,
-    vertex_x: usize,
-    vertex_z: usize,
-    surface_offset: f32,
-    base_height: f32,
-    cell_size: f32,
-) -> [f32; 3] {
-    [
-        vertex_x as f32 * cell_size,
-        data.height_sample(vertex_x + 1, vertex_z + 1) + surface_offset - base_height,
-        vertex_z as f32 * cell_size,
-    ]
-}
-
-fn terrain_vertex_frame(
-    data: &TerrainChunkData,
-    vertex_x: usize,
-    vertex_z: usize,
-    cell_size: f32,
-) -> ([f32; 3], [f32; 4]) {
-    let sample_x = vertex_x + 1;
-    let sample_z = vertex_z + 1;
-    let left = data.height_sample(sample_x - 1, sample_z);
-    let right = data.height_sample(sample_x + 1, sample_z);
-    let back = data.height_sample(sample_x, sample_z - 1);
-    let front = data.height_sample(sample_x, sample_z + 1);
-    let dhdx = (right - left) / (2.0 * cell_size);
-    let dhdz = (front - back) / (2.0 * cell_size);
-    let normal = Vec3::new(-dhdx, 1.0, -dhdz).normalize_or_zero();
-    let tangent = Vec3::new(1.0, dhdx, 0.0).normalize_or_zero();
-    (normal.to_array(), [tangent.x, tangent.y, tangent.z, -1.0])
-}
-
-fn block_texture_scale(config: &RuntimeConfig, block_id: &str) -> f32 {
-    config
-        .blocks
-        .blocks
-        .get(block_id)
-        .map_or(1.0, |definition| definition.textures.texture_scale_m)
-}
-
-fn terrain_face_material_key(config: &RuntimeConfig, block_id: &str, face: &str) -> String {
-    let has_variant = config
-        .blocks
-        .blocks
-        .get(block_id)
-        .is_some_and(|definition| definition.textures.face_variants.contains_key(face));
-    if has_variant {
-        format!("{block_id}::{face}")
-    } else {
-        block_id.to_owned()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_boundary_wall(
-    edge: TerrainCellEdge,
-    current_cell: [i64; 2],
-    neighbor_cell: [i64; 2],
-    current_excavation: f32,
-    current_offset: f32,
-    neighbor_excavation: f32,
-    neighbor_offset: f32,
-    data: &TerrainChunkData,
-    block_world: &BlockWorld,
-    config: &RuntimeConfig,
-    grid: GridSpec,
-    parameters: &TerrainParameters<'_>,
-    chunk_origin_x: f64,
-    chunk_origin_z: f64,
-    groups: &mut HashMap<String, TerrainMeshBuffers>,
-    collider_positions: &mut Vec<[f32; 3]>,
-    collider_indices: &mut Vec<u32>,
-) {
-    if (current_offset - neighbor_offset).abs() <= 1.0e-4 {
-        return;
-    }
-    let (high_cell, high_excavation, low_offset, high_offset, high_is_current) =
-        if current_offset > neighbor_offset {
-            (
-                current_cell,
-                current_excavation,
-                neighbor_offset,
-                current_offset,
-                true,
-            )
-        } else {
-            (
-                neighbor_cell,
-                neighbor_excavation,
-                current_offset,
-                neighbor_offset,
-                false,
-            )
-        };
-
-    let geology = terrain_cell_geology(data, high_cell, grid, parameters);
-    let biome = &parameters.biomes[geology.biome_index];
-    let overlay_layers = block_world
-        .column(high_cell[0], high_cell[1])
-        .unwrap_or(&[]);
-    let segments = geological_sidewall_segments(
-        low_offset,
-        high_offset,
-        high_excavation,
-        overlay_layers,
-        &config.blocks.blocks,
-        geology.soil_depth_m,
-        geology.naturally_exposed_rock,
-        geology.lake_clay_depth_m,
-        generation::surface_material_id_from_profile(biome, geology.surface_material_index),
-        &biome.rock_block_id,
-        Some((parameters, biome, geology.column_cell)),
-    );
-    if segments.is_empty() {
-        return;
-    }
-
-    let local_x = (current_cell[0] - data.start_cell[0]) as usize;
-    let local_z = (current_cell[1] - data.start_cell[1]) as usize;
-    let (
-        start,
-        end,
-        base_start,
-        base_end,
-        along_start,
-        along_end,
-        normal,
-        tangent,
-        handedness,
-        winding,
-    ) = match edge {
-        TerrainCellEdge::PositiveX => {
-            let cell_size = grid.cell_size_world_units() as f32;
-            let edge_x = (local_x + 1) as f32 * cell_size;
-            let start_z = local_z as f32 * cell_size;
-            let end_z = (local_z + 1) as f32 * cell_size;
-            let sign = if high_is_current { 1.0 } else { -1.0 };
-            (
-                [edge_x, 0.0, start_z],
-                [edge_x, 0.0, end_z],
-                data.height_sample(local_x + 2, local_z + 1),
-                data.height_sample(local_x + 2, local_z + 2),
-                chunk_origin_z + local_z as f64 * grid.cell_size_world_units(),
-                chunk_origin_z + (local_z + 1) as f64 * grid.cell_size_world_units(),
-                Vec3::X * sign,
-                Vec3::Z,
-                -sign,
-                if sign > 0.0 {
-                    QuadWinding::PositiveX
+            let mut attempts = 0;
+            if let Some(failure) = state.rebuild_failed.get(&task_key).cloned() {
+                if failure.identity != identity {
+                    state.rebuild_failed.remove(&task_key);
                 } else {
-                    QuadWinding::NegativeX
-                },
-            )
-        }
-        TerrainCellEdge::PositiveZ => {
-            let cell_size = grid.cell_size_world_units() as f32;
-            let start_x = local_x as f32 * cell_size;
-            let end_x = (local_x + 1) as f32 * cell_size;
-            let edge_z = (local_z + 1) as f32 * cell_size;
-            let sign = if high_is_current { 1.0 } else { -1.0 };
-            (
-                [start_x, 0.0, edge_z],
-                [end_x, 0.0, edge_z],
-                data.height_sample(local_x + 1, local_z + 2),
-                data.height_sample(local_x + 2, local_z + 2),
-                chunk_origin_x + local_x as f64 * grid.cell_size_world_units(),
-                chunk_origin_x + (local_x + 1) as f64 * grid.cell_size_world_units(),
-                Vec3::Z * sign,
-                Vec3::X,
-                sign,
-                if sign > 0.0 {
-                    QuadWinding::PositiveZ
-                } else {
-                    QuadWinding::NegativeZ
-                },
-            )
-        }
-    };
-
-    for (block_id, bottom_offset, top_offset) in segments {
-        let bottom_start_y = base_start + bottom_offset - parameters.base_height_m;
-        let bottom_end_y = base_end + bottom_offset - parameters.base_height_m;
-        let top_start_y = base_start + top_offset - parameters.base_height_m;
-        let top_end_y = base_end + top_offset - parameters.base_height_m;
-        let quad = [
-            [start[0], bottom_start_y, start[2]],
-            [end[0], bottom_end_y, end[2]],
-            [start[0], top_start_y, start[2]],
-            [end[0], top_end_y, end[2]],
-        ];
-        let normal_array = normal.to_array();
-        let tangent_array = [tangent.x, tangent.y, tangent.z, handedness];
-        let normals = [normal_array; 4];
-        let tangents = [tangent_array; 4];
-        let texture_scale = block_texture_scale(config, &block_id);
-        let uv_origin_y = f64::from(base_start + bottom_offset);
-        let along_length = along_end - along_start;
-        let bottom_end_y = f64::from(base_end + bottom_offset);
-        let top_start_y = f64::from(base_start + top_offset);
-        let top_end_y = f64::from(base_end + top_offset);
-        let uvs = [
-            world_aligned_material_uv(along_start, uv_origin_y, 0.0, 0.0, texture_scale),
-            world_aligned_material_uv(
-                along_start,
-                uv_origin_y,
-                along_length,
-                bottom_end_y - uv_origin_y,
-                texture_scale,
-            ),
-            world_aligned_material_uv(
-                along_start,
-                uv_origin_y,
-                0.0,
-                top_start_y - uv_origin_y,
-                texture_scale,
-            ),
-            world_aligned_material_uv(
-                along_start,
-                uv_origin_y,
-                along_length,
-                top_end_y - uv_origin_y,
-                texture_scale,
-            ),
-        ];
-        groups
-            .entry(terrain_face_material_key(config, &block_id, "side"))
-            .or_default()
-            .push_quad(quad, normals, tangents, uvs, winding);
-        append_collider_quad(collider_positions, collider_indices, quad, winding);
-    }
-}
-
-fn terrain_cell_geology(
-    data: &TerrainChunkData,
-    cell: [i64; 2],
-    grid: GridSpec,
-    parameters: &TerrainParameters<'_>,
-) -> generation::SurfaceGeology {
-    let local_x = cell[0] - data.start_cell[0];
-    let local_z = cell[1] - data.start_cell[1];
-    if (0..CHUNK_CELLS).contains(&local_x) && (0..CHUNK_CELLS).contains(&local_z) {
-        let x = local_x as usize;
-        let z = local_z as usize;
-        return generation::SurfaceGeology {
-            biome_index: data.biome_sample(x, z),
-            naturally_exposed_rock: data.material_sample(x, z) == 1,
-            soil_depth_m: data.soil_depth_sample(x, z),
-            surface_material_index: data.surface_material_index_sample(x, z),
-            column_cell: cell,
-            lake_clay_depth_m: data.lake_clay_depth_sample(x, z),
-        };
-    }
-
-    let origin = grid.origin_absolute_world_units();
-    let cell_size = grid.cell_size_world_units();
-    let world_x = origin.x + cell[0] as f64 * cell_size + cell_size * 0.5;
-    let world_z = origin.z + cell[1] as f64 * cell_size + cell_size * 0.5;
-    generation::sample_surface_geology(parameters, world_x, world_z, cell_size)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn geological_sidewall_segments(
-    low_offset: f32,
-    high_offset: f32,
-    high_excavation: f32,
-    overlay_layers: &[BlockParcel],
-    block_definitions: &BTreeMap<String, crate::config::schema::BlockDefinition>,
-    soil_depth_m: f32,
-    naturally_exposed_rock: bool,
-    lake_clay_depth_m: Option<f32>,
-    soil_block_id: &str,
-    rock_block_id: &str,
-    rock_profile: Option<(
-        &TerrainParameters<'_>,
-        &crate::config::schema::TerrainBiomeDefinition,
-        [i64; 2],
-    )>,
-) -> Vec<(String, f32, f32)> {
-    if !low_offset.is_finite()
-        || !high_offset.is_finite()
-        || !high_excavation.is_finite()
-        || !soil_depth_m.is_finite()
-        || high_offset <= low_offset
-    {
-        return Vec::new();
-    }
-
-    let mut segments = Vec::new();
-    let floor_offset = -high_excavation;
-    let geology_top = high_offset.min(floor_offset);
-    if geology_top > low_offset {
-        if let Some(clay_depth_m) = lake_clay_depth_m.filter(|depth| {
-            depth.is_finite() && *depth > generation::BIG_GLOBE_LAKE_PRIMARY_SURFACE_DEPTH_M
-        }) {
-            let clay_bottom_offset = -clay_depth_m;
-            let mud_bottom_offset = -generation::BIG_GLOBE_LAKE_PRIMARY_SURFACE_DEPTH_M;
-            let rock_top_offset = if naturally_exposed_rock {
-                clay_bottom_offset
-            } else {
-                -soil_depth_m
-            };
-            let rock_top = geology_top.min(rock_top_offset);
-            append_rock_material_segments(
-                &mut segments,
-                low_offset,
-                rock_top,
-                rock_top_offset,
-                rock_block_id,
-                rock_profile,
-            );
-            if !naturally_exposed_rock {
-                let soil_bottom = low_offset.max(rock_top_offset);
-                let soil_top = geology_top.min(clay_bottom_offset);
-                if soil_top > soil_bottom {
-                    segments.push((soil_block_id.to_owned(), soil_bottom, soil_top));
+                    attempts = failure.attempts;
+                    if failure.attempts >= VOXEL_REBUILD_MAX_ATTEMPTS
+                        || Instant::now() < failure.retry_after
+                    {
+                        products.set(
+                            region_origin,
+                            target_chunk,
+                            VoxelChunkProductStatus::Degraded {
+                                desired: identity.clone(),
+                                render_identity,
+                                collision_identity,
+                                attempts: failure.attempts,
+                                terminal: failure.attempts >= VOXEL_REBUILD_MAX_ATTEMPTS,
+                                last_error: failure.last_error.clone(),
+                            },
+                        );
+                        continue;
+                    }
+                    // Keep the prior failure record through retry dispatch so the next
+                    // failure increments the same bounded attempt counter. Success clears it.
                 }
             }
-            let clay_bottom = low_offset.max(clay_bottom_offset);
-            let clay_top = geology_top.min(mud_bottom_offset);
-            if clay_top > clay_bottom {
-                segments.push(("clay".to_owned(), clay_bottom, clay_top));
-            }
-            let mud_bottom = low_offset.max(mud_bottom_offset);
-            if geology_top > mud_bottom {
-                segments.push(("mud".to_owned(), mud_bottom, geology_top));
-            }
-        } else {
-            let rock_top_offset = if naturally_exposed_rock {
-                0.0
-            } else {
-                -soil_depth_m
-            };
-            let rock_top = geology_top.min(rock_top_offset);
-            append_rock_material_segments(
-                &mut segments,
-                low_offset,
-                rock_top,
-                rock_top_offset,
-                rock_block_id,
-                rock_profile,
+
+            products.set(
+                region_origin,
+                target_chunk,
+                VoxelChunkProductStatus::Rebuilding {
+                    desired: identity.clone(),
+                    render_identity: render_identity.clone(),
+                    collision_identity: collision_identity.clone(),
+                    attempts,
+                },
             );
-            if !naturally_exposed_rock {
-                let soil_bottom = low_offset.max(rock_top_offset);
-                if geology_top > soil_bottom {
-                    segments.push((soil_block_id.to_owned(), soil_bottom, geology_top));
-                }
-            }
+            let region_distance = horizontal_distance_to_chunk(
+                camera_absolute.x,
+                camera_absolute.z,
+                identity.terrain_coord,
+                *grid,
+            );
+            candidates.push((
+                region_distance,
+                region_origin,
+                target_chunk,
+                snapshot.clone(),
+                identity,
+            ));
         }
     }
 
-    let mut layer_bottom = floor_offset;
-    for parcel in overlay_layers {
-        let Some(definition) = block_definitions.get(&parcel.block_id) else {
-            continue;
-        };
-        if !parcel.mass_units.is_finite()
-            || parcel.mass_units <= 0.0
-            || !definition.mass_per_placement.is_finite()
-            || definition.mass_per_placement <= 0.0
-            || !definition.height_per_placement_m.is_finite()
-            || definition.height_per_placement_m <= 0.0
-        {
-            continue;
-        }
-        let layer_height = definition.height_per_placement_m
-            * (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
-        if !layer_height.is_finite() || layer_height <= 0.0 {
-            continue;
-        }
-        let layer_top = layer_bottom + layer_height;
-        let clipped_bottom = low_offset.max(layer_bottom);
-        let clipped_top = high_offset.min(layer_top);
-        if clipped_top > clipped_bottom {
-            segments.push((parcel.block_id.clone(), clipped_bottom, clipped_top));
-        }
-        layer_bottom = layer_top;
-    }
-
-    segments.sort_by(|left, right| {
-        left.1
-            .total_cmp(&right.1)
-            .then_with(|| left.2.total_cmp(&right.2))
-            .then_with(|| left.0.cmp(&right.0))
+    candidates.sort_by(|left, right| {
+        left.0
+            .total_cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
     });
-    segments
+    let parallel_limit = config.engine.streaming.max_parallel_voxel_region_builds as usize;
+    let parallel_budget = parallel_limit.saturating_sub(state.rebuild_pending.len());
+
+    for (_, region_origin, target_chunk, snapshot, identity) in
+        candidates.into_iter().take(parallel_budget)
+    {
+        let task_key = (region_origin, target_chunk);
+        let worker_config = config.as_ref().clone();
+        let terrain_origin_absolute = DVec3::new(
+            dispatch_origin.x + identity.terrain_coord[0] as f64 * CHUNK_CELLS as f64 * cell_size,
+            0.0,
+            dispatch_origin.z + identity.terrain_coord[1] as f64 * CHUNK_CELLS as f64 * cell_size,
+        );
+        let worker_region = snapshot.build_region.clone();
+        let worker_registry = snapshot.registry.clone();
+        let worker_snapshot = snapshot.clone();
+        let worker_target = target_chunk;
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            build_voxel_region_output(
+                &worker_region,
+                &worker_registry,
+                &worker_config,
+                &worker_snapshot.owner_epoch,
+                terrain_origin_absolute,
+                Some(worker_target),
+            )
+        });
+        let request = VoxelChunkBuildRequest {
+            snapshot: snapshot.clone(),
+            identity,
+        };
+        info!(
+            "[VOXEL CHUNK REBUILD DISPATCH] world='{}' region={:?} source_chunk={target_chunk:?} owner_epoch={} source_revision={} neighbours={:?} pending={}",
+            request.identity.world_id,
+            request.identity.terrain_coord,
+            snapshot.owner_epoch.owner_epoch_sequence(),
+            request.identity.source_chunk_revision,
+            request.identity.neighbour_chunk_revisions,
+            state.rebuild_pending.len() + 1
+        );
+        state
+            .rebuild_pending
+            .insert(task_key, VoxelChunkRebuildTask { request, task });
+    }
 }
 
-fn append_rock_material_segments(
-    segments: &mut Vec<(String, f32, f32)>,
-    low_offset: f32,
-    high_offset: f32,
-    rock_top_offset: f32,
-    fallback_block_id: &str,
-    rock_profile: Option<(
-        &TerrainParameters<'_>,
-        &crate::config::schema::TerrainBiomeDefinition,
-        [i64; 2],
-    )>,
+/// Publishes the current camera's read-only block target from one immutable owner epoch.
+/// The ray is expressed in absolute world coordinates so world-origin rebasing cannot move a
+/// target independently of its voxel state.
+fn update_voxel_interaction_target(
+    cameras: Query<&Transform, With<FreeFlyCamera>>,
+    origin: Res<WorldOrigin>,
+    mode: Res<State<AppMode>>,
+    menu: Res<crate::ui::MenuState>,
+    console: Res<crate::console::ConsoleState>,
+    settings: Res<VoxelInteractionSettings>,
+    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
+    products: Res<VoxelChunkProductRegistry>,
+    mut target: ResMut<VoxelInteractionTarget>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
-    if high_offset <= low_offset {
+    let _performance_timer = performance_timer.start("terrain.update_voxel_interaction_target");
+    if *mode.get() != AppMode::Simulation || menu.visible || console.open {
+        *target = VoxelInteractionTarget::default();
         return;
     }
-    let Some((parameters, biome, column_cell)) = rock_profile else {
-        segments.push((fallback_block_id.to_owned(), low_offset, high_offset));
+
+    let Ok(camera) = cameras.single() else {
+        *target = VoxelInteractionTarget {
+            status: VoxelInteractionTargetStatus::Inactive,
+            ..default()
+        };
         return;
     };
-    if biome.rock_layers.is_empty() {
-        segments.push((fallback_block_id.to_owned(), low_offset, high_offset));
+    let camera_absolute = origin.0 + camera.translation.as_dvec3();
+    if !camera_absolute.is_finite() {
+        *target = VoxelInteractionTarget {
+            status: VoxelInteractionTargetStatus::Error(
+                "camera absolute position is not finite".to_owned(),
+            ),
+            ..default()
+        };
         return;
     }
 
-    let mut boundaries = vec![low_offset, high_offset];
-    for rule in &biome.rock_layers {
-        let rule_bottom = rock_top_offset - rule.depth_range_m[1];
-        let rule_top = rock_top_offset - rule.depth_range_m[0];
-        if rule_bottom > low_offset && rule_bottom < high_offset {
-            boundaries.push(rule_bottom);
+    let floor_x = camera_absolute.x.floor();
+    let floor_z = camera_absolute.z.floor();
+    if floor_x < i64::MIN as f64
+        || floor_x >= i64::MAX as f64
+        || floor_z < i64::MIN as f64
+        || floor_z >= i64::MAX as f64
+    {
+        *target = VoxelInteractionTarget {
+            status: VoxelInteractionTargetStatus::Error(
+                "camera position exceeds representable voxel X/Z coordinates".to_owned(),
+            ),
+            ..default()
+        };
+        return;
+    }
+    let camera_chunk = block_chunk_address(floor_x as i64, floor_z as i64);
+    let camera_chunk_coord = [camera_chunk.chunk_x, camera_chunk.chunk_z];
+
+    let Some(epoch) = owner_runtime.by_region.values().find_map(|owner| {
+        let epoch = owner.read_epoch().ok()?;
+        epoch
+            .region()
+            .contains_source_chunk(camera_chunk_coord)
+            .then_some(epoch)
+    }) else {
+        *target = VoxelInteractionTarget {
+            status: VoxelInteractionTargetStatus::OwnerUnavailable {
+                source_chunk_origin: camera_chunk_coord,
+            },
+            ..default()
+        };
+        return;
+    };
+
+    let ray = match BlockRay::new(
+        camera_absolute.to_array(),
+        camera.forward().as_vec3().as_dvec3().to_array(),
+        settings.reach_distance_m,
+    ) {
+        Ok(ray) => ray,
+        Err(error) => {
+            *target = VoxelInteractionTarget {
+                status: VoxelInteractionTargetStatus::Error(error.to_string()),
+                world_id: Some(epoch.world_id().to_owned()),
+                owner_epoch_sequence: Some(epoch.owner_epoch_sequence()),
+            };
+            return;
         }
-        if rule_top > low_offset && rule_top < high_offset {
-            boundaries.push(rule_top);
+    };
+
+    let mut status = match raycast_blocks(&epoch, ray, settings.max_cells_per_raycast) {
+        Ok(result) => VoxelInteractionTargetStatus::Raycast(result),
+        Err(error) => VoxelInteractionTargetStatus::Error(error.to_string()),
+    };
+    let product_blocker = match &status {
+        VoxelInteractionTargetStatus::Raycast(BlockRaycastResult::Hit(hit)) => {
+            let region_origin = [
+                hit.source_chunk_coord[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                hit.source_chunk_coord[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            ];
+            match products.status_for(region_origin, hit.source_chunk_coord) {
+                Some(product_status) if product_status.is_current() => None,
+                Some(product_status) => Some(format!(
+                    "source chunk {:?} derived render/collider products are not current: {product_status:?}",
+                    hit.source_chunk_coord
+                )),
+                None => Some(format!(
+                    "source chunk {:?} has no accepted render/collider product identity yet",
+                    hit.source_chunk_coord
+                )),
+            }
+        }
+        _ => None,
+    };
+    if let Some(reason) = product_blocker {
+        status = VoxelInteractionTargetStatus::Error(reason);
+    }
+    *target = VoxelInteractionTarget {
+        status,
+        world_id: Some(epoch.world_id().to_owned()),
+        owner_epoch_sequence: Some(epoch.owner_epoch_sequence()),
+    };
+}
+
+#[derive(SystemParam)]
+struct VoxelInteractionInputSystemParams<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    time: Res<'w, Time>,
+    mode: Res<'w, State<AppMode>>,
+    menu: Res<'w, crate::ui::MenuState>,
+    console: Res<'w, crate::console::ConsoleState>,
+    hotbar: ResMut<'w, VoxelHotbar>,
+    target: ResMut<'w, VoxelInteractionTarget>,
+    mining_session: ResMut<'w, crate::voxel::VoxelMiningSession>,
+    inventory: ResMut<'w, crate::voxel::VoxelInventory>,
+    catalogue_runtime: Res<'w, VoxelCatalogueRuntime>,
+    item_runtime: Res<'w, VoxelItemCatalogueRuntime>,
+    voxel_edit_ledger: ResMut<'w, VoxelEditLedger>,
+    owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
+    products: ResMut<'w, VoxelChunkProductRegistry>,
+    voxel_store: ResMut<'w, VoxelChunkReadStore>,
+    voxel_events: ResMut<'w, VoxelChunkEventFeed>,
+    origin: Res<'w, WorldOrigin>,
+    players: Query<'w, 's, (&'static Transform, &'static crate::entity::PlayerCapsuleGeometry)>,
+    commands: Commands<'w, 's>,
+    roots: Query<'w, 's, &'static mut TerrainChunkRoot>,
+}
+
+/// Applies the current revision-checked voxel target to the canonical owner.
+/// Number keys select catalogue-derived transient creative slots; mouse buttons invoke the
+/// existing atomic owner transactions. No legacy parcel inventory or save state is touched.
+fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
+    let VoxelInteractionInputSystemParams {
+        keys,
+        mouse,
+        time,
+        mode,
+        menu,
+        console,
+        mut hotbar,
+        mut target,
+        mut mining_session,
+        mut inventory,
+        catalogue_runtime,
+        item_runtime,
+        mut voxel_edit_ledger,
+        owner_runtime,
+        mut products,
+        mut voxel_store,
+        mut voxel_events,
+        origin,
+        players,
+        mut commands,
+        mut roots,
+    } = params;
+    if *mode.get() != AppMode::Simulation || menu.visible || console.open {
+        mining_session.reset();
+        return;
+    }
+
+    const SLOT_KEYS: [KeyCode; VOXEL_HOTBAR_SLOT_COUNT] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    for (slot, key) in SLOT_KEYS.into_iter().enumerate() {
+        if !keys.just_pressed(key) {
+            continue;
+        }
+        if hotbar.select_slot(slot) {
+            if let Some(state) = hotbar.selected_state() {
+                info!(
+                    "[VOXEL HOTBAR] selected_slot={} block={}",
+                    slot + 1,
+                    state.block_id
+                );
+            }
+        }
+        if inventory.select_hotbar_slot(slot) {
+            if let Some(stack) = inventory.selected_stack() {
+                info!(
+                    "[VOXEL ITEM HOTBAR] selected_slot={} item={} count={} damage={}",
+                    slot + 1,
+                    stack.item_id,
+                    stack.count,
+                    stack.damage
+                );
+            } else {
+                info!("[VOXEL ITEM HOTBAR] selected_slot={} empty", slot + 1);
+            }
         }
     }
-    boundaries.sort_by(f32::total_cmp);
-    boundaries.dedup_by(|left, right| (*left - *right).abs() <= 1.0e-4);
 
-    for pair in boundaries.windows(2) {
-        let bottom = pair[0];
-        let top = pair[1];
-        let midpoint = (bottom + top) * 0.5;
-        let depth = rock_top_offset - midpoint;
-        let block_id = generation::rock_material_at_depth(parameters, biome, column_cell, depth);
-        segments.push((block_id, bottom, top));
+    let break_pressed = mouse.pressed(MouseButton::Left);
+    let place_pressed = mouse.just_pressed(MouseButton::Right);
+    if !break_pressed && !place_pressed {
+        mining_session.reset();
+        return;
+    }
+
+    if place_pressed {
+        mining_session.reset();
+    }
+
+    let VoxelInteractionTargetStatus::Raycast(BlockRaycastResult::Hit(hit)) = &target.status else {
+        mining_session.reset();
+        return;
+    };
+    let Some(world_id) = target.world_id.clone() else {
+        mining_session.reset();
+        return;
+    };
+    let Some(owner_epoch_sequence) = target.owner_epoch_sequence else {
+        mining_session.reset();
+        return;
+    };
+
+    // Resolve the exact 128 m owner tile from the hit's source-chunk coordinate.
+    // div_euclid preserves region alignment for negative world coordinates.
+    let region_origin = [
+        hit.source_chunk_coord[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+            * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        hit.source_chunk_coord[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+            * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+    ];
+    let Some(owner) = owner_runtime.by_region.get(&region_origin) else {
+        warn!(
+            "[VOXEL INPUT] target source chunk {:?} has no loaded owner region {:?}",
+            hit.source_chunk_coord, region_origin
+        );
+        mining_session.reset();
+        return;
+    };
+    let Ok(current_epoch) = owner.read_epoch() else {
+        warn!(
+            "[VOXEL INPUT] could not read owner epoch for region {:?}",
+            region_origin
+        );
+        mining_session.reset();
+        return;
+    };
+    if current_epoch.world_id() != world_id.as_str()
+        || current_epoch.owner_epoch_sequence() != owner_epoch_sequence
+    {
+        // Do not execute actions against a target produced from an earlier owner snapshot.
+        // The owner transaction repeats stale-hit validation under its write lock.
+        mining_session.reset();
+        return;
+    }
+    if !products
+        .status_for(region_origin, hit.source_chunk_coord)
+        .is_some_and(VoxelChunkProductStatus::is_current)
+    {
+        warn!(
+            "[VOXEL INPUT] rejected edit because source chunk {:?} render/collider products are stale or unavailable",
+            hit.source_chunk_coord
+        );
+        *target = VoxelInteractionTarget::default();
+        mining_session.reset();
+        return;
+    }
+    let hit = hit.clone();
+    // The destination owner is resolved before the transaction. The owner API acquires both
+    // publication locks in a stable order and revalidates the target and shared ledger cursor.
+    let mut placement_owner = std::sync::Arc::clone(owner);
+
+    if place_pressed {
+        let Some(destination) = hit.placement_position() else {
+            warn!("[VOXEL PLACE] rejected: target has no unambiguous adjacent placement cell");
+            return;
+        };
+        let destination_address = block_chunk_address(destination.x, destination.z);
+        let destination_chunk = [
+            destination_address.chunk_x,
+            destination_address.chunk_z,
+        ];
+        let destination_region = [
+            destination_chunk[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            destination_chunk[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        ];
+        if destination_region != region_origin {
+            let Some(resolved_owner) = owner_runtime.by_region.get(&destination_region).cloned()
+            else {
+                warn!(
+                    "[VOXEL PLACE] rejected: destination {:?} belongs to unloaded owner region {:?}",
+                    destination, destination_region
+                );
+                *target = VoxelInteractionTarget::default();
+                return;
+            };
+            placement_owner = resolved_owner;
+        }
+        if !products
+            .status_for(destination_region, destination_chunk)
+            .is_some_and(VoxelChunkProductStatus::is_current)
+        {
+            warn!(
+                "[VOXEL PLACE] rejected: destination source chunk {:?} does not have a current render/collider product pair",
+                destination_chunk
+            );
+            *target = VoxelInteractionTarget::default();
+            return;
+        }
+    }
+
+    if break_pressed {
+        let selected_stack = inventory.selected_stack().cloned();
+        let selected_tool = selected_stack.as_ref().map(|stack| stack.item_id.clone());
+        let mining_target = crate::voxel::VoxelMiningTargetKey::from_hit(
+            world_id.clone(),
+            &hit,
+            selected_stack.clone(),
+        );
+        if mining_session.is_blocked_for(&mining_target) {
+            return;
+        }
+        let Some(catalogue) = catalogue_runtime.catalogue.as_ref() else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] block catalogue is unavailable; mining fails closed");
+            return;
+        };
+        let block_id = hit.state.block_id.to_string();
+        let Some(block_entry) = catalogue.ordered_entries.iter().find(|entry| {
+            entry.block_id == block_id
+        }) else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] no pinned block semantics exist for {}", hit.state.block_id);
+            return;
+        };
+        if block_entry.status != crate::voxel::MappingStatus::Available {
+            mining_session.block_current_target(mining_target);
+            warn!(
+                "[VOXEL MINING] {} remains {:?}; candidate-specific model/material/collision acceptance is required before it can be mined",
+                hit.state.block_id,
+                block_entry.status
+            );
+            return;
+        }
+        let Some(semantics) = block_entry.target_semantics.as_ref() else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] {} has no admitted target mining semantics", hit.state.block_id);
+            return;
+        };
+        let Some(item_registry) = item_runtime.registry.as_ref() else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] pinned item registry is unavailable");
+            return;
+        };
+        let Some(loot_registry) = item_runtime.loot_registry.as_ref() else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] pinned block loot registry is unavailable");
+            return;
+        };
+        if !item_runtime.inventory_valid {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] active world inventory failed validation; survival mining is disabled");
+            return;
+        }
+        let Some(block_definition) = current_epoch.registry().definition(&hit.state.block_id) else {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] {} has no canonical runtime block-state definition", hit.state.block_id);
+            return;
+        };
+        if !block_definition.capabilities.interactions.breakable || !hit.breakable {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] {} is not admitted as breakable", hit.state.block_id);
+            return;
+        }
+        let mining = match item_registry.resolve_target_mining_properties(
+            semantics.hardness,
+            semantics.blast_resistance,
+            semantics.diggable,
+            semantics.harvest_tool_item_ids.as_deref(),
+            &semantics.drop_item_numeric_ids,
+            &semantics.material,
+        ) {
+            Ok(mining) => mining,
+            Err(error) => {
+                mining_session.block_current_target(mining_target);
+                warn!("[VOXEL MINING] {} has invalid source mining semantics: {error}", hit.state.block_id);
+                return;
+            }
+        };
+        if mining.diggable != Some(true) || mining.hardness.is_none() {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] {} is not diggable in the pinned target semantics", hit.state.block_id);
+            return;
+        }
+        let can_harvest = mining.can_harvest_with(selected_tool.as_ref());
+        // Mining speed and harvest eligibility are independent source properties: an item may
+        // mine a material faster without satisfying the block's required-tool/drop predicate.
+        let tool_speed = selected_tool.as_ref()
+            .map(|item_id| item_registry.mining_speed(item_id, mining.material.as_deref()))
+            .unwrap_or(1.0);
+        let hardness = mining.hardness.unwrap_or(-1.0);
+        let complete = match mining_session.advance(
+            mining_target.clone(),
+            hardness,
+            tool_speed,
+            can_harvest,
+            time.delta_secs(),
+        ) {
+            Ok(complete) => complete,
+            Err(error) => {
+                mining_session.block_current_target(mining_target);
+                warn!("[VOXEL MINING] {} cannot advance: {error}", hit.state.block_id);
+                return;
+            }
+        };
+        if !complete {
+            debug!(
+                "[VOXEL MINING] block={} position=({}, {}, {}) progress={:.3}",
+                hit.state.block_id,
+                hit.position.x,
+                hit.position.y,
+                hit.position.z,
+                mining_session.progress()
+            );
+            return;
+        }
+
+        let drops = if can_harvest {
+            match loot_registry.evaluate_player_break(&hit.state, selected_stack.as_ref(), item_registry) {
+                Ok(drops) => drops,
+                Err(error) => {
+                    mining_session.block_current_target(mining_target);
+                    warn!("[VOXEL MINING] {} loot table is blocked: {error}", hit.state.block_id);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if drops.iter().any(|drop| !mining.drop_items.contains(&drop.item_id)) {
+            mining_session.block_current_target(mining_target);
+            warn!(
+                "[VOXEL MINING] {} loot table produced an item outside the pinned block drop-item set",
+                hit.state.block_id
+            );
+            return;
+        }
+
+        // Prepare every inventory mutation before the owner edit. If an item cannot fit, the
+        // block remains intact; item loss is never substituted with silent drop deletion.
+        let mut next_inventory = inventory.clone();
+        let should_damage_tool = selected_tool.as_ref().is_some_and(|tool_id| {
+            mining.harvest_tools.contains(tool_id)
+                || item_registry.definition(tool_id).is_some_and(|definition| definition.is_mining_tool())
+        });
+        if should_damage_tool {
+            if let Err(error) = next_inventory.damage_selected_item(1, item_registry) {
+                mining_session.block_current_target(mining_target);
+                warn!("[VOXEL MINING] selected tool damage could not be staged: {error}");
+                return;
+            }
+        }
+        for drop in &drops {
+            match next_inventory.insert(&drop.item_id, drop.count, 0, item_registry) {
+                Ok(0) => {}
+                Ok(remainder) => {
+                    mining_session.block_current_target(mining_target);
+                    warn!(
+                        "[VOXEL MINING] inventory capacity is insufficient for {} remaining {} item(s); block edit rejected",
+                        remainder, drop.item_id
+                    );
+                    return;
+                }
+                Err(error) => {
+                    mining_session.block_current_target(mining_target);
+                    warn!("[VOXEL MINING] drop insertion was rejected: {error}");
+                    return;
+                }
+            }
+        }
+        if let Err(error) = next_inventory.validate(item_registry) {
+            mining_session.block_current_target(mining_target);
+            warn!("[VOXEL MINING] prepared inventory failed validation: {error}");
+            return;
+        }
+
+        match owner.break_target_with_ledger(&hit, &mut voxel_edit_ledger) {
+            Ok(commit) => {
+                *inventory = next_inventory;
+                if let Err(error) = voxel_store.publish_owner_edit(&commit, &mut voxel_events) {
+                    error!(
+                        "[VOXEL INTERFACE] owner edit committed but immediate read-cache publication failed: {error}"
+                    );
+                }
+                let invalidated = products.invalidate_source_and_cardinal_neighbors(
+                    region_origin,
+                    commit.source_chunk_coord,
+                );
+                disable_invalidated_voxel_colliders(
+                    &mut commands,
+                    &mut roots,
+                    &invalidated,
+                );
+                info!(
+                    "[VOXEL BREAK COMMIT] block={} position=({}, {}, {}) drops={} tool={:?} owner_epoch={} chunk_revision={} ledger_revision={}",
+                    hit.state.block_id,
+                    commit.position.x,
+                    commit.position.y,
+                    commit.position.z,
+                    drops.iter().map(|drop| format!("{}x{}", drop.count, drop.item_id)).collect::<Vec<_>>().join(","),
+                    selected_tool,
+                    commit.owner_epoch_sequence,
+                    commit.chunk_revision,
+                    commit.edit_ledger_revision,
+                );
+                mining_session.reset();
+                *target = VoxelInteractionTarget::default();
+            }
+            Err(error) => {
+                mining_session.reset();
+                warn!("[VOXEL BREAK] rejected target {:?}: {error}", hit.position);
+            }
+        }
+        return;
+    }
+
+    let Some(selected_state) = hotbar.selected_state().cloned() else {
+        warn!("[VOXEL PLACE] rejected: no available placeable catalogue entries in the hotbar");
+        return;
+    };
+    let Ok((player_transform, capsule)) = players.single() else {
+        warn!("[VOXEL PLACE] rejected: the active player capsule is unavailable");
+        return;
+    };
+
+    // The callback executes while the source and destination owner locks are held. It is a
+    // pure geometry test over the live player pose and proposed block collision.
+    let world_origin_absolute = origin.0;
+    match crate::voxel::VoxelWorldOwner::place_target_across_owners_with_ledger(
+        owner.as_ref(),
+        placement_owner.as_ref(),
+        &hit,
+        selected_state.clone(),
+        &mut voxel_edit_ledger,
+        |destination, capabilities| {
+            capsule.may_place_block(
+                player_transform,
+                world_origin_absolute,
+                destination,
+                capabilities,
+            )
+        },
+    ) {
+        Ok(commit) => {
+            if let Err(error) = voxel_store.publish_owner_edit(&commit, &mut voxel_events) {
+                error!(
+                    "[VOXEL INTERFACE] owner edit committed but immediate read-cache publication failed: {error}"
+                );
+            }
+            let committed_region_origin = [
+                commit.source_chunk_coord[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                commit.source_chunk_coord[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            ];
+            let invalidated = products.invalidate_source_and_cardinal_neighbors(
+                committed_region_origin,
+                commit.source_chunk_coord,
+            );
+            disable_invalidated_voxel_colliders(
+                &mut commands,
+                &mut roots,
+                &invalidated,
+            );
+            info!(
+                "[VOXEL PLACE COMMIT] block={} position=({}, {}, {}) owner_epoch={} chunk_revision={} ledger_revision={}",
+                commit.state.block_id,
+                commit.position.x,
+                commit.position.y,
+                commit.position.z,
+                commit.owner_epoch_sequence,
+                commit.chunk_revision,
+                commit.edit_ledger_revision,
+            );
+            *target = VoxelInteractionTarget::default();
+        }
+        Err(error) => {
+            warn!(
+                "[VOXEL PLACE] block={} target={:?} rejected: {error}",
+                selected_state.block_id, hit.position
+            );
+        }
     }
 }
 
-fn world_aligned_material_uv(
-    origin_along_world: f64,
-    origin_world_y: f64,
-    local_along_world: f64,
-    local_world_y: f64,
-    texture_scale_m: f32,
-) -> [f32; 2] {
-    let period = if texture_scale_m.is_finite() && texture_scale_m > 0.0 {
-        f64::from(texture_scale_m)
-    } else {
-        1.0
+/// Draws only the target's registered selection geometry, never its render or collision mesh.
+fn draw_voxel_interaction_highlight(
+    target: Res<VoxelInteractionTarget>,
+    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
+    origin: Res<WorldOrigin>,
+    mut gizmos: Gizmos,
+) {
+    let VoxelInteractionTargetStatus::Raycast(BlockRaycastResult::Hit(hit)) = &target.status else {
+        return;
     };
-    [
-        ((origin_along_world.rem_euclid(period) + local_along_world) / period) as f32,
-        ((origin_world_y.rem_euclid(period) + local_world_y) / period) as f32,
+    let (Some(world_id), Some(owner_epoch_sequence)) =
+        (target.world_id.as_deref(), target.owner_epoch_sequence)
+    else {
+        return;
+    };
+    let Some(epoch) = owner_runtime.by_region.values().find_map(|owner| {
+        let epoch = owner.read_epoch().ok()?;
+        (epoch.world_id() == world_id
+            && epoch.owner_epoch_sequence() == owner_epoch_sequence
+            && epoch.region().contains_source_chunk(hit.source_chunk_coord))
+        .then_some(epoch)
+    }) else {
+        return;
+    };
+    let Some(definition) = epoch.registry().definition(&hit.state.block_id) else {
+        return;
+    };
+
+    match &definition.capabilities.selection {
+        SelectionShape::None => {}
+        SelectionShape::FullCube => {
+            draw_voxel_selection_box(
+                &mut gizmos,
+                hit.position,
+                &FULL_BLOCK_SELECTION_BOX,
+                origin.0,
+            );
+        }
+        SelectionShape::Boxes { boxes } => {
+            for shape in boxes {
+                draw_voxel_selection_box(&mut gizmos, hit.position, shape, origin.0);
+            }
+        }
+        SelectionShape::SameAsCollision => match &definition.capabilities.collision {
+            CollisionShape::None => {}
+            CollisionShape::FullCube => {
+                draw_voxel_selection_box(
+                    &mut gizmos,
+                    hit.position,
+                    &FULL_BLOCK_SELECTION_BOX,
+                    origin.0,
+                );
+            }
+            CollisionShape::Boxes { boxes } => {
+                for shape in boxes {
+                    draw_voxel_selection_box(&mut gizmos, hit.position, shape, origin.0);
+                }
+            }
+        },
+    }
+}
+
+const FULL_BLOCK_SELECTION_BOX: UnitBox = UnitBox {
+    min: [0.0, 0.0, 0.0],
+    max: [1.0, 1.0, 1.0],
+};
+
+fn draw_voxel_selection_box(
+    gizmos: &mut Gizmos<'_, '_>,
+    position: BlockPosition,
+    shape: &UnitBox,
+    absolute_origin: DVec3,
+) {
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 3),
+        (3, 2),
+        (2, 0),
+        (4, 5),
+        (5, 7),
+        (7, 6),
+        (6, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+
+    let min_x = position.x as f64 + f64::from(shape.min[0]);
+    let min_y = f64::from(position.y) + f64::from(shape.min[1]);
+    let min_z = position.z as f64 + f64::from(shape.min[2]);
+    let max_x = position.x as f64 + f64::from(shape.max[0]);
+    let max_y = f64::from(position.y) + f64::from(shape.max[1]);
+    let max_z = position.z as f64 + f64::from(shape.max[2]);
+    let corners = [
+        DVec3::new(min_x, min_y, min_z),
+        DVec3::new(max_x, min_y, min_z),
+        DVec3::new(min_x, max_y, min_z),
+        DVec3::new(max_x, max_y, min_z),
+        DVec3::new(min_x, min_y, max_z),
+        DVec3::new(max_x, min_y, max_z),
+        DVec3::new(min_x, max_y, max_z),
+        DVec3::new(max_x, max_y, max_z),
     ]
+    .map(|corner| (corner - absolute_origin).as_vec3());
+
+    let color = Color::srgb(1.0, 0.82, 0.12);
+    for (start, end) in EDGES {
+        gizmos.line(corners[start], corners[end], color);
+    }
+}
+
+fn absolute_world_origin_block_position(origin: DVec3) -> Result<BlockPosition, String> {
+    fn exact_i64(value: f64, axis: &str) -> Result<i64, String> {
+        if !value.is_finite() || (value - value.round()).abs() > 1.0e-7 {
+            return Err(format!(
+                "world rebase {axis} coordinate {value} is not an integer block"
+            ));
+        }
+        let rounded = value.round();
+        if rounded < i64::MIN as f64 || rounded >= i64::MAX as f64 {
+            return Err(format!(
+                "world rebase {axis} coordinate {value} exceeds i64"
+            ));
+        }
+        i64::try_from(rounded as i128)
+            .map_err(|_| format!("world rebase {axis} coordinate {value} exceeds i64"))
+    }
+
+    let x = exact_i64(origin.x, "X")?;
+    let y = exact_i64(origin.y, "Y")?;
+    let z = exact_i64(origin.z, "Z")?;
+    Ok(BlockPosition {
+        x,
+        y: i32::try_from(y).map_err(|_| format!("world rebase Y coordinate {y} exceeds i32"))?,
+        z,
+    })
 }
 
 #[cfg(test)]
-mod tests {
+mod voxel_rebuild_identity_tests {
     use super::*;
-    use bevy::math::DVec3;
+    use crate::{entity::voxel_movement_path_is_current, voxel::BlockRayHit};
 
-    fn test_natural_generation() -> WorldGeneration {
-        WorldGeneration::NaturalTerrain {
-            seed: 25_124,
-            biomes: vec![crate::config::TerrainBiomeDefinition {
-                id: "test".to_owned(),
-                priority: 1,
-                temperature_range: [-1.0, 1.0],
-                moisture_range: [-1.0, 1.0],
-                relief_scale: 1.0,
-                erosion_scale: 1.0,
-                cliff_scale: 1.0,
-                soil_depth_m: 2.0,
-                surface_block_id: "dirt".to_owned(),
-                rock_block_id: "stone".to_owned(),
-                surface_materials: Vec::new(),
-                rock_layers: Vec::new(),
-            }],
-            chunk_size_cells: 128,
-            base_height_m: 24.0,
-            height_amplitude_m: 52.0,
-            cliff_strength: 1.0,
-            erosion_strength: 1.0,
-            big_globe_fields: None,
+    fn identity() -> VoxelChunkBuildIdentity {
+        VoxelChunkBuildIdentity {
+            world_id: "phase-a-test-world".to_owned(),
+            world_revision: 7,
+            shape_table_revision: 2,
+            terrain_coord: [-1, 2],
+            source_chunk_origin: [-8, 16],
+            dimension_bounds: crate::voxel::DimensionBounds {
+                min_y: -64,
+                max_y_exclusive: 320,
+            },
+            target_chunk: [-8, 16],
+            source_chunk_revision: 3,
+            neighbour_chunk_revisions: vec![
+                ([-9, 16], Some(5)),
+                ([-7, 16], Some(6)),
+                ([-8, 15], None),
+                ([-8, 17], Some(9)),
+            ],
+            product_identity: None,
         }
     }
 
     #[test]
-    fn geological_sidewalls_split_data_driven_rock_layers_at_absolute_depths() {
-        let mut generation = test_natural_generation();
-        if let WorldGeneration::NaturalTerrain { biomes, .. } = &mut generation {
-            biomes[0].rock_layers = vec![
-                crate::config::schema::TerrainRockLayerRule {
-                    block_id: "granite".to_owned(),
-                    depth_range_m: [0.0, 2.0],
-                    weight: 1000.0,
-                    patch_scale_m: 64.0,
-                    boundary: false,
-                },
-                crate::config::schema::TerrainRockLayerRule {
-                    block_id: "calcite".to_owned(),
-                    depth_range_m: [2.0, 4.0],
-                    weight: 1000.0,
-                    patch_scale_m: 64.0,
-                    boundary: false,
-                },
-                crate::config::schema::TerrainRockLayerRule {
-                    block_id: "deepslate".to_owned(),
-                    depth_range_m: [4.0, 16.0],
-                    weight: 1000.0,
-                    patch_scale_m: 64.0,
-                    boundary: false,
-                },
-                crate::config::schema::TerrainRockLayerRule {
-                    block_id: "bedrock".to_owned(),
-                    depth_range_m: [64.0, 512.0],
-                    weight: 1.0,
-                    patch_scale_m: 512.0,
-                    boundary: true,
-                },
-            ];
-        }
-        let parameters = TerrainParameters::from_generation(&generation).unwrap();
-        let biome = &parameters.biomes[0];
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
+    fn terrain_world_revision_advancement_is_monotonic_and_latches_exhaustion() {
+        let mut active = TerrainStreamingState::default();
+        assert!(active.advance_world_revision());
+        assert_eq!(active.world_revision, 1);
+        assert!(active.advance_world_revision());
+        assert_eq!(active.world_revision, 2);
+        assert!(!active.world_revision_exhausted);
 
-        let segments = geological_sidewall_segments(
-            -9.0,
-            0.0,
-            0.0,
-            &[],
-            &catalog.blocks,
-            1.0,
-            false,
-            None,
-            "dirt",
-            "stone",
-            Some((&parameters, biome, [-128, 4096])),
-        );
+        let mut exhausted = TerrainStreamingState {
+            world_revision: u64::MAX,
+            ..TerrainStreamingState::default()
+        };
+        assert!(!exhausted.advance_world_revision());
+        assert_eq!(exhausted.world_revision, u64::MAX);
+        assert!(exhausted.world_revision_exhausted);
+
+        assert!(!exhausted.advance_world_revision());
+        assert_eq!(exhausted.world_revision, u64::MAX);
+    }
+
+    #[test]
+    fn chunk_identity_matches_only_the_same_world_and_geometry_catalogue() {
+        let captured = identity();
+        assert_eq!(captured, identity());
+
+        let mut current = identity();
+        current.world_id.push_str("-other");
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.world_revision += 1;
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.shape_table_revision += 1;
+        assert_ne!(captured, current);
+    }
+
+    #[test]
+    fn chunk_identity_rejects_target_or_cardinal_neighbour_revision_changes() {
+        let captured = identity();
+
+        let mut current = identity();
+        current.source_chunk_revision += 1;
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.neighbour_chunk_revisions[0].1 = Some(6);
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.neighbour_chunk_revisions[3].1 = None;
+        assert_ne!(captured, current);
+    }
+
+    #[test]
+    fn chunk_identity_tracks_exactly_the_four_cardinal_neighbours() {
+        let captured = identity();
+        let neighbour_coords = captured
+            .neighbour_chunk_revisions
+            .iter()
+            .map(|(coord, _)| *coord)
+            .collect::<Vec<_>>();
 
         assert_eq!(
-            segments,
-            vec![
-                ("deepslate".to_owned(), -9.0, -5.0),
-                ("calcite".to_owned(), -5.0, -3.0),
-                ("granite".to_owned(), -3.0, -1.0),
-                ("dirt".to_owned(), -1.0, 0.0),
-            ]
+            neighbour_coords,
+            vec![[-9, 16], [-7, 16], [-8, 15], [-8, 17]]
+        );
+        assert!(!neighbour_coords.contains(&[-9, 15]));
+        assert!(!neighbour_coords.contains(&[-7, 17]));
+    }
+
+    fn owner_fixture(
+        world_id: &str,
+        terrain_coord: [i64; 2],
+        include_cardinal_halo: bool,
+    ) -> Arc<VoxelWorldOwner> {
+        const REGION_CHUNKS: i64 = 8;
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let source_origin = [
+            terrain_coord[0] * REGION_CHUNKS,
+            terrain_coord[1] * REGION_CHUNKS,
+        ];
+        let chunks = (source_origin[1]..source_origin[1] + REGION_CHUNKS)
+            .flat_map(|z| {
+                (source_origin[0]..source_origin[0] + REGION_CHUNKS)
+                    .map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let mut region =
+            crate::voxel::VoxelChunkRegion::new(terrain_coord, source_origin, chunks).unwrap();
+
+        if include_cardinal_halo {
+            let mut halo = Vec::with_capacity(32);
+            for offset in 0..REGION_CHUNKS {
+                let x = source_origin[0] + offset;
+                let z = source_origin[1] + offset;
+                halo.push(
+                    crate::voxel::VoxelChunk::new([x, source_origin[1] - 1], bounds).unwrap(),
+                );
+                halo.push(
+                    crate::voxel::VoxelChunk::new([x, source_origin[1] + REGION_CHUNKS], bounds)
+                        .unwrap(),
+                );
+                halo.push(
+                    crate::voxel::VoxelChunk::new([source_origin[0] - 1, z], bounds).unwrap(),
+                );
+                halo.push(
+                    crate::voxel::VoxelChunk::new([source_origin[0] + REGION_CHUNKS, z], bounds)
+                        .unwrap(),
+                );
+            }
+            region = region.with_boundary_chunks(halo).unwrap();
+        }
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:stone").unwrap())
+            .unwrap();
+        registry
+            .register(crate::voxel::BlockStateDefinition::full_cube("test:placed").unwrap())
+            .unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        Arc::new(
+            VoxelWorldOwner::new(
+                world_id,
+                1,
+                region,
+                registry,
+                shape_table,
+                BTreeSet::new(),
+                crate::voxel::BlockPosition { x: 0, y: 0, z: 0 },
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn collision_readiness_requires_every_loaded_source_chunk_product_identity() {
+        let owner = owner_fixture("phase-a-collision-readiness", [0, 0], true);
+        let epoch = owner.read_epoch().unwrap();
+        let region = epoch.region().clone();
+        let mut installed = BTreeMap::new();
+
+        for source_chunk in region.source_chunks() {
+            let identity = VoxelChunkBuildIdentity::capture_with_products(
+                &epoch,
+                &region,
+                source_chunk.chunk_coord,
+                DVec3::ZERO,
+            )
+            .expect("every owned fixture chunk must have a complete revision-aware identity");
+            installed.insert(
+                source_chunk.chunk_coord,
+                VoxelChunkInstalledChildren {
+                    // Empty entity lists are valid for empty/non-collidable source chunks. The
+                    // product identity, not entity cardinality, proves that collision was built.
+                    render_identity: Some(identity.clone()),
+                    collision_identity: Some(identity),
+                    ..default()
+                },
+            );
+        }
+
+        assert!(voxel_region_collision_products_ready(
+            &epoch,
+            &region,
+            DVec3::ZERO,
+            &installed,
+        ));
+
+        let first_chunk = region.source_chunks().next().unwrap().chunk_coord;
+        let mut missing_product = installed.clone();
+        missing_product.remove(&first_chunk);
+        assert!(!voxel_region_collision_products_ready(
+            &epoch,
+            &region,
+            DVec3::ZERO,
+            &missing_product,
+        ));
+
+        let mut collision_not_current = installed.clone();
+        collision_not_current
+            .get_mut(&first_chunk)
+            .unwrap()
+            .collision_identity = None;
+        assert!(!voxel_region_collision_products_ready(
+            &epoch,
+            &region,
+            DVec3::ZERO,
+            &collision_not_current,
+        ));
+
+        let mut legacy_identity = installed;
+        legacy_identity.get_mut(&first_chunk).unwrap().render_identity = Some(identity());
+        assert!(!voxel_region_collision_products_ready(
+            &epoch,
+            &region,
+            DVec3::ZERO,
+            &legacy_identity,
+        ));
+    }
+
+    #[test]
+    fn collision_readiness_tracks_the_owner_loaded_set_and_cardinal_availability() {
+        let owner = owner_fixture("phase-a-unloaded-collision-readiness", [0, 0], true);
+        let original_epoch = owner.read_epoch().unwrap();
+        let original_region = original_epoch.region().clone();
+        let original_owner_revision = voxel_state_cache::voxel_product_owner_revision(
+            &original_epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
+        let original_identities = voxel_state_cache::build_voxel_product_identities(
+            &original_region,
+            None,
+            Some(&original_owner_revision),
+        )
+        .unwrap();
+        let original_installed = original_identities
+            .into_iter()
+            .map(|(coord, identity)| {
+                let identity = VoxelChunkBuildIdentity::from_product_identity(identity).unwrap();
+                (
+                    coord,
+                    VoxelChunkInstalledChildren {
+                        render_identity: Some(identity.clone()),
+                        collision_identity: Some(identity),
+                        ..default()
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        let unloaded_epoch = owner.mark_chunk_unloaded([0, 0]).unwrap();
+        let unloaded_region = unloaded_epoch.region().clone();
+        let unloaded_owner_revision = voxel_state_cache::voxel_product_owner_revision(
+            &unloaded_epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
+        let unloaded_identities = voxel_state_cache::build_voxel_product_identities(
+            &unloaded_region,
+            None,
+            Some(&unloaded_owner_revision),
+        )
+        .unwrap();
+        assert_eq!(unloaded_identities.len(), 63);
+        let unloaded_installed = unloaded_identities
+            .into_iter()
+            .map(|(coord, identity)| {
+                let identity = VoxelChunkBuildIdentity::from_product_identity(identity).unwrap();
+                (
+                    coord,
+                    VoxelChunkInstalledChildren {
+                        render_identity: Some(identity.clone()),
+                        collision_identity: Some(identity),
+                        ..default()
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        assert!(voxel_region_collision_products_ready(
+            &unloaded_epoch,
+            &unloaded_region,
+            DVec3::ZERO,
+            &unloaded_installed,
+        ));
+        assert!(
+            !voxel_region_collision_products_ready(
+                &unloaded_epoch,
+                &unloaded_region,
+                DVec3::ZERO,
+                &original_installed,
+            ),
+            "old products for the unloaded chunk and its changed cardinal halo are not ready"
         );
     }
 
     #[test]
-    fn lake_sugar_cane_mesh_uses_requested_height_and_requires_adjacent_water() {
-        use super::water::{LakeSurfaceFeatureAttempt, LakeSurfaceFeatureKind, WaterBodyId};
-        let attempts = [
-            LakeSurfaceFeatureAttempt {
-                cell: [133, -121],
-                surface_y: 20,
-                body_id: WaterBodyId(42),
-                kind: LakeSurfaceFeatureKind::SugarCane,
-                water_adjacent: true,
-                requested_height: 3,
-            },
-            LakeSurfaceFeatureAttempt {
-                cell: [134, -121],
-                surface_y: 20,
-                body_id: WaterBodyId(42),
-                kind: LakeSurfaceFeatureKind::SugarCane,
-                water_adjacent: false,
-                requested_height: 4,
-            },
-        ];
-        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
-        let mesh = build_lake_surface_plant_mesh(&attempts, [128, -128], grid, 24.0).unwrap();
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
-            bevy::mesh::VertexAttributeValues::Float32x3(positions) => positions,
-            other => panic!("unexpected plant position attribute: {other:?}"),
-        };
+    fn live_unloaded_cardinal_owner_removes_generator_cached_halo_fallback() {
+        let target_owner = owner_fixture("phase-a-halo-availability", [0, 0], true);
+        let neighbour_owner = owner_fixture("phase-a-halo-availability", [1, 0], true);
+        let unloaded_epoch = neighbour_owner.mark_chunk_unloaded([8, 0]).unwrap();
+        assert!(!unloaded_epoch.is_chunk_loaded([8, 0]));
 
-        // One supported stalk emits two intersecting, double-sided quads. The unsupported
-        // candidate is retained in generation metadata but is not rendered as a placed plant.
-        assert_eq!(positions.len(), 16);
-        assert_eq!(mesh.indices().unwrap().len(), 24);
+        let mut owner_runtime = TerrainVoxelOwnerRuntime::default();
+        owner_runtime.by_region.insert([0, 0], target_owner.clone());
+        owner_runtime.by_region.insert([8, 0], neighbour_owner.clone());
+        let root_entity = World::new().spawn_empty().id();
+        let snapshot = make_voxel_region_build_snapshot(
+            root_entity,
+            target_owner,
+            &owner_runtime,
+        )
+        .unwrap();
+
         assert!(
-            (positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + 4.0).abs() < 1.0e-6
+            snapshot
+                .build_region
+                .boundary_chunks()
+                .all(|chunk| chunk.chunk_coord != [8, 0]),
+            "a currently loaded neighboring owner must supersede and remove a stale generator halo copy for an explicitly unloaded source chunk"
+        );
+        let owner_revision = voxel_state_cache::voxel_product_owner_revision(
+            &snapshot.owner_epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
+        let identities = voxel_state_cache::build_voxel_product_identities(
+            &snapshot.build_region,
+            Some([7, 0]),
+            Some(&owner_revision),
+        )
+        .unwrap();
+        let east = &identities[&[7, 0]].cardinal_neighbors[1];
+        assert_eq!(east.chunk_coord, [8, 0]);
+        assert_eq!(east.chunk_revision, None);
+        assert_eq!(east.source, voxel_state_cache::VoxelNeighborChunkSource::Unavailable);
+    }
+
+    #[test]
+    fn player_movement_readiness_gates_positive_and_negative_source_chunk_edges() {
+        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
+        let mut products = VoxelChunkProductRegistry::default();
+        let desired = identity();
+
+        // Cross X=15/16: both Euclidean source chunks must be Current.
+        let positive_start = DVec3::new(15.5, 64.0, 0.5);
+        let positive_delta = DVec3::new(2.0, 0.0, 0.0);
+        products.set(
+            [0, 0],
+            [0, 0],
+            VoxelChunkProductStatus::Current {
+                identity: desired.clone(),
+            },
+        );
+        assert!(!voxel_movement_path_is_current(
+            positive_start,
+            positive_delta,
+            0.0,
+            grid,
+            &products,
+        ));
+        products.set(
+            [0, 0],
+            [1, 0],
+            VoxelChunkProductStatus::Current {
+                identity: desired.clone(),
+            },
+        );
+        assert!(voxel_movement_path_is_current(
+            positive_start,
+            positive_delta,
+            0.0,
+            grid,
+            &products,
+        ));
+
+        // Cross X=-1/0: negative chunk ownership uses Euclidean division and spans two
+        // different 128 m owner regions, not truncating division toward zero.
+        let negative_start = DVec3::new(-0.5, 64.0, 0.5);
+        let negative_delta = DVec3::new(2.0, 0.0, 0.0);
+        let mut negative_products = VoxelChunkProductRegistry::default();
+        negative_products.set(
+            [-8, 0],
+            [-1, 0],
+            VoxelChunkProductStatus::Current {
+                identity: desired.clone(),
+            },
+        );
+        assert!(!voxel_movement_path_is_current(
+            negative_start,
+            negative_delta,
+            0.0,
+            grid,
+            &negative_products,
+        ));
+        negative_products.set(
+            [0, 0],
+            [0, 0],
+            VoxelChunkProductStatus::Current { identity: desired },
+        );
+        assert!(voxel_movement_path_is_current(
+            negative_start,
+            negative_delta,
+            0.0,
+            grid,
+            &negative_products,
+        ));
+    }
+
+    #[test]
+    fn player_movement_readiness_includes_capsule_radius_at_chunk_edges() {
+        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
+        let mut products = VoxelChunkProductRegistry::default();
+        let desired = identity();
+        products.set(
+            [0, 0],
+            [0, 0],
+            VoxelChunkProductStatus::Current {
+                identity: desired.clone(),
+            },
+        );
+        let near_edge = DVec3::new(15.8, 64.0, 0.5);
+        assert!(voxel_movement_path_is_current(
+            near_edge,
+            DVec3::ZERO,
+            0.0,
+            grid,
+            &products,
+        ));
+        assert!(
+            !voxel_movement_path_is_current(
+                near_edge,
+                DVec3::ZERO,
+                0.32,
+                grid,
+                &products,
+            ),
+            "the player's configured horizontal capsule radius overlaps the unready next chunk"
+        );
+        products.set(
+            [0, 0],
+            [1, 0],
+            VoxelChunkProductStatus::Current { identity: desired },
+        );
+        assert!(voxel_movement_path_is_current(
+            near_edge,
+            DVec3::ZERO,
+            0.32,
+            grid,
+            &products,
+        ));
+    }
+
+    #[test]
+    fn player_movement_readiness_rejects_non_finite_and_unbounded_sweeps() {
+        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
+        let products = VoxelChunkProductRegistry::default();
+        assert!(!voxel_movement_path_is_current(
+            DVec3::NAN,
+            DVec3::ZERO,
+            0.0,
+            grid,
+            &products,
+        ));
+        assert!(!voxel_movement_path_is_current(
+            DVec3::ZERO,
+            DVec3::splat(1.0e9),
+            0.0,
+            grid,
+            &products,
+        ));
+    }
+
+    #[test]
+    fn owned_region_identity_ignores_refreshed_cardinal_halo_but_not_owned_changes() {
+        let owner = owner_fixture("phase-a-owner-region", [0, 0], true);
+        let epoch = owner.read_epoch().unwrap();
+        let owner_region = epoch.region();
+
+        let mut refreshed_halo = owner_region
+            .boundary_chunks()
+            .find(|chunk| chunk.chunk_coord == [-1, 0])
+            .unwrap()
+            .clone();
+        refreshed_halo
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: -1, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                epoch.registry(),
+            )
+            .unwrap();
+        let root_region = owner_region
+            .clone()
+            .with_replaced_boundary_chunk(refreshed_halo)
+            .unwrap();
+        assert!(source_region_matches_owner_epoch(&root_region, &epoch));
+
+        let mut changed_owned = owner_region.source_chunk([0, 0]).unwrap().clone();
+        changed_owned
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: 0, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                epoch.registry(),
+            )
+            .unwrap();
+        let stale_root_region = owner_region
+            .clone()
+            .with_replaced_source_chunk(changed_owned)
+            .unwrap();
+        assert!(!source_region_matches_owner_epoch(&stale_root_region, &epoch));
+    }
+
+    #[test]
+    fn product_invalidation_crosses_region_and_negative_coordinate_boundaries() {
+        let mut products = VoxelChunkProductRegistry::default();
+        let identity = identity();
+        products.set(
+            [0, 0],
+            [0, 0],
+            VoxelChunkProductStatus::Current {
+                identity: identity.clone(),
+            },
+        );
+        products.set(
+            [-8, 0],
+            [-1, 0],
+            VoxelChunkProductStatus::Current {
+                identity: identity.clone(),
+            },
+        );
+        products.set(
+            [0, 0],
+            [2, 0],
+            VoxelChunkProductStatus::Current {
+                identity: identity.clone(),
+            },
+        );
+
+        products.invalidate_source_and_cardinal_neighbors([0, 0], [0, 0]);
+
+        for (region, source) in [
+            ([0, 0], [0, 0]),
+            ([-8, 0], [-1, 0]),
+            ([0, 0], [1, 0]),
+            ([0, -8], [0, -1]),
+            ([0, 0], [0, 1]),
+        ] {
+            assert!(matches!(
+                products.status_for(region, source),
+                Some(VoxelChunkProductStatus::WaitingForOwner)
+            ));
+        }
+        assert!(matches!(
+            products.status_for([0, 0], [2, 0]),
+            Some(VoxelChunkProductStatus::Current { .. })
+        ));
+
+        products.set(
+            [0, 0],
+            [7, 0],
+            VoxelChunkProductStatus::Current {
+                identity: identity.clone(),
+            },
+        );
+        products.set(
+            [8, 0],
+            [8, 0],
+            VoxelChunkProductStatus::Current { identity },
+        );
+        products.invalidate_source_and_cardinal_neighbors([0, 0], [7, 0]);
+        assert!(matches!(
+            products.status_for([0, 0], [7, 0]),
+            Some(VoxelChunkProductStatus::WaitingForOwner)
+        ));
+        assert!(matches!(
+            products.status_for([8, 0], [8, 0]),
+            Some(VoxelChunkProductStatus::WaitingForOwner)
+        ));
+    }
+
+    #[test]
+    fn rebuild_failures_have_bounded_attempts_and_terminal_status() {
+        let mut state = TerrainStreamingState::default();
+        let mut products = VoxelChunkProductRegistry::default();
+        let task_key = ([0, 0], [0, 0]);
+        let identity = identity();
+        let mut installed_render_identity = identity.clone();
+        installed_render_identity.source_chunk_revision = 2;
+        let mut installed_collision_identity = identity.clone();
+        installed_collision_identity.shape_table_revision = 3;
+        products.set(
+            task_key.0,
+            task_key.1,
+            VoxelChunkProductStatus::Rebuilding {
+                desired: identity.clone(),
+                render_identity: Some(installed_render_identity.clone()),
+                collision_identity: Some(installed_collision_identity.clone()),
+                attempts: 0,
+            },
+        );
+
+        for attempts in 1..=VOXEL_REBUILD_MAX_ATTEMPTS {
+            record_voxel_rebuild_failure(
+                &mut state,
+                &mut products,
+                task_key,
+                identity.clone(),
+                format!("failure {attempts}"),
+            );
+            match products.status_for(task_key.0, task_key.1).unwrap() {
+                VoxelChunkProductStatus::Degraded {
+                    attempts: actual,
+                    terminal,
+                    render_identity,
+                    collision_identity,
+                    ..
+                } => {
+                    assert_eq!(*actual, attempts);
+                    assert_eq!(*terminal, attempts == VOXEL_REBUILD_MAX_ATTEMPTS);
+                    assert_eq!(
+                        render_identity.as_ref(),
+                        Some(&installed_render_identity)
+                    );
+                    assert_eq!(
+                        collision_identity.as_ref(),
+                        Some(&installed_collision_identity)
+                    );
+                    assert_ne!(render_identity, collision_identity);
+                }
+                other => panic!("expected degraded state after failed rebuild, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn production_rebuild_gate_rejects_owner_and_revision_changes() {
+        let owner = owner_fixture("phase-a-rebuild-world", [0, 0], true);
+        let original = owner.read_epoch().unwrap();
+        let original_region = original.region().clone();
+        let requested = VoxelChunkBuildIdentity::capture(&original, &original_region, [0, 0])
+            .expect("the loaded target chunk must yield a production build identity");
+        let mut ecs_world = World::new();
+        let root_entity = ecs_world.spawn_empty().id();
+
+        assert!(voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &original,
+            &original_region,
+        ));
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            None,
+            &original,
+            &original_region,
+        ));
+
+        // A target edit is published through the real owner write path.
+        let mut target = original_region.source_chunk([0, 0]).unwrap().clone();
+        target
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: 0, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                original.registry(),
+            )
+            .unwrap();
+        let target_changed = owner
+            .publish_chunk(target, original.world_revision())
+            .unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &target_changed,
+            target_changed.region(),
+        ));
+
+        // A changed loaded cardinal neighbour also invalidates the target mesh/collider result.
+        let neighbour_owner = owner_fixture("phase-a-rebuild-world", [0, 0], true);
+        let neighbour_epoch = neighbour_owner.read_epoch().unwrap();
+        let mut neighbour = neighbour_epoch
+            .region()
+            .source_chunk([1, 0])
+            .unwrap()
+            .clone();
+        neighbour
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: 16, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                neighbour_epoch.registry(),
+            )
+            .unwrap();
+        let neighbour_changed = neighbour_owner
+            .publish_chunk(neighbour, neighbour_epoch.world_revision())
+            .unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &neighbour_changed,
+            neighbour_changed.region(),
+        ));
+
+        // A live cardinal halo owner is a culling dependency even though it is not owned here.
+        let halo_owner = owner_fixture("phase-a-rebuild-world", [0, 0], true);
+        let halo_epoch = halo_owner.read_epoch().unwrap();
+        let mut west_halo = halo_epoch
+            .region()
+            .boundary_chunks()
+            .find(|chunk| chunk.chunk_coord == [-1, 0])
+            .unwrap()
+            .clone();
+        west_halo
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: -1, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                halo_epoch.registry(),
+            )
+            .unwrap();
+        let halo_region = halo_epoch
+            .region()
+            .with_replaced_boundary_chunk(west_halo)
+            .unwrap();
+        let halo_changed = halo_owner
+            .publish_region(halo_region, halo_epoch.world_revision())
+            .unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &halo_changed,
+            halo_changed.region(),
+        ));
+
+        // World revision and shape-table revision are inputs to the same completion gate.
+        let world_revision_owner = owner_fixture("phase-a-rebuild-world", [0, 0], true);
+        let world_revision_epoch = world_revision_owner.read_epoch().unwrap();
+        let world_revision_changed = world_revision_owner
+            .publish_region(
+                world_revision_epoch.region().clone(),
+                world_revision_epoch.world_revision() + 1,
+            )
+            .unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &world_revision_changed,
+            world_revision_changed.region(),
+        ));
+
+        let shape_owner = owner_fixture("phase-a-rebuild-world", [0, 0], true);
+        let shape_epoch = shape_owner.read_epoch().unwrap();
+        let mut next_registry = shape_epoch.registry().clone();
+        next_registry
+            .register(crate::voxel::BlockStateDefinition::full_cube("test:new_shape").unwrap())
+            .unwrap();
+        let next_shape_table = CollisionShapeTable::from_registry(&next_registry).unwrap();
+        let shape_changed = shape_owner
+            .replace_registry_and_shape_table(
+                next_registry,
+                next_shape_table,
+                shape_epoch.world_revision() + 1,
+            )
+            .unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &shape_changed,
+            shape_changed.region(),
+        ));
+
+        let other_world = owner_fixture("other-world", [0, 0], true);
+        let other_epoch = other_world.read_epoch().unwrap();
+        assert!(!voxel_chunk_rebuild_result_is_current(
+            &requested,
+            root_entity,
+            Some(root_entity),
+            &other_epoch,
+            other_epoch.region(),
+        ));
+    }
+
+    #[test]
+    fn behavior_snapshot_capture_requires_cardinal_owners_on_one_edit_ledger_revision() {
+        let world_id = "phase-a-behavior-snapshot-world";
+        let source_owner = owner_fixture(world_id, [0, 0], false);
+        let east_owner = owner_fixture(world_id, [1, 0], false);
+        let diagonal_owner = owner_fixture(world_id, [1, 1], false);
+        let mut owners = TerrainVoxelOwnerRuntime::default();
+        owners.by_region.insert([0, 0], source_owner.clone());
+        owners.by_region.insert([8, 0], east_owner.clone());
+        owners.by_region.insert([8, 8], diagonal_owner);
+
+        let source_scope = crate::voxel::BlockBehaviorOwnerScope::new(world_id, [0, 0]).unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let (source_epoch, snapshots) = owners
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &source_scope)
+            .unwrap();
+        assert_eq!(source_epoch.edit_ledger_revision(), 0);
+        assert_eq!(snapshots.edit_ledger_revision(), 0);
+        assert_eq!(
+            snapshots.sample_neighborhood(BlockPosition { x: 128, y: 3, z: 0 }).unwrap(),
+            crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(BlockStateKey::air())
+        );
+        assert_eq!(
+            snapshots.sample_neighborhood(BlockPosition { x: 128, y: 3, z: 128 }).unwrap(),
+            crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable,
+            "diagonal owners are outside the six-axis behavior neighborhood"
+        );
+
+        ledger
+            .record(
+                world_id,
+                BlockPosition { x: 0, y: -64, z: 0 },
+                BlockStateKey::air(),
+            )
+            .unwrap();
+        let source_current = source_owner.read_epoch().unwrap();
+        let source_overlay = ledger
+            .snapshot_region(world_id, source_current.region().terrain_coord)
+            .unwrap();
+        let source_region = source_overlay
+            .apply_to_region(source_current.region(), source_current.registry())
+            .unwrap();
+        source_owner
+            .publish_region_with_edit_ledger_revision(
+                source_region,
+                source_current.world_revision(),
+                source_overlay.ledger_revision(),
+            )
+            .unwrap();
+
+        assert!(
+            owners
+                .capture_behavior_neighborhood_snapshot_set(&ledger, &source_scope)
+                .is_err(),
+            "a cardinal owner behind the current per-world overlay must block capture"
+        );
+
+        let east_current = east_owner.read_epoch().unwrap();
+        let east_overlay = ledger
+            .snapshot_region(world_id, east_current.region().terrain_coord)
+            .unwrap();
+        let east_region = east_overlay
+            .apply_to_region(east_current.region(), east_current.registry())
+            .unwrap();
+        east_owner
+            .publish_region_with_edit_ledger_revision(
+                east_region,
+                east_current.world_revision(),
+                east_overlay.ledger_revision(),
+            )
+            .unwrap();
+
+        let (synchronized_source, synchronized_snapshots) = owners
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &source_scope)
+            .unwrap();
+        assert_eq!(synchronized_source.edit_ledger_revision(), 1);
+        assert_eq!(synchronized_snapshots.edit_ledger_revision(), 1);
+    }
+
+    #[test]
+    fn production_rebuild_snapshot_keeps_cardinal_halo_and_excludes_diagonal_owners() {
+        let owner = owner_fixture("phase-a-halo-world", [0, 0], true);
+        let east_owner = owner_fixture("phase-a-halo-world", [1, 0], false);
+        let diagonal_owner = owner_fixture("phase-a-halo-world", [-1, -1], false);
+
+        // Make the loaded east owner newer than its generated halo copy so the snapshot must
+        // prefer the authoritative live owner chunk for that cardinal coordinate.
+        let east_epoch = east_owner.read_epoch().unwrap();
+        let mut east_chunk = east_epoch.region().source_chunk([8, 0]).unwrap().clone();
+        east_chunk
+            .set_block_state_registered(
+                crate::voxel::BlockPosition { x: 128, y: 0, z: 0 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                east_epoch.registry(),
+            )
+            .unwrap();
+        east_owner
+            .publish_chunk(east_chunk, east_epoch.world_revision())
+            .unwrap();
+
+        let mut owners = TerrainVoxelOwnerRuntime::default();
+        owners.by_region.insert([0, 0], owner.clone());
+        owners.by_region.insert([8, 0], east_owner);
+        owners.by_region.insert([-8, -8], diagonal_owner);
+        let mut ecs_world = World::new();
+        let root_entity = ecs_world.spawn_empty().id();
+
+        let snapshot = make_voxel_region_build_snapshot(root_entity, owner, &owners).unwrap();
+        assert_eq!(snapshot.build_region.boundary_chunk_count(), 32);
+        assert!(
+            snapshot
+                .build_region
+                .boundary_chunks()
+                .any(|chunk| chunk.chunk_coord == [-1, 0])
         );
         assert!(
-            positions
+            snapshot
+                .build_region
+                .boundary_chunks()
+                .any(|chunk| chunk.chunk_coord == [0, -1])
+        );
+        let east_halo = snapshot
+            .build_region
+            .boundary_chunks()
+            .find(|chunk| chunk.chunk_coord == [8, 0])
+            .expect("the loaded east cardinal neighbour must be present");
+        assert_eq!(east_halo.chunk_revision(), 1);
+        assert!(
+            !snapshot
+                .build_region
+                .boundary_chunks()
+                .any(|chunk| chunk.chunk_coord == [-1, -1]),
+            "diagonal owners are not face-neighbour culling dependencies"
+        );
+    }
+
+    #[test]
+    fn production_break_and_place_edits_replay_after_region_rebuild() {
+        let world_id = "phase-a-break-place-reload-world";
+        let owner = owner_fixture(world_id, [0, 0], true);
+        let initial = owner.read_epoch().unwrap();
+        let stone = BlockStateKey::simple("minecraft:stone").unwrap();
+        let broken_position = crate::voxel::BlockPosition { x: 0, y: 0, z: 0 };
+        let placement_target_position = crate::voxel::BlockPosition { x: 2, y: 0, z: 0 };
+
+        let mut initial_chunk = initial.region().source_chunk([0, 0]).unwrap().clone();
+        initial_chunk
+            .set_block_state_registered(broken_position, stone.clone(), initial.registry())
+            .unwrap();
+        initial_chunk
+            .set_block_state_registered(
+                placement_target_position,
+                stone.clone(),
+                initial.registry(),
+            )
+            .unwrap();
+        let seeded = owner
+            .publish_chunk(initial_chunk, initial.world_revision())
+            .unwrap();
+
+        let make_hit = |epoch: &crate::voxel::VoxelWorldEpoch,
+                        position: crate::voxel::BlockPosition| {
+            let address = crate::voxel::block_chunk_address(position.x, position.z);
+            let chunk_coord = [address.chunk_x, address.chunk_z];
+            let chunk = epoch.region().source_chunk(chunk_coord).unwrap();
+            BlockRayHit {
+                world_id: epoch.world_id().to_owned(),
+                world_revision: epoch.world_revision(),
+                owner_epoch_sequence: epoch.owner_epoch_sequence(),
+                source_chunk_coord: chunk_coord,
+                chunk_revision: chunk.chunk_revision(),
+                position,
+                state: epoch
+                    .region()
+                    .get_block_state(position)
+                    .unwrap()
+                    .expect("fixture target block must be occupied"),
+                face: Some(BlockFace::Up),
+                distance: 1.0,
+                point: [
+                    position.x as f64 + 0.5,
+                    f64::from(position.y) + 1.0,
+                    position.z as f64 + 0.5,
+                ],
+                breakable: true,
+                placeable: true,
+            }
+        };
+
+        // Exercise the same atomic owner-plus-overlay transaction APIs used by mouse input.
+        let mut ledger = VoxelEditLedger::default();
+        let break_hit = make_hit(&seeded, broken_position);
+        let break_commit = owner
+            .break_target_with_ledger(&break_hit, &mut ledger)
+            .unwrap();
+        let broken = break_commit.epoch;
+        assert_eq!(break_commit.edit_ledger_revision, 1);
+        assert!(
+            broken
+                .region()
+                .get_block_state(broken_position)
+                .unwrap()
+                .is_some_and(|state| state.is_air())
+        );
+
+        let placement_hit = make_hit(&broken, placement_target_position);
+        let placed_state = BlockStateKey::simple("test:placed").unwrap();
+        let destination = placement_hit.placement_position().unwrap();
+        let placement_commit = owner
+            .place_target_with_ledger(
+                &placement_hit,
+                placed_state.clone(),
+                &mut ledger,
+                |_, _| true,
+            )
+            .unwrap();
+        let placed = placement_commit.epoch;
+        assert_eq!(placement_commit.edit_ledger_revision, 2);
+        assert_eq!(placed.edit_ledger_revision(), 2);
+        assert_eq!(
+            placed
+                .region()
+                .get_block_state(destination)
+                .unwrap()
+                .unwrap(),
+            placed_state
+        );
+        assert_eq!(ledger.edited_block_count(world_id), 2);
+
+        // Simulate streamed owner unload/rebuild: regenerate the procedural base cells in a
+        // fresh production owner, apply the region-bounded ledger snapshot, and republish it.
+        let regenerated_owner = owner_fixture(world_id, [0, 0], true);
+        let regenerated_base = regenerated_owner.read_epoch().unwrap();
+        let mut regenerated_chunk = regenerated_base
+            .region()
+            .source_chunk([0, 0])
+            .unwrap()
+            .clone();
+        regenerated_chunk
+            .set_block_state_registered(broken_position, stone.clone(), regenerated_base.registry())
+            .unwrap();
+        regenerated_chunk
+            .set_block_state_registered(
+                placement_target_position,
+                stone,
+                regenerated_base.registry(),
+            )
+            .unwrap();
+        let regenerated_base = regenerated_owner
+            .publish_chunk(regenerated_chunk, regenerated_base.world_revision())
+            .unwrap();
+        let edit_snapshot = ledger.snapshot_region(world_id, [0, 0]).unwrap();
+        let replayed_region = edit_snapshot
+            .apply_to_region(regenerated_base.region(), regenerated_base.registry())
+            .unwrap();
+        let reloaded = regenerated_owner
+            .publish_region(replayed_region, regenerated_base.world_revision())
+            .unwrap();
+
+        assert!(
+            reloaded
+                .region()
+                .get_block_state(broken_position)
+                .unwrap()
+                .is_some_and(|state| state.is_air()),
+            "the ledger's explicit air state must preserve the production break over regenerated terrain"
+        );
+        assert_eq!(
+            reloaded
+                .region()
+                .get_block_state(destination)
+                .unwrap()
+                .unwrap(),
+            placed_state,
+            "the placed catalogue state must survive production owner/region reconstruction"
+        );
+    }
+
+    #[test]
+    fn chunk_identity_requires_same_source_region_target_and_dimension() {
+        let captured = identity();
+
+        let mut current = identity();
+        current.terrain_coord[0] += 1;
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.source_chunk_origin[1] += 8;
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.target_chunk[0] += 1;
+        assert_ne!(captured, current);
+
+        let mut current = identity();
+        current.dimension_bounds.max_y_exclusive += 16;
+        assert_ne!(captured, current);
+    }
+}
+
+#[cfg(test)]
+mod voxel_hotbar_tests {
+    use super::{VOXEL_HOTBAR_SLOT_COUNT, VoxelHotbar, build_voxel_hotbar_slots};
+    use crate::voxel::{
+        BlockStateDefinition, BlockStateRegistry, CatalogueEntry, MappingStatus, RenderClass,
+    };
+
+    fn catalogue_entry(block_id: &str, status: MappingStatus) -> CatalogueEntry {
+        CatalogueEntry {
+            block_id: block_id.to_owned(),
+            status,
+            reason: "fixture status".to_owned(),
+            canonical_source: "fixture source".to_owned(),
+            canonical_evidence: "fixture evidence".to_owned(),
+            canonical_state: None,
+            source_pack_override: None,
+            source_pack_state: None,
+            material_handle: Some("fixture_material".to_owned()),
+            collision_shape_id: None,
+            definition: None,
+            source_behavior: None,
+            target_semantics: None,
+            behavior_definition: None,
+        }
+    }
+
+    #[test]
+    fn hotbar_only_contains_available_placeable_opaque_registered_blocks() {
+        let mut registry = BlockStateRegistry::new();
+
+        registry
+            .register(BlockStateDefinition::full_cube("test:stone").unwrap())
+            .unwrap();
+
+        let mut unplaceable = BlockStateDefinition::full_cube("test:unplaceable").unwrap();
+        unplaceable.capabilities.interactions.placeable = false;
+        registry.register(unplaceable).unwrap();
+
+        let mut translucent = BlockStateDefinition::full_cube("test:glass").unwrap();
+        translucent.capabilities.render_class = RenderClass::Translucent;
+        registry.register(translucent).unwrap();
+
+        let entries = vec![
+            catalogue_entry("test:stone", MappingStatus::Available),
+            catalogue_entry("test:local_only", MappingStatus::LocalOnly),
+            catalogue_entry("test:unresolved", MappingStatus::Unresolved),
+            catalogue_entry("test:unplaceable", MappingStatus::Available),
+            catalogue_entry("test:glass", MappingStatus::Available),
+        ];
+
+        let slots = build_voxel_hotbar_slots(&entries, &registry);
+
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].block_id.to_string(), "test:stone");
+    }
+
+    #[test]
+    fn hotbar_respects_catalogue_order_and_nine_slot_bound() {
+        let mut registry = BlockStateRegistry::new();
+        let mut entries = Vec::new();
+        for index in 0..(VOXEL_HOTBAR_SLOT_COUNT + 3) {
+            let block_id = format!("test:block_{index:02}");
+            registry
+                .register(BlockStateDefinition::full_cube(&block_id).unwrap())
+                .unwrap();
+            entries.push(catalogue_entry(&block_id, MappingStatus::Available));
+        }
+
+        let slots = build_voxel_hotbar_slots(&entries, &registry);
+
+        assert_eq!(slots.len(), VOXEL_HOTBAR_SLOT_COUNT);
+        assert_eq!(slots[0].block_id.to_string(), "test:block_00");
+        assert_eq!(
+            slots[VOXEL_HOTBAR_SLOT_COUNT - 1].block_id.to_string(),
+            "test:block_08"
+        );
+    }
+
+    #[test]
+    fn hotbar_rejects_out_of_range_selection_without_changing_current_slot() {
+        let mut hotbar = VoxelHotbar {
+            slots: vec![
+                crate::voxel::BlockStateKey::simple("test:stone").unwrap(),
+                crate::voxel::BlockStateKey::simple("test:dirt").unwrap(),
+            ],
+            selected_slot: 0,
+        };
+
+        assert!(hotbar.select_slot(1));
+        assert_eq!(hotbar.selected_slot, 1);
+        assert!(!hotbar.select_slot(2));
+        assert_eq!(hotbar.selected_slot, 1);
+    }
+}
+
+#[cfg(test)]
+mod voxel_generation_snapshot_tests {
+    use std::{collections::BTreeSet, sync::Arc};
+
+    use super::{
+        VOXEL_GENERATION_MAX_STALE_RETRIES, TerrainStreamingState, TerrainVoxelOwnerRuntime,
+        capture_voxel_generation_boundary_overrides, capture_voxel_generation_snapshot_identity,
+        merge_voxel_generation_boundary_overrides, record_stale_voxel_generation,
+        voxel_generation_snapshot_is_current,
+    };
+    use crate::voxel::{
+        BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry,
+        CollisionShapeTable, DimensionBounds, VoxelChunk, VoxelChunkRegion,
+        VoxelEditLedger, VoxelWorldOwner,
+    };
+
+    #[test]
+    fn stale_generation_retries_are_bounded_and_terminal_regions_stay_uninstalled() {
+        let mut state = TerrainStreamingState::default();
+        let coord = [-3, 2];
+
+        for attempt in 1..=VOXEL_GENERATION_MAX_STALE_RETRIES {
+            record_stale_voxel_generation(
+                &mut state,
+                coord,
+                format!("stale snapshot {attempt}"),
+            );
+            assert_eq!(
+                state.generation_retry.get(&coord).unwrap().attempts,
+                attempt
+            );
+            assert!(
+                state.generation_retry.get(&coord).unwrap().retry_after
+                    > std::time::Instant::now()
+            );
+            assert_eq!(
+                state.failed.contains(&coord),
+                attempt == VOXEL_GENERATION_MAX_STALE_RETRIES
+            );
+        }
+        assert!(
+            state.failed.contains(&coord),
+            "the retry limit must leave the initial region uninstalled until a world reset"
+        );
+    }
+
+    #[test]
+    fn live_cardinal_overrides_replace_generated_halo_without_dropping_unloaded_fallbacks() {
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition::full_cube("test:dirt").unwrap())
+            .unwrap();
+        registry
+            .register(BlockStateDefinition::full_cube("test:stone").unwrap())
+            .unwrap();
+
+        let dirt = BlockStateKey::simple("test:dirt").unwrap();
+        let stone = BlockStateKey::simple("test:stone").unwrap();
+        let mut east_generated = VoxelChunk::new([0, 0], bounds).unwrap();
+        east_generated
+            .set_block_state_registered(
+                BlockPosition { x: 0, y: -64, z: 0 },
+                dirt.clone(),
+                &registry,
+            )
+            .unwrap();
+        let mut west_generated = VoxelChunk::new([-9, 0], bounds).unwrap();
+        west_generated
+            .set_block_state_registered(
+                BlockPosition { x: -144, y: -64, z: 0 },
+                dirt.clone(),
+                &registry,
+            )
+            .unwrap();
+
+        let owned = (0..8)
+            .flat_map(|z| (-8..0).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let generated_region = VoxelChunkRegion::new([-1, 0], [-8, 0], owned)
+            .unwrap()
+            .with_boundary_chunks([east_generated, west_generated])
+            .unwrap();
+
+        let mut live_east_owner = VoxelChunk::new([0, 0], bounds).unwrap();
+        live_east_owner
+            .set_block_state_registered(
+                BlockPosition { x: 0, y: -64, z: 0 },
+                stone.clone(),
+                &registry,
+            )
+            .unwrap();
+        let merged =
+            merge_voxel_generation_boundary_overrides(generated_region, [live_east_owner])
+                .unwrap();
+
+        assert_eq!(merged.boundary_chunk_count(), 2);
+        assert_eq!(
+            merged
+                .boundary_chunks()
+                .find(|chunk| chunk.chunk_coord == [0, 0])
+                .unwrap()
+                .get_block_state(BlockPosition { x: 0, y: -64, z: 0 })
+                .unwrap(),
+            stone,
+            "the loaded cardinal owner must supersede its generated fallback halo copy"
+        );
+        assert_eq!(
+            merged
+                .boundary_chunks()
+                .find(|chunk| chunk.chunk_coord == [-9, 0])
+                .unwrap()
+                .get_block_state(BlockPosition { x: -144, y: -64, z: 0 })
+                .unwrap(),
+            dirt,
+            "unloaded cardinal regions retain their generated/ledger-replayed fallback halo"
+        );
+    }
+
+    #[test]
+    fn generation_identity_covers_owned_and_cardinal_chunks_without_diagonals() {
+        let owners = TerrainVoxelOwnerRuntime::default();
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let identity =
+            capture_voxel_generation_snapshot_identity("world", 3, [-1, -1], bounds, 7, &owners)
+                .unwrap();
+
+        assert_eq!(identity.source_chunk_origin, [-8, -8]);
+        assert_eq!(identity.owner_chunks.len(), 96);
+        assert!(
+            identity
+                .owner_chunks
                 .iter()
-                .all(|position| position[1] <= -1.0 + 1.0e-6)
+                .any(|chunk| chunk.source_chunk_coord == [-9, -8])
         );
-        assert!(positions.iter().all(|position| {
-            (5.12 - 1.0e-5..=5.88 + 1.0e-5).contains(&position[0])
-                && (7.12 - 1.0e-5..=7.88 + 1.0e-5).contains(&position[2])
-        }));
-    }
-
-    #[test]
-    fn generated_water_surface_mesh_uses_one_metre_cells_and_no_collision_output() {
-        use super::water::{WaterBodyId, WaterBodyKind, WaterChunkData};
-
-        let mut water =
-            WaterChunkData::empty_for_terrain([0, 0], vec![8.0; water::WATER_CHUNK_CELL_COUNT])
-                .unwrap();
-        for (local_x, local_z) in [(1, 1), (2, 1)] {
-            let index = WaterChunkData::index(local_x, local_z).unwrap();
-            water.body_ids[index] = WaterBodyId(42);
-            water.kinds[index] = if local_x == 1 {
-                WaterBodyKind::Waterfall
-            } else {
-                WaterBodyKind::Lake
-            };
-            water.coverage[index] = 1.0;
-            water.surface_height_m[index] = 12.0;
-            if local_x == 1 {
-                water.bed_height_m[index] = 11.0;
-                water.depth_m[index] = 1.0;
-            } else {
-                water.depth_m[index] = 4.0;
-            }
-        }
-
-        // Fractional coverage is valid water data but is not meshed until its footprint
-        // has a geometric representation; the current Big Globe generator emits coverage 1.
-        let partial = WaterChunkData::index(3, 1).unwrap();
-        water.body_ids[partial] = WaterBodyId(42);
-        water.kinds[partial] = WaterBodyKind::Lake;
-        water.coverage[partial] = 0.5;
-        water.surface_height_m[partial] = 12.0;
-        water.depth_m[partial] = 4.0;
-        water.validate().unwrap();
-
-        let grid = GridSpec::new(1.0, DVec3::new(128.0, 0.0, -64.0)).unwrap();
-        let mesh = build_water_surface_mesh(&water, &[], grid, 24.0).unwrap();
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
-            bevy::mesh::VertexAttributeValues::Float32x3(positions) => positions,
-            other => panic!("unexpected water position attribute: {other:?}"),
-        };
-
-        // One source cell is a 1 m water block (top + bottom + four exposed sides);
-        // its adjacent lake cell still contributes only the horizontal top quad.
-        assert_eq!(positions.len(), 28);
-        assert_eq!(positions[0], [1.0, -12.0, 1.0]);
-        assert_eq!(positions[2], [2.0, -12.0, 1.0]);
-        assert_eq!(
-            positions[4][1], -13.0,
-            "source block bottom is one metre below its top"
+        assert!(
+            identity
+                .owner_chunks
+                .iter()
+                .any(|chunk| chunk.source_chunk_coord == [0, -8])
         );
-        assert_eq!(mesh.indices().unwrap().len(), 42);
-    }
-
-    #[test]
-    fn waterfall_mesh_hides_shared_faces_between_contiguous_source_blocks() {
-        use super::water::{WaterBodyId, WaterBodyKind, WaterChunkData};
-
-        let mut water =
-            WaterChunkData::empty_for_terrain([0, 0], vec![8.0; water::WATER_CHUNK_CELL_COUNT])
-                .unwrap();
-        for local_x in [1, 2] {
-            let index = WaterChunkData::index(local_x, 1).unwrap();
-            water.body_ids[index] = WaterBodyId(42);
-            water.kinds[index] = WaterBodyKind::Waterfall;
-            water.coverage[index] = 1.0;
-            water.bed_height_m[index] = 11.0;
-            water.surface_height_m[index] = 12.0;
-            water.depth_m[index] = 1.0;
-        }
-        water.validate().unwrap();
-
-        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
-        let mesh = build_water_surface_mesh(&water, &[], grid, 24.0).unwrap();
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
-            bevy::mesh::VertexAttributeValues::Float32x3(positions) => positions,
-            other => panic!("unexpected water position attribute: {other:?}"),
-        };
-
-        // Two cubes would expose 12 faces; the two coplanar shared faces are removed.
-        assert_eq!(positions.len(), 40);
-        assert_eq!(mesh.indices().unwrap().len(), 60);
-    }
-
-    #[test]
-    fn waterfall_mesh_uses_neighbor_chunk_halo_to_hide_boundary_faces() {
-        use super::water::{WaterBodyId, WaterBodyKind, WaterChunkData, WaterfallSourceCell};
-
-        let mut water =
-            WaterChunkData::empty_for_terrain([0, 0], vec![8.0; water::WATER_CHUNK_CELL_COUNT])
-                .unwrap();
-        let index = WaterChunkData::index(127, 1).unwrap();
-        water.body_ids[index] = WaterBodyId(42);
-        water.kinds[index] = WaterBodyKind::Waterfall;
-        water.coverage[index] = 1.0;
-        water.bed_height_m[index] = 11.0;
-        water.surface_height_m[index] = 12.0;
-        water.depth_m[index] = 1.0;
-        water.validate().unwrap();
-
-        let neighbor_halo = [WaterfallSourceCell {
-            cell: [128, 1],
-            surface_height_m: 12.0,
-            body_id: WaterBodyId(42),
-            flow_direction_xz: [1, 0],
-            symmetry: 0,
-        }];
-        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
-        let mesh = build_water_surface_mesh(&water, &neighbor_halo, grid, 24.0).unwrap();
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
-            bevy::mesh::VertexAttributeValues::Float32x3(positions) => positions,
-            other => panic!("unexpected water position attribute: {other:?}"),
-        };
-
-        // The neighboring chunk owns the adjacent block. Its halo is enough to suppress this
-        // chunk's +X face without introducing duplicate volume or an extra solver source.
-        assert_eq!(positions.len(), 20);
-        assert_eq!(mesh.indices().unwrap().len(), 30);
-    }
-
-    #[test]
-    fn terrain_config_fingerprint_detects_generation_and_grid_changes() {
-        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
-        let generation = test_natural_generation();
-        let fingerprint = TerrainConfigFingerprint::new("test-world", &generation, grid);
-
-        assert!(fingerprint.matches("test-world", &generation, grid));
-        assert!(!fingerprint.matches("different-world", &generation, grid));
-
-        let mut changed_seed = generation.clone();
-        let WorldGeneration::NaturalTerrain { seed, .. } = &mut changed_seed else {
-            unreachable!();
-        };
-        *seed += 1;
-        assert!(!fingerprint.matches("test-world", &changed_seed, grid));
-
-        let mut changed_biome = generation.clone();
-        let WorldGeneration::NaturalTerrain { biomes, .. } = &mut changed_biome else {
-            unreachable!();
-        };
-        biomes[0].soil_depth_m += 0.5;
-        assert!(!fingerprint.matches("test-world", &changed_biome, grid));
-
-        let mut removed_biome = generation.clone();
-        let WorldGeneration::NaturalTerrain { biomes, .. } = &mut removed_biome else {
-            unreachable!();
-        };
-        biomes.clear();
-        assert!(!fingerprint.matches("test-world", &removed_biome, grid));
-
-        let changed_cell_size = GridSpec::new(0.5, DVec3::ZERO).unwrap();
-        assert!(!fingerprint.matches("test-world", &generation, changed_cell_size));
-
-        let changed_origin = GridSpec::new(1.0, DVec3::new(32.0, 0.0, -16.0)).unwrap();
-        assert!(!fingerprint.matches("test-world", &generation, changed_origin));
-    }
-
-    #[test]
-    fn terrain_grid_uses_the_configured_one_unit_lattice() {
-        let grid = GridSpec::new(1.0, DVec3::ZERO).unwrap();
-        let cell = grid.world_to_cell(DVec3::new(-0.01, 0.0, 1.01)).unwrap();
-        assert_eq!(cell.to_array(), [-1, 0, 1]);
-    }
-
-    #[test]
-    fn top_faces_use_configured_world_texture_scale_and_share_uv_edges() {
-        let normals = [[0.0, 1.0, 0.0]; 4];
-        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
-        let texture_scale = 0.8_f32;
-        let cell_size = 1.0_f64;
-        let left_positions = [
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-        ];
-        let right_positions = [
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-            [2.0, 0.0, 0.0],
-            [2.0, 0.0, 1.0],
-        ];
-        let left_uvs = [
-            world_aligned_material_uv(0.0, 0.0, 0.0, 0.0, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, 0.0, cell_size, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, cell_size, 0.0, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, cell_size, cell_size, texture_scale),
-        ];
-        let right_uvs = [
-            world_aligned_material_uv(0.0, 0.0, cell_size, 0.0, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, cell_size, cell_size, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, 2.0 * cell_size, 0.0, texture_scale),
-            world_aligned_material_uv(0.0, 0.0, 2.0 * cell_size, cell_size, texture_scale),
-        ];
-        let left_keys = [0, 129, 1, 130].map(|index| collision_vertex_key(index, 0.0));
-        let right_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.0));
-        let mut buffers = TerrainMeshBuffers::default();
-        buffers.push_quad_shared(
-            left_positions,
-            normals,
-            tangents,
-            left_uvs,
-            left_keys,
-            QuadWinding::Up,
+        assert!(
+            identity
+                .owner_chunks
+                .iter()
+                .any(|chunk| chunk.source_chunk_coord == [-8, -9])
         );
-        buffers.push_quad_shared(
-            right_positions,
-            normals,
-            tangents,
-            right_uvs,
-            right_keys,
-            QuadWinding::Up,
+        assert!(
+            identity
+                .owner_chunks
+                .iter()
+                .any(|chunk| chunk.source_chunk_coord == [-1, 0])
         );
-
-        let expected_cell_uv_span = cell_size as f32 / texture_scale;
-        assert_eq!(buffers.positions.len(), 6);
-        assert_eq!(buffers.positions[2], right_positions[0]);
-        assert_eq!(buffers.uvs[1], [0.0, expected_cell_uv_span]);
-        assert_eq!(buffers.uvs[2], [expected_cell_uv_span, 0.0]);
-        assert_eq!(buffers.uvs[4], [2.0 * expected_cell_uv_span, 0.0]);
-        assert_eq!(buffers.indices, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
-        assert!((left_uvs[2][0] - left_uvs[0][0] - expected_cell_uv_span).abs() < 1.0e-6);
-        assert!((right_uvs[2][0] - right_uvs[0][0] - expected_cell_uv_span).abs() < 1.0e-6);
-        assert!((left_uvs[1][1] - left_uvs[0][1] - expected_cell_uv_span).abs() < 1.0e-6);
-        assert!((right_uvs[1][1] - right_uvs[0][1] - expected_cell_uv_span).abs() < 1.0e-6);
-    }
-
-    #[test]
-    fn top_face_uv_phase_is_continuous_across_chunk_boundaries() {
-        let texture_scale = 0.7_f32;
-        let chunk_edge_world = 128.0;
-        let before = world_aligned_material_uv(0.0, 0.0, chunk_edge_world, 8.0, texture_scale);
-        let after = world_aligned_material_uv(chunk_edge_world, 0.0, 0.0, 8.0, texture_scale);
-
-        assert!((before[0].fract() - after[0].fract()).abs() < 1.0e-5);
-        assert!((before[1].fract() - after[1].fract()).abs() < 1.0e-5);
-    }
-
-    #[test]
-    fn uniform_chunk_top_faces_share_the_129_by_129_grid() {
-        const CELLS: usize = 128;
-        let mut buffers = TerrainMeshBuffers::default();
-        let normals = [[0.0, 1.0, 0.0]; 4];
-        let tangents = [[1.0, 0.0, 0.0, -1.0]; 4];
-        let vertex_edge = CELLS + 1;
-
-        for z in 0..CELLS {
-            for x in 0..CELLS {
-                let vertex_indices = [
-                    z * vertex_edge + x,
-                    (z + 1) * vertex_edge + x,
-                    z * vertex_edge + x + 1,
-                    (z + 1) * vertex_edge + x + 1,
-                ];
-                let positions = [
-                    [x as f32, 0.0, z as f32],
-                    [x as f32, 0.0, (z + 1) as f32],
-                    [(x + 1) as f32, 0.0, z as f32],
-                    [(x + 1) as f32, 0.0, (z + 1) as f32],
-                ];
-                let cell_size = 1.0_f64;
-                let texture_scale = 0.8_f32;
-                let uvs = [
-                    world_aligned_material_uv(
-                        0.0,
-                        0.0,
-                        x as f64 * cell_size,
-                        z as f64 * cell_size,
-                        texture_scale,
-                    ),
-                    world_aligned_material_uv(
-                        0.0,
-                        0.0,
-                        x as f64 * cell_size,
-                        (z + 1) as f64 * cell_size,
-                        texture_scale,
-                    ),
-                    world_aligned_material_uv(
-                        0.0,
-                        0.0,
-                        (x + 1) as f64 * cell_size,
-                        z as f64 * cell_size,
-                        texture_scale,
-                    ),
-                    world_aligned_material_uv(
-                        0.0,
-                        0.0,
-                        (x + 1) as f64 * cell_size,
-                        (z + 1) as f64 * cell_size,
-                        texture_scale,
-                    ),
-                ];
-                let keys = vertex_indices.map(|index| collision_vertex_key(index, 0.0));
-                buffers.push_quad_shared(positions, normals, tangents, uvs, keys, QuadWinding::Up);
-            }
-        }
-
-        assert_eq!(buffers.positions.len(), vertex_edge * vertex_edge);
-        assert!((buffers.uvs.last().expect("last top UV")[0] - 160.0).abs() < 1.0e-5);
-        assert_eq!(buffers.indices.len(), CELLS * CELLS * 6);
-    }
-
-    #[test]
-    fn collision_top_vertices_stay_shared_but_height_steps_do_not_weld() {
-        let left_positions = [
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-        ];
-        let right_positions = [
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-            [2.0, 0.0, 0.0],
-            [2.0, 0.0, 1.0],
-        ];
-        let left_keys = [0, 129, 1, 130].map(|index| collision_vertex_key(index, 0.0));
-        let right_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.0));
-        let elevated_keys = [1, 130, 2, 131].map(|index| collision_vertex_key(index, 0.25));
-
-        let mut collider_positions = Vec::new();
-        let mut collider_indices = Vec::new();
-        let mut shared_vertex_indices = HashMap::new();
-        append_collider_quad_shared(
-            &mut collider_positions,
-            &mut collider_indices,
-            &mut shared_vertex_indices,
-            left_positions,
-            left_keys,
-            QuadWinding::Up,
-        );
-        append_collider_quad_shared(
-            &mut collider_positions,
-            &mut collider_indices,
-            &mut shared_vertex_indices,
-            right_positions,
-            right_keys,
-            QuadWinding::Up,
-        );
-        assert_eq!(collider_positions.len(), 6);
-
-        let elevated_positions = right_positions.map(|mut position| {
-            position[1] += 0.25;
-            position
-        });
-        append_collider_quad_shared(
-            &mut collider_positions,
-            &mut collider_indices,
-            &mut shared_vertex_indices,
-            elevated_positions,
-            elevated_keys,
-            QuadWinding::Up,
-        );
-        assert_eq!(collider_positions.len(), 10);
-        assert_eq!(collider_indices.len(), 18);
-    }
-
-    #[test]
-    fn chunk_world_size_is_exactly_one_hundred_twenty_eight_metres() {
-        assert_eq!(CHUNK_CELLS as f64, 128.0);
-    }
-    #[test]
-    fn excavation_sidewalls_split_soil_and_rock_at_the_profile_boundary() {
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
-        let segments = geological_sidewall_segments(
-            -2.0,
-            0.0,
-            0.0,
-            &[],
-            &catalog.blocks,
-            1.5,
-            false,
-            None,
-            "dirt",
-            "stone",
-            None,
+        assert!(
+            identity
+                .owner_chunks
+                .iter()
+                .all(|chunk| chunk.source_chunk_coord != [-9, -9]),
+            "diagonal chunks must not become culling dependencies"
         );
         assert_eq!(
-            segments,
-            vec![
-                ("stone".to_owned(), -2.0, -1.5),
-                ("dirt".to_owned(), -1.5, 0.0),
-            ]
+            identity
+                .owner_chunks
+                .iter()
+                .find(|chunk| chunk.source_chunk_coord == [-9, -8])
+                .unwrap()
+                .owner_region_origin,
+            [-16, -8],
+            "negative cardinal owners must use Euclidean region alignment"
         );
     }
 
     #[test]
-    fn lake_sidewalls_preserve_biome_rock_soil_clay_and_mud_strata() {
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
-        let segments = geological_sidewall_segments(
-            -7.0,
-            0.0,
-            0.0,
-            &[],
-            &catalog.blocks,
-            6.0,
-            false,
-            Some(5.0),
-            "dirt",
-            "stone",
-            None,
-        );
+    fn world_overlay_revision_invalidates_a_completed_generation_snapshot() {
+        let owners = TerrainVoxelOwnerRuntime::default();
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let captured = capture_voxel_generation_snapshot_identity(
+            "world",
+            1,
+            [0, 0],
+            bounds,
+            ledger.revision_for_world("world"),
+            &owners,
+        )
+        .unwrap();
 
-        assert_eq!(
-            segments,
-            vec![
-                ("stone".to_owned(), -7.0, -6.0),
-                ("dirt".to_owned(), -6.0, -5.0),
-                ("clay".to_owned(), -5.0, -1.0),
-                ("mud".to_owned(), -1.0, 0.0),
-            ]
+        assert!(
+            voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners)
+                .unwrap()
+        );
+        ledger
+            .record(
+                "world",
+                BlockPosition { x: -1, y: -64, z: 0 },
+                BlockStateKey::air(),
+            )
+            .unwrap();
+        assert!(
+            !voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners)
+                .unwrap(),
+            "an explicit AIR edit at a negative coordinate must stale the target/cardinal snapshot"
         );
     }
 
     #[test]
-    fn naturally_exposed_sidewalls_remain_rock_through_the_full_cut_depth() {
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
-        let segments = geological_sidewall_segments(
-            -3.0,
-            0.0,
-            0.0,
-            &[],
-            &catalog.blocks,
-            2.0,
-            true,
-            None,
-            "dirt",
-            "stone",
-            None,
+    fn changed_cardinal_owner_chunk_invalidates_generation_snapshot_even_without_ledger_change() {
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition::full_cube("test:stone").unwrap())
+            .unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = Arc::new(
+            VoxelWorldOwner::new_with_edit_ledger_revision(
+                "world",
+                1,
+                region,
+                registry.clone(),
+                shape_table,
+                BTreeSet::new(),
+                BlockPosition { x: 0, y: -64, z: 0 },
+                0,
+            )
+            .unwrap(),
         );
-        assert_eq!(segments, vec![("stone".to_owned(), -3.0, 0.0)]);
-    }
+        let mut owners = TerrainVoxelOwnerRuntime::default();
+        owners.by_region.insert([0, 0], owner.clone());
 
-    #[test]
-    fn overlay_sidewalls_retain_each_data_driven_parcel_material() {
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
-        let overlays = [
-            BlockParcel {
-                block_id: "dirt".to_owned(),
-                mass_units: 4.0,
-            },
-            BlockParcel {
-                block_id: "stone".to_owned(),
-                mass_units: 4.0,
-            },
-        ];
-        let segments = geological_sidewall_segments(
-            0.1,
-            0.425,
-            0.0,
-            &overlays,
-            &catalog.blocks,
-            2.0,
-            false,
-            None,
-            "dirt",
-            "stone",
-            None,
+        // Region [-1, 0] depends on source chunk [0, 0] as its east cardinal halo.
+        let captured =
+            capture_voxel_generation_snapshot_identity(
+                "world",
+                1,
+                [-1, 0],
+                bounds,
+                0,
+                &owners,
+            )
+            .unwrap();
+        let epoch = owner.read_epoch().unwrap();
+        let mut changed = epoch.region().source_chunk([0, 0]).unwrap().clone();
+        changed
+            .set_block_state_registered(
+                BlockPosition { x: 0, y: -64, z: 0 },
+                BlockStateKey::simple("test:stone").unwrap(),
+                &registry,
+            )
+            .unwrap();
+        owner.publish_chunk(changed, epoch.world_revision()).unwrap();
+
+        let boundary_overrides = capture_voxel_generation_boundary_overrides(
+            "world",
+            1,
+            [-1, 0],
+            bounds,
+            &owners,
+        )
+        .unwrap();
+        assert_eq!(boundary_overrides.len(), 8);
+        assert!(boundary_overrides.iter().any(|chunk| {
+            chunk.chunk_coord == [0, 0]
+                && chunk
+                    .get_block_state(BlockPosition { x: 0, y: -64, z: 0 })
+                    .unwrap()
+                    == BlockStateKey::simple("test:stone").unwrap()
+        }), "initial meshing must use the loaded cardinal owner's current chunk as halo context");
+
+        let current =
+            capture_voxel_generation_snapshot_identity("world", 1, [-1, 0], bounds, 0, &owners)
+                .unwrap();
+        assert_ne!(
+            captured, current,
+            "a cardinal owner-chunk content revision must stale a pending initial region build"
         );
-        assert_eq!(segments.len(), 2);
-        assert_eq!(segments[0].0, "dirt");
-        assert!((segments[0].1 - 0.1).abs() < 1.0e-6);
-        assert!((segments[0].2 - 0.175).abs() < 1.0e-6);
-        assert_eq!(segments[1].0, "stone");
-        assert!((segments[1].1 - 0.175).abs() < 1.0e-6);
-        assert!((segments[1].2 - 0.425).abs() < 1.0e-6);
-    }
-
-    #[test]
-    fn sidewall_winding_faces_the_low_column_without_reversing_top_faces() {
-        let a = Vec3::ZERO;
-        let bottom_end = Vec3::Z;
-        let top_start = Vec3::Y;
-        let positive_x = (top_start - a).cross(bottom_end - a);
-        let negative_x = (bottom_end - a).cross(top_start - a);
-        let top_positive_y = Vec3::Z.cross(Vec3::X);
-        assert!(positive_x.dot(Vec3::X) > 0.0);
-        assert!(negative_x.dot(-Vec3::X) > 0.0);
-        assert!(top_positive_y.dot(Vec3::Y) > 0.0);
-        assert_eq!(QuadWinding::PositiveX.indices(), [0, 2, 1, 1, 2, 3]);
-        assert_eq!(QuadWinding::NegativeX.indices(), [0, 1, 2, 2, 1, 3]);
-    }
-    #[test]
-    fn material_uvs_remain_world_aligned_and_repeat_by_texture_period() {
-        let scale = 0.8_f32;
-        let start = world_aligned_material_uv(0.75, -3.5, 0.0, 0.0, scale);
-        let end = world_aligned_material_uv(0.75, -3.5, 0.25, 0.0, scale);
-        let upper = world_aligned_material_uv(0.75, -3.5, 0.0, 0.2, scale);
-
-        assert!((end[0] - start[0] - 0.25 / scale).abs() < 1.0e-6);
-        assert!((upper[1] - start[1] - 0.2 / scale).abs() < 1.0e-6);
-        assert!(end[0] > start[0]);
-        assert!(upper[1] > start[1]);
     }
 }

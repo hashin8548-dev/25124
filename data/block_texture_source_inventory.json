@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "inventory_kind": "source_texture_archive_block_inventory",
+  "status": "source_archive_present_inventory_incomplete_user_owned_unreleased",
+  "complete": false,
+  "archive": {
+    "name_last_recorded": "assets.zip",
+    "last_recorded_path": "C:\\Users\\sfesg\\Downloads\\NexusMods\\miejojo1024 v1.16\\assets.zip",
+    "present_at_last_verification": true,
+    "read_only_policy": true,
+    "byte_size": 718340234,
+    "sha256": "C1A720AF75B16C3140F20CF384BB71E767D0A1461A34AC5BE754BB6278B91119",
+    "license_status": "user_confirmed_original_unreleased_authorized_internal_integration_25124",
+    "historical_project_note": "The source ZIP was enumerated read-only. No README, LICENSE, LICENCE, NOTICE, or pack.mcmeta entry was found; this is an archive-content observation only. The user confirms the supplied textures are their original, unreleased works and authorizes internal integration in 25124. The recorded local path and archive filename are locators only, not attribution to any similarly named public listing or creator. Keep the source archive and derivatives private and unreleased; do not publish or distribute them outside the authorized 25124 project context without explicit approval."
+  },
+  "authoritative_inventory": {
+    "unique_block_families": null,
+    "face_variants": null,
+    "map_files": null,
+    "animations": null,
+    "connected_textures": null,
+    "alternate_states": null,
+    "duplicate_aliases": null,
+    "alternate_resolutions": null,
+    "orphan_assets": null,
+    "assets": []
+  },
+  "non_authoritative_local_evidence": {
+    "checked_in_allowlist_path": "assets/textures/block/source-texture-inventory.txt",
+    "allowlist_rows": 66,
+    "allowlist_block_names": 19,
+    "allowlist_status_counts": {
+      "kept_existing": 44,
+      "missing_renderer_fallback": 21,
+      "found_but_unsupported": 1
+    },
+    "unsupported_asset": "grass_block_side_overlay.png",
+    "current_project_block_catalogue_entries": 22,
+    "allowlist_omissions_against_current_catalogue": [
+      "dirt",
+      "snow"
+    ],
+    "installed_texture_directory_files": 55,
+    "notes": [
+      "The allowlist is limited to identifiers in scripts/install-source-block-textures.ps1 and is not a full archive listing.",
+      "Installed files do not prove inventory completeness, animation, connected textures, aliases, alternate resolutions, or orphan status. Source authorship and internal 25124 integration authorization are separately user-confirmed.",
+      "Missing allowlist files must not be substituted from unrelated texture names.",
+      "Stone albedo verification: the project and supplied archive PNGs decode to identical 1024x1024 RGBA pixels (zero differing pixels); encoded PNG bytes are not identical.",
+      "Pinned Minecraft 1.19.2 client verification: Grass Block uses the boolean snowy property, whose default is false; snowy=true selects the snow-covered block model."
+    ]
+  },
+  "latest_archive_audit": {
+    "manifest_path": "target/voxel-catalogue-reference/miejojo-source-pack-audit.json",
+    "archive_entries_including_directories": 1130,
+    "archive_files_non_directory": 1096,
+    "primary_disposition_counts": {
+      "mapped_canonical_block_or_dependency": 140,
+      "reused_verified_project_asset": 52,
+      "non_block_asset": 905,
+      "unresolved_or_missing_dependency": 31,
+      "incompatible_with_target_version": 2
+    },
+    "source_blockstate_ids": 27,
+    "source_blockstate_compatible": 20,
+    "source_blockstate_incompatible": 2,
+    "source_blockstate_unresolved": 5,
+    "source_model_files": 242,
+    "source_block_model_files": 207,
+    "source_models_reachable_from_blockstates": 79,
+    "resolved_model_dependency_graph_nodes": 96,
+    "source_texture_files_referenced": 69,
+    "animation_sidecars": 5,
+    "audit_validation": "all archive entries have exactly one primary disposition; mapped-state defaults and runtime support remain incomplete"
+  },
+  "required_next_action": "Resolve remaining target blockstate defaults and source model/texture dependencies, then admit only mappings whose material, model/face, collision and renderer contracts are validated. The full source inventory remains incomplete; normal voxel generation and streamer integration remain separate production gates."
+}

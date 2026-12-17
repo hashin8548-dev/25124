@@ -49,8 +49,11 @@
   "streaming": {
     "load_radius_chunks": 2,
     "unload_radius_chunks": 3,
+    "voxel_region_load_radius": 0,
+    "voxel_region_unload_radius": 1,
     "object_chunk_size_m": 16,
     "max_parallel_chunk_loads": 2,
+    "max_parallel_voxel_region_builds": 1,
     "max_chunk_spawns_per_frame": 1,
     "greedy_meshing_enabled": true,
     "lod_enabled": true,

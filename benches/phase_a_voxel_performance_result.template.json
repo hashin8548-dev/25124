@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "source_revision": null,
+    "worktree_dirty_state": null,
+    "os_build": null,
+    "cpu_model": null,
+    "physical_memory_bytes": null,
+    "gpu_model": null,
+    "gpu_driver": null,
+    "graphics_api": null,
+    "rustc_version": null,
+    "cargo_profile": "ci",
+    "warmup_count": null,
+    "sample_count": null,
+    "cache_state": null
+  },
+  "structural": {
+    "owned_source_chunks_per_128m_region": null,
+    "cardinal_halo_chunks_maximum": null,
+    "owned_chunk_mesh_product_groups_maximum": null,
+    "owned_chunk_collider_product_groups_maximum": null,
+    "per_block_ecs_entities": null,
+    "obsolete_worker_completions_installed": null,
+    "stale_installed_products_reported_current": null,
+    "single_internal_edit_target_plus_cardinal_product_groups_maximum": null,
+    "peak_active_rebuild_workers": null,
+    "peak_pending_rebuild_tasks": null,
+    "retries_per_failed_product": null
+  },
+  "limits": {
+    "configured_worker_limit": null,
+    "configured_queue_capacity": null,
+    "configured_retry_limit": null
+  },
+  "timings_ns": {
+    "region_generation_p50": null,
+    "region_generation_p95": null,
+    "mesh_build_p50": null,
+    "mesh_build_p95": null,
+    "collider_build_p50": null,
+    "collider_build_p95": null,
+    "product_install_p50": null,
+    "product_install_p95": null,
+    "rebuild_queue_wait_p50": null,
+    "rebuild_queue_wait_p95": null
+  },
+  "memory_bytes": {
+    "resident_region_bytes": null,
+    "resident_voxel_section_bytes": null,
+    "mesh_product_bytes": null,
+    "collider_product_bytes": null,
+    "peak_rebuild_queue_bytes": null
+  },
+  "throughput": {
+    "regions_generated_per_second": null,
+    "chunk_product_groups_rebuilt_per_second": null
+  },
+  "notes": "Template only. Nulls are intentional. Do not report acceptance until every required metric is observed and timing budgets are approved."
+}

@@ -1,0 +1,1768 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize, de::{Deserializer, MapAccess, SeqAccess, Visitor}, ser::Serializer};
+
+use super::{
+    BlockPosition, BlockStateKey, BlockStateRegistry, NamespacedId, StatePropertyDefinition,
+};
+
+const MAX_LIGHT_REBUILD_CELLS: u64 = 1_048_576;
+type PositionKey = (i64, i32, i64);
+
+fn position_key(position: BlockPosition) -> PositionKey {
+    (position.x, position.y, position.z)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BehaviorDisposition {
+    #[default]
+    Unclassified,
+    Static,
+    Implemented,
+    Blocked,
+    Unsupported,
+}
+
+impl BehaviorDisposition {
+    pub fn is_registerable(self) -> bool {
+        matches!(self, Self::Static | Self::Implemented)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BehaviorLifecycle {
+    Placement,
+    NeighborUpdate,
+    ScheduledTick,
+    RandomTick,
+    FluidUpdate,
+    BlockEntity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockRandomTickPolicy {
+    None,
+    SourceRandomTick,
+}
+
+impl Default for BlockRandomTickPolicy {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum BlockScheduledTickPolicy {
+    None,
+    SourceScheduledTick { delay_ticks: u32 },
+}
+
+impl Default for BlockScheduledTickPolicy {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockLightProperties {
+    /// Minecraft 1.19.2 block-light emission, in the inclusive range 0..=15.
+    pub emitted: u8,
+    /// Minecraft 1.19.2 light filtering/opacity, in the inclusive range 0..=15.
+    pub filter: u8,
+}
+
+impl BlockLightProperties {
+    pub const fn opaque() -> Self {
+        Self {
+            emitted: 0,
+            filter: 15,
+        }
+    }
+
+    pub const fn air() -> Self {
+        Self {
+            emitted: 0,
+            filter: 0,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.emitted > 15 || self.filter > 15 {
+            return Err("block-light emission and filtering must be in 0..=15".to_owned());
+        }
+        Ok(())
+    }
+}
+
+impl Default for BlockLightProperties {
+    fn default() -> Self {
+        Self::opaque()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockMiningProperties {
+    pub hardness: Option<f32>,
+    pub blast_resistance: Option<f32>,
+    pub diggable: Option<bool>,
+    /// Numeric source tool/item IDs are evidence, not target item handles.
+    #[serde(
+        default,
+        rename = "harvest_tool_item_ids",
+        alias = "harvest_tools",
+        serialize_with = "serialize_harvest_tools",
+        deserialize_with = "deserialize_harvest_tools"
+    )]
+    pub harvest_tools: BTreeMap<u32, bool>,
+    pub drop_item_numeric_ids: Vec<u32>,
+    #[serde(default, rename = "source_material", alias = "material")]
+    pub material: Option<String>,
+}
+
+fn deserialize_harvest_tools<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<u32, bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct HarvestToolsVisitor;
+
+    impl<'de> Visitor<'de> for HarvestToolsVisitor {
+        type Value = BTreeMap<u32, bool>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an array of eligible source item IDs or a source eligibility map")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut tools = BTreeMap::new();
+            while let Some(item_id) = sequence.next_element::<u32>()? {
+                if tools.insert(item_id, true).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "harvest tool item IDs must not contain duplicates",
+                    ));
+                }
+            }
+            Ok(tools)
+        }
+
+        fn visit_map<A>(self, mut entries: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut tools = BTreeMap::new();
+            while let Some((item_id, eligible)) = entries.next_entry::<u32, bool>()? {
+                if tools.insert(item_id, eligible).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "harvest tool eligibility maps must not contain duplicate IDs",
+                    ));
+                }
+            }
+            Ok(tools)
+        }
+    }
+
+    deserializer.deserialize_any(HarvestToolsVisitor)
+}
+
+fn serialize_harvest_tools<S>(
+    tools: &BTreeMap<u32, bool>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if tools.values().all(|eligible| *eligible) {
+        tools.keys().copied().collect::<Vec<_>>().serialize(serializer)
+    } else {
+        tools.serialize(serializer)
+    }
+}
+
+impl BlockMiningProperties {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .hardness
+            .is_some_and(|value| !value.is_finite() || value < -1.0)
+            || self
+                .blast_resistance
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
+            return Err("source mining hardness/resistance must be finite and valid".to_owned());
+        }
+        if self.hardness.is_some_and(|value| value < 0.0) && self.diggable == Some(true) {
+            return Err("negative source hardness cannot be marked diggable".to_owned());
+        }
+        if self.harvest_tools.contains_key(&0)
+            || self.drop_item_numeric_ids.contains(&0)
+            || self
+                .drop_item_numeric_ids
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != self.drop_item_numeric_ids.len()
+        {
+            return Err("source mining tool/drop IDs contain zero or duplicate values".to_owned());
+        }
+        if self
+            .material
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.trim() != value)
+        {
+            return Err("source mining material must be non-empty when present".to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum BlockSupportRule {
+    #[default]
+    None,
+    AnyBlockBelow,
+    FullCubeBelow,
+    SolidFaceBelow,
+    AttachedFace,
+    BlockIds {
+        ids: Vec<NamespacedId>,
+    },
+    BlockTag {
+        tag: NamespacedId,
+    },
+}
+
+impl BlockSupportRule {
+    pub fn validate(
+        &self,
+        _properties: &BTreeMap<String, StatePropertyDefinition>,
+    ) -> Result<(), String> {
+        match self {
+            Self::BlockIds { ids } => {
+                if ids.is_empty() {
+                    return Err("block support ID rule must contain at least one ID".to_owned());
+                }
+                let mut unique = BTreeSet::new();
+                for id in ids {
+                    if id.canonicalized()? != *id || !unique.insert(id) {
+                        return Err(format!(
+                            "support block ID '{id}' is non-canonical or duplicated"
+                        ));
+                    }
+                }
+            }
+            Self::BlockTag { tag } => {
+                if tag.canonicalized()? != *tag {
+                    return Err(format!("support block tag '{tag}' is non-canonical"));
+                }
+            }
+            Self::None
+            | Self::AnyBlockBelow
+            | Self::FullCubeBelow
+            | Self::SolidFaceBelow
+            | Self::AttachedFace => {}
+        }
+        Ok(())
+    }
+
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockPersistenceProperties {
+    pub random_tick_policy: BlockRandomTickPolicy,
+    pub scheduled_tick_policy: BlockScheduledTickPolicy,
+    pub persist_pending_ticks: bool,
+    pub behavior_payload_version: Option<u32>,
+}
+
+impl BlockPersistenceProperties {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.behavior_payload_version == Some(0) {
+            return Err("behavior payload version must be positive when present".to_owned());
+        }
+        match self.scheduled_tick_policy {
+            BlockScheduledTickPolicy::None if self.persist_pending_ticks => {
+                Err("pending tick persistence requires a scheduled tick policy".to_owned())
+            }
+            BlockScheduledTickPolicy::SourceScheduledTick { delay_ticks: 0 } => {
+                Err("source scheduled tick delay must be positive".to_owned())
+            }
+            BlockScheduledTickPolicy::SourceScheduledTick { .. }
+                if self.persist_pending_ticks && self.behavior_payload_version.is_none() =>
+            {
+                Err("persisted pending ticks require a versioned behavior payload".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum BlockBehaviorHandler {
+    Unclassified,
+    Static,
+    Gravity {
+        maximum_fall_distance: u32,
+    },
+    SpreadableSurface {
+        reversion_block_id: NamespacedId,
+        snowy_property: Option<String>,
+        spread_light_threshold: u8,
+        revert_light_threshold: u8,
+        cover_opacity_threshold: u8,
+        attempts_per_tick: u8,
+    },
+    AxisOrientedPlacement {
+        axis_property: String,
+        allowed_axes: BTreeSet<String>,
+    },
+    LeafDistanceDecay {
+        distance_property: String,
+        persistent_property: String,
+        maximum_distance: u8,
+    },
+    PlantSupport {
+        support: BlockSupportRule,
+    },
+    CropGrowth {
+        age_property: String,
+        maximum_age: u8,
+        minimum_light: u8,
+        soil: BlockSupportRule,
+    },
+    Composite {
+        handlers: Vec<BlockBehaviorHandler>,
+    },
+    Blocked {
+        dependencies: Vec<String>,
+    },
+    Unsupported {
+        reason: String,
+    },
+}
+
+impl Default for BlockBehaviorHandler {
+    fn default() -> Self {
+        Self::Unclassified
+    }
+}
+
+impl BlockBehaviorHandler {
+    pub fn validate(
+        &self,
+        block_id: &NamespacedId,
+        properties: &BTreeMap<String, StatePropertyDefinition>,
+        support: &BlockSupportRule,
+    ) -> Result<(), String> {
+        match self {
+            Self::Unclassified | Self::Static => Ok(()),
+            Self::Gravity {
+                maximum_fall_distance,
+            } => {
+                if *maximum_fall_distance == 0 || *maximum_fall_distance > 512 {
+                    return Err(format!(
+                        "{block_id} gravity maximum fall distance must be in 1..=512"
+                    ));
+                }
+                Ok(())
+            }
+            Self::SpreadableSurface {
+                reversion_block_id,
+                snowy_property,
+                spread_light_threshold,
+                revert_light_threshold,
+                cover_opacity_threshold,
+                attempts_per_tick,
+            } => {
+                if reversion_block_id.canonicalized()? != *reversion_block_id
+                    || *spread_light_threshold > 15
+                    || *revert_light_threshold > 15
+                    || *cover_opacity_threshold > 15
+                    || *attempts_per_tick == 0
+                {
+                    return Err(format!(
+                        "{block_id} spreadable-surface parameters are invalid"
+                    ));
+                }
+                if let Some(name) = snowy_property {
+                    let property = properties.get(name).ok_or_else(|| {
+                        format!("{block_id} spread handler references missing '{name}' property")
+                    })?;
+                    if property.allowed_values
+                        != BTreeSet::from(["false".to_owned(), "true".to_owned()])
+                    {
+                        return Err(format!(
+                            "{block_id} spread property '{name}' must be boolean"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            Self::AxisOrientedPlacement {
+                axis_property,
+                allowed_axes,
+            } => {
+                let property = properties.get(axis_property).ok_or_else(|| {
+                    format!("{block_id} axis handler references missing '{axis_property}' property")
+                })?;
+                if allowed_axes.is_empty()
+                    || allowed_axes.iter().any(|axis| {
+                        !matches!(axis.as_str(), "x" | "y" | "z")
+                            || !property.allowed_values.contains(axis)
+                    })
+                {
+                    return Err(format!(
+                        "{block_id} axis handler is outside its state domain"
+                    ));
+                }
+                Ok(())
+            }
+            Self::LeafDistanceDecay {
+                distance_property,
+                persistent_property,
+                maximum_distance,
+            } => {
+                let persistent = properties.get(persistent_property).ok_or_else(|| {
+                    format!("{block_id} leaf handler references missing '{persistent_property}'")
+                })?;
+                let distance = properties.get(distance_property).ok_or_else(|| {
+                    format!("{block_id} leaf handler references missing '{distance_property}'")
+                })?;
+                if persistent.allowed_values
+                    != BTreeSet::from(["false".to_owned(), "true".to_owned()])
+                    || *maximum_distance == 0
+                    || *maximum_distance > 7
+                    || !(1..=*maximum_distance)
+                        .all(|value| distance.allowed_values.contains(&value.to_string()))
+                {
+                    return Err(format!("{block_id} leaf state domains are invalid"));
+                }
+                Ok(())
+            }
+            Self::PlantSupport {
+                support: handler_support,
+            } => {
+                handler_support.validate(properties)?;
+                if handler_support.is_none() || handler_support != support {
+                    return Err(format!(
+                        "{block_id} plant support handler must match the capability support rule"
+                    ));
+                }
+                Ok(())
+            }
+            Self::CropGrowth {
+                age_property,
+                maximum_age,
+                minimum_light,
+                soil,
+            } => {
+                let age = properties.get(age_property).ok_or_else(|| {
+                    format!("{block_id} crop handler references missing '{age_property}'")
+                })?;
+                soil.validate(properties)?;
+                if soil.is_none()
+                    || *minimum_light > 15
+                    || !(0..=*maximum_age)
+                        .all(|value| age.allowed_values.contains(&value.to_string()))
+                {
+                    return Err(format!(
+                        "{block_id} crop age/soil/light contract is invalid"
+                    ));
+                }
+                Ok(())
+            }
+            Self::Composite { handlers } => {
+                if handlers.is_empty()
+                    || handlers
+                        .iter()
+                        .any(|handler| matches!(handler, Self::Composite { .. }))
+                {
+                    return Err(format!(
+                        "{block_id} behavior composite must be non-empty and flat"
+                    ));
+                }
+                for handler in handlers {
+                    handler.validate(block_id, properties, support)?;
+                }
+                Ok(())
+            }
+            Self::Blocked { dependencies } => validate_blocker_list(dependencies, block_id),
+            Self::Unsupported { reason } => {
+                if reason.trim().is_empty() || reason.trim() != reason {
+                    return Err(format!("{block_id} unsupported behavior requires a reason"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn is_registerable(&self) -> bool {
+        match self {
+            Self::Static
+            | Self::Gravity { .. }
+            | Self::SpreadableSurface { .. }
+            | Self::AxisOrientedPlacement { .. }
+            | Self::LeafDistanceDecay { .. }
+            | Self::PlantSupport { .. }
+            | Self::CropGrowth { .. } => true,
+            Self::Composite { handlers } => {
+                !handlers.is_empty() && handlers.iter().all(Self::is_registerable)
+            }
+            Self::Unclassified | Self::Blocked { .. } | Self::Unsupported { .. } => false,
+        }
+    }
+
+    /// Reports which queued lifecycle trigger can invoke this handler. This describes the
+    /// evaluator contract only; callers must still require a fully registerable behavior
+    /// definition before scheduling work.
+    pub fn supports_trigger(&self, trigger: BlockBehaviorTrigger) -> bool {
+        match self {
+            Self::Gravity { .. } => trigger == BlockBehaviorTrigger::ScheduledTick,
+            Self::SpreadableSurface { .. } | Self::CropGrowth { .. } => {
+                trigger == BlockBehaviorTrigger::RandomTick
+            }
+            Self::LeafDistanceDecay { .. } | Self::PlantSupport { .. } => {
+                trigger == BlockBehaviorTrigger::NeighborUpdate
+            }
+            Self::Composite { handlers } => {
+                handlers.iter().any(|handler| handler.supports_trigger(trigger))
+            }
+            Self::Unclassified
+            | Self::Static
+            | Self::AxisOrientedPlacement { .. }
+            | Self::Blocked { .. }
+            | Self::Unsupported { .. } => false,
+        }
+    }
+
+    pub fn has_blocker(&self) -> bool {
+        match self {
+            Self::Blocked { .. } => true,
+            Self::Composite { handlers } => handlers.iter().any(Self::has_blocker),
+            _ => false,
+        }
+    }
+
+    fn blocker_dependencies(&self, output: &mut BTreeSet<String>) {
+        match self {
+            Self::Blocked { dependencies } => output.extend(dependencies.iter().cloned()),
+            Self::Composite { handlers } => {
+                for handler in handlers {
+                    handler.blocker_dependencies(output);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn validate_blocker_list(values: &[String], block_id: &NamespacedId) -> Result<(), String> {
+    let mut unique = BTreeSet::new();
+    if values
+        .iter()
+        .any(|value| value.trim().is_empty() || value.trim() != value || !unique.insert(value))
+    {
+        return Err(format!(
+            "{block_id} behavior dependencies contain empty or duplicate entries"
+        ));
+    }
+    if values.is_empty() {
+        return Err(format!(
+            "{block_id} blocked behavior requires a named dependency"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockBehaviorDefinition {
+    pub disposition: BehaviorDisposition,
+    pub handler: BlockBehaviorHandler,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+}
+
+impl BlockBehaviorDefinition {
+    pub fn unclassified() -> Self {
+        Self {
+            disposition: BehaviorDisposition::Unclassified,
+            handler: BlockBehaviorHandler::Unclassified,
+            blockers: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_blocker_list_if_needed(&self.blockers)?;
+        match self.disposition {
+            BehaviorDisposition::Unclassified => {
+                if !matches!(self.handler, BlockBehaviorHandler::Unclassified)
+                    || !self.blockers.is_empty()
+                {
+                    return Err(
+                        "unclassified behavior requires the unclassified handler and no blockers"
+                            .to_owned(),
+                    );
+                }
+            }
+            BehaviorDisposition::Static => {
+                if !matches!(self.handler, BlockBehaviorHandler::Static)
+                    || !self.blockers.is_empty()
+                {
+                    return Err(
+                        "static behavior requires the static handler and no blockers".to_owned(),
+                    );
+                }
+            }
+            BehaviorDisposition::Implemented => {
+                if !self.handler.is_registerable() || !self.blockers.is_empty() {
+                    return Err(
+                        "implemented behavior requires a complete handler and no blockers"
+                            .to_owned(),
+                    );
+                }
+            }
+            BehaviorDisposition::Blocked => {
+                if self.blockers.is_empty() || !self.handler.has_blocker() {
+                    return Err(
+                        "blocked behavior requires a nested typed blocker and explicit dependencies"
+                            .to_owned(),
+                    );
+                }
+                let mut nested = BTreeSet::new();
+                self.handler.blocker_dependencies(&mut nested);
+                let declared: BTreeSet<_> = self.blockers.iter().cloned().collect();
+                if nested != declared {
+                    return Err(
+                        "behavior wrapper blockers must exactly match nested handler dependencies"
+                            .to_owned(),
+                    );
+                }
+            }
+            BehaviorDisposition::Unsupported => {
+                if !matches!(self.handler, BlockBehaviorHandler::Unsupported { .. })
+                    || !self.blockers.is_empty()
+                {
+                    return Err(
+                        "unsupported behavior requires an unsupported handler and no blockers"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_registerable(&self) -> bool {
+        self.disposition.is_registerable()
+            && self.handler.is_registerable()
+            && self.blockers.is_empty()
+    }
+}
+
+fn validate_blocker_list_if_needed(values: &[String]) -> Result<(), String> {
+    let mut unique = BTreeSet::new();
+    if values
+        .iter()
+        .any(|value| value.trim().is_empty() || value.trim() != value || !unique.insert(value))
+    {
+        return Err(
+            "behavior blockers contain empty, non-canonical, or duplicate entries".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BlockBehaviorRegistry {
+    definitions: BTreeMap<NamespacedId, BlockBehaviorDefinition>,
+}
+
+impl BlockBehaviorRegistry {
+    pub fn register(
+        &mut self,
+        block_id: NamespacedId,
+        definition: BlockBehaviorDefinition,
+    ) -> Result<(), String> {
+        definition.validate()?;
+        if self.definitions.contains_key(&block_id) {
+            return Err(format!(
+                "behavior definition '{block_id}' is already registered"
+            ));
+        }
+        self.definitions.insert(block_id, definition);
+        Ok(())
+    }
+
+    pub fn definition(&self, block_id: &NamespacedId) -> Option<&BlockBehaviorDefinition> {
+        self.definitions.get(block_id)
+    }
+
+    pub fn definitions(&self) -> impl Iterator<Item = (&NamespacedId, &BlockBehaviorDefinition)> {
+        self.definitions.iter()
+    }
+
+    pub fn registerable_definition(
+        &self,
+        block_id: &NamespacedId,
+    ) -> Option<&BlockBehaviorDefinition> {
+        self.definition(block_id)
+            .filter(|definition| definition.is_registerable())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockBehaviorTrigger {
+    Placement,
+    NeighborUpdate,
+    ScheduledTick,
+    RandomTick,
+    FluidUpdate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockBehaviorNeighbor {
+    pub position: BlockPosition,
+    pub state: BlockStateKey,
+    pub loaded: bool,
+    pub replaceable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrassSpreadTarget {
+    pub position: BlockPosition,
+    pub state: BlockStateKey,
+    pub light_above: u8,
+    pub opacity_above: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockBehaviorInput {
+    pub trigger: BlockBehaviorTrigger,
+    pub position: BlockPosition,
+    pub state: BlockStateKey,
+    pub air_state: BlockStateKey,
+    pub below: Option<BlockBehaviorNeighbor>,
+    pub fall_distance: Option<u32>,
+    pub above_light: Option<u8>,
+    pub above_opacity: Option<u8>,
+    pub reversion_state: Option<BlockStateKey>,
+    pub spread_state: Option<BlockStateKey>,
+    pub grass_targets: Vec<GrassSpreadTarget>,
+    pub leaf_neighbor_distances: Vec<Option<u8>>,
+    pub support_satisfied: Option<bool>,
+    pub soil_satisfied: Option<bool>,
+    pub light_level: Option<u8>,
+    /// Source RNG/moisture gate is produced by the scheduler; the handler does not invent RNG.
+    pub source_growth_gate_passed: Option<bool>,
+}
+
+impl BlockBehaviorInput {
+    pub fn new(
+        trigger: BlockBehaviorTrigger,
+        position: BlockPosition,
+        state: BlockStateKey,
+    ) -> Self {
+        Self {
+            trigger,
+            position,
+            state,
+            air_state: BlockStateKey::air(),
+            below: None,
+            fall_distance: None,
+            above_light: None,
+            above_opacity: None,
+            reversion_state: None,
+            spread_state: None,
+            grass_targets: Vec::new(),
+            leaf_neighbor_distances: Vec::new(),
+            support_satisfied: None,
+            soil_satisfied: None,
+            light_level: None,
+            source_growth_gate_passed: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockBehaviorWrite {
+    pub position: BlockPosition,
+    pub expected_state: BlockStateKey,
+    pub next_state: BlockStateKey,
+    pub trigger: BlockBehaviorTrigger,
+}
+
+impl BlockBehaviorWrite {
+    fn new(
+        position: BlockPosition,
+        expected_state: BlockStateKey,
+        next_state: BlockStateKey,
+        trigger: BlockBehaviorTrigger,
+    ) -> Self {
+        Self {
+            position,
+            expected_state,
+            next_state,
+            trigger,
+        }
+    }
+}
+
+/// Evaluate a data-driven handler against one immutable owner snapshot. Returned writes are
+/// proposals only; the owner must validate the expected state and commit them transactionally.
+pub fn evaluate_block_behavior(
+    handler: &BlockBehaviorHandler,
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    match handler {
+        BlockBehaviorHandler::Static | BlockBehaviorHandler::AxisOrientedPlacement { .. } => {
+            Ok(Vec::new())
+        }
+        BlockBehaviorHandler::Unclassified => {
+            Err("block behavior is unclassified and cannot execute".to_owned())
+        }
+        BlockBehaviorHandler::Gravity {
+            maximum_fall_distance,
+        } => evaluate_gravity(*maximum_fall_distance, input),
+        BlockBehaviorHandler::SpreadableSurface {
+            reversion_block_id,
+            spread_light_threshold,
+            revert_light_threshold,
+            cover_opacity_threshold,
+            attempts_per_tick,
+            ..
+        } => evaluate_spreadable_surface(
+            reversion_block_id,
+            *spread_light_threshold,
+            *revert_light_threshold,
+            *cover_opacity_threshold,
+            *attempts_per_tick,
+            input,
+        ),
+        BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property,
+            persistent_property,
+            maximum_distance,
+        } => evaluate_leaf_distance(
+            distance_property,
+            persistent_property,
+            *maximum_distance,
+            input,
+        ),
+        BlockBehaviorHandler::PlantSupport { .. } => evaluate_plant_support(input),
+        BlockBehaviorHandler::CropGrowth {
+            age_property,
+            maximum_age,
+            minimum_light,
+            ..
+        } => evaluate_crop_growth(age_property, *maximum_age, *minimum_light, input),
+        BlockBehaviorHandler::Composite { handlers } => {
+            let mut writes = Vec::new();
+            for handler in handlers {
+                writes.extend(evaluate_block_behavior(handler, input)?);
+            }
+            Ok(writes)
+        }
+        BlockBehaviorHandler::Blocked { dependencies } => Err(format!(
+            "block behavior is blocked by: {}",
+            dependencies.join("; ")
+        )),
+        BlockBehaviorHandler::Unsupported { reason } => {
+            Err(format!("block behavior is unsupported: {reason}"))
+        }
+    }
+}
+
+fn evaluate_gravity(
+    maximum_fall_distance: u32,
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    if input.trigger != BlockBehaviorTrigger::ScheduledTick {
+        return Ok(Vec::new());
+    }
+    let Some(below) = &input.below else {
+        return Ok(Vec::new());
+    };
+    let expected_below_y = input
+        .position
+        .y
+        .checked_sub(1)
+        .ok_or_else(|| "gravity source position has no representable block below".to_owned())?;
+    let expected_below = BlockPosition {
+        x: input.position.x,
+        y: expected_below_y,
+        z: input.position.z,
+    };
+    if below.position != expected_below {
+        return Err(
+            "gravity sample does not identify the directly adjacent block below".to_owned(),
+        );
+    }
+    if !below.loaded || !below.replaceable {
+        return Ok(Vec::new());
+    }
+    let fall_distance = input
+        .fall_distance
+        .ok_or_else(|| "gravity evaluation is missing its fall-distance sample".to_owned())?;
+    if fall_distance > maximum_fall_distance {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        BlockBehaviorWrite::new(
+            input.position,
+            input.state.clone(),
+            input.air_state.clone(),
+            input.trigger,
+        ),
+        BlockBehaviorWrite::new(
+            below.position,
+            below.state.clone(),
+            input.state.clone(),
+            input.trigger,
+        ),
+    ])
+}
+
+fn evaluate_spreadable_surface(
+    reversion_block_id: &NamespacedId,
+    spread_light_threshold: u8,
+    revert_light_threshold: u8,
+    cover_opacity_threshold: u8,
+    attempts_per_tick: u8,
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    if input.trigger != BlockBehaviorTrigger::RandomTick {
+        return Ok(Vec::new());
+    }
+    if input.grass_targets.len() > usize::from(attempts_per_tick) {
+        return Err("spreadable-surface candidates exceed the source attempt count".to_owned());
+    }
+    let light = input
+        .above_light
+        .ok_or_else(|| "spreadable-surface tick is missing above-light sample".to_owned())?;
+    let opacity = input
+        .above_opacity
+        .ok_or_else(|| "spreadable-surface tick is missing above-opacity sample".to_owned())?;
+
+    if light < revert_light_threshold && opacity > cover_opacity_threshold {
+        let next = input
+            .reversion_state
+            .as_ref()
+            .filter(|state| &state.block_id == reversion_block_id)
+            .ok_or_else(|| "spreadable-surface tick has no canonical reversion state".to_owned())?;
+        return Ok(vec![BlockBehaviorWrite::new(
+            input.position,
+            input.state.clone(),
+            next.clone(),
+            input.trigger,
+        )]);
+    }
+    if light < spread_light_threshold {
+        return Ok(Vec::new());
+    }
+    let spread_state = input
+        .spread_state
+        .as_ref()
+        .ok_or_else(|| "spreadable-surface tick has no canonical spread state".to_owned())?;
+    Ok(input
+        .grass_targets
+        .iter()
+        .filter(|target| {
+            target.state.block_id == *reversion_block_id
+                && target.light_above >= spread_light_threshold
+                && target.opacity_above <= cover_opacity_threshold
+        })
+        .map(|target| {
+            BlockBehaviorWrite::new(
+                target.position,
+                target.state.clone(),
+                spread_state.clone(),
+                input.trigger,
+            )
+        })
+        .collect())
+}
+
+fn evaluate_leaf_distance(
+    distance_property: &str,
+    persistent_property: &str,
+    maximum_distance: u8,
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    let persistent = parse_bool_property(&input.state, persistent_property)?;
+    let distance = parse_u8_property(&input.state, distance_property)?;
+    match input.trigger {
+        BlockBehaviorTrigger::NeighborUpdate => {
+            let target = input
+                .leaf_neighbor_distances
+                .iter()
+                .flatten()
+                .filter(|neighbor| **neighbor < maximum_distance)
+                .map(|neighbor| *neighbor + 1)
+                .min()
+                .unwrap_or(maximum_distance)
+                .min(maximum_distance);
+            if target < distance {
+                let next = with_property(&input.state, distance_property, target.to_string())?;
+                Ok(vec![BlockBehaviorWrite::new(
+                    input.position,
+                    input.state.clone(),
+                    next,
+                    input.trigger,
+                )])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        BlockBehaviorTrigger::RandomTick if !persistent && distance == maximum_distance => {
+            Ok(vec![BlockBehaviorWrite::new(
+                input.position,
+                input.state.clone(),
+                input.air_state.clone(),
+                input.trigger,
+            )])
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn evaluate_plant_support(input: &BlockBehaviorInput) -> Result<Vec<BlockBehaviorWrite>, String> {
+    if !matches!(
+        input.trigger,
+        BlockBehaviorTrigger::Placement | BlockBehaviorTrigger::NeighborUpdate
+    ) {
+        return Ok(Vec::new());
+    }
+    match input.support_satisfied {
+        Some(false) => Ok(vec![BlockBehaviorWrite::new(
+            input.position,
+            input.state.clone(),
+            input.air_state.clone(),
+            input.trigger,
+        )]),
+        Some(true) => Ok(Vec::new()),
+        None => Err("plant support evaluation is missing its source support result".to_owned()),
+    }
+}
+
+fn evaluate_crop_growth(
+    age_property: &str,
+    maximum_age: u8,
+    minimum_light: u8,
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    if input.trigger != BlockBehaviorTrigger::RandomTick {
+        return Ok(Vec::new());
+    }
+    let light = input
+        .light_level
+        .ok_or_else(|| "crop random tick is missing its light sample".to_owned())?;
+    let soil_satisfied = input
+        .soil_satisfied
+        .ok_or_else(|| "crop random tick is missing its soil result".to_owned())?;
+    let growth_gate = input
+        .source_growth_gate_passed
+        .ok_or_else(|| "crop random tick is missing its source growth gate".to_owned())?;
+    if !soil_satisfied || !growth_gate || light < minimum_light {
+        return Ok(Vec::new());
+    }
+    let age = parse_u8_property(&input.state, age_property)?;
+    if age >= maximum_age {
+        return Ok(Vec::new());
+    }
+    let next = with_property(&input.state, age_property, (age + 1).to_string())?;
+    Ok(vec![BlockBehaviorWrite::new(
+        input.position,
+        input.state.clone(),
+        next,
+        input.trigger,
+    )])
+}
+
+fn parse_bool_property(state: &BlockStateKey, name: &str) -> Result<bool, String> {
+    match state.property(name) {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(value) => Err(format!(
+            "state property '{name}' has invalid boolean value '{value}'"
+        )),
+        None => Err(format!("state is missing required property '{name}'")),
+    }
+}
+
+fn parse_u8_property(state: &BlockStateKey, name: &str) -> Result<u8, String> {
+    state
+        .property(name)
+        .ok_or_else(|| format!("state is missing required property '{name}'"))?
+        .parse::<u8>()
+        .map_err(|_| format!("state property '{name}' is not a valid u8"))
+}
+
+fn with_property(
+    state: &BlockStateKey,
+    name: &str,
+    value: String,
+) -> Result<BlockStateKey, String> {
+    let mut properties = state.properties.clone();
+    properties.insert(name.to_owned(), value);
+    BlockStateKey::new(state.block_id.clone(), properties)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockLightBounds {
+    pub min: BlockPosition,
+    pub max_exclusive: BlockPosition,
+}
+
+impl BlockLightBounds {
+    pub fn new(min: BlockPosition, max_exclusive: BlockPosition) -> Result<Self, String> {
+        let bounds = Self { min, max_exclusive };
+        bounds.volume()?;
+        Ok(bounds)
+    }
+
+    pub fn contains(&self, position: BlockPosition) -> bool {
+        position.x >= self.min.x
+            && position.x < self.max_exclusive.x
+            && position.y >= self.min.y
+            && position.y < self.max_exclusive.y
+            && position.z >= self.min.z
+            && position.z < self.max_exclusive.z
+    }
+
+    fn volume(&self) -> Result<u64, String> {
+        let dx = self
+            .max_exclusive
+            .x
+            .checked_sub(self.min.x)
+            .ok_or_else(|| "block-light X bounds overflow".to_owned())?;
+        let dy = i64::from(self.max_exclusive.y) - i64::from(self.min.y);
+        let dz = self
+            .max_exclusive
+            .z
+            .checked_sub(self.min.z)
+            .ok_or_else(|| "block-light Z bounds overflow".to_owned())?;
+        if dx <= 0 || dy <= 0 || dz <= 0 {
+            return Err("block-light bounds must be non-empty on every axis".to_owned());
+        }
+        let volume = (dx as u64)
+            .checked_mul(dy as u64)
+            .and_then(|value| value.checked_mul(dz as u64))
+            .ok_or_else(|| "block-light bounds volume overflows".to_owned())?;
+        if volume > MAX_LIGHT_REBUILD_CELLS {
+            return Err(format!(
+                "block-light rebuild exceeds the {MAX_LIGHT_REBUILD_CELLS}-cell limit"
+            ));
+        }
+        Ok(volume)
+    }
+}
+
+/// Deterministic block-light field for one bounded loaded snapshot. Rebuild after emitter edits so
+/// removed sources cannot leave stale propagated light. Sky light is handled separately.
+#[derive(Clone, Debug, Default)]
+pub struct BlockLightField {
+    levels: BTreeMap<PositionKey, u8>,
+}
+
+impl BlockLightField {
+    pub fn rebuild<F>(
+        registry: &BlockStateRegistry,
+        bounds: BlockLightBounds,
+        mut sample: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut(BlockPosition) -> Option<BlockStateKey>,
+    {
+        bounds.volume()?;
+        let mut states = BTreeMap::<PositionKey, BlockStateKey>::new();
+        let mut field = Self::default();
+        let mut queue = VecDeque::new();
+
+        for y in bounds.min.y..bounds.max_exclusive.y {
+            for z in bounds.min.z..bounds.max_exclusive.z {
+                for x in bounds.min.x..bounds.max_exclusive.x {
+                    let position = BlockPosition { x, y, z };
+                    let Some(state) = sample(position) else {
+                        // Unknown/unloaded cells are not silently treated as air.
+                        continue;
+                    };
+                    let state = registry.canonicalize(&state)?;
+                    let definition = registry
+                        .definition(&state.block_id)
+                        .expect("canonicalize ensures a registered definition exists");
+                    let light = definition.capabilities.light;
+                    states.insert(position_key(position), state);
+                    if light.emitted > 0 {
+                        field.levels.insert(position_key(position), light.emitted);
+                        queue.push_back(position);
+                    }
+                }
+            }
+        }
+
+        while let Some(position) = queue.pop_front() {
+            let current_level = field.levels[&position_key(position)];
+            if current_level <= 1 {
+                continue;
+            }
+            for neighbor in adjacent_positions(position) {
+                if !bounds.contains(neighbor) {
+                    continue;
+                }
+                let key = position_key(neighbor);
+                let Some(state) = states.get(&key) else {
+                    continue;
+                };
+                let definition = registry
+                    .definition(&state.block_id)
+                    .expect("sampled states were canonicalized");
+                let opacity = definition.capabilities.light.filter;
+                if opacity >= 15 {
+                    continue;
+                }
+                let next_level = current_level.saturating_sub(opacity.max(1));
+                if next_level > field.levels.get(&key).copied().unwrap_or(0) {
+                    field.levels.insert(key, next_level);
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        Ok(field)
+    }
+
+    pub fn light_at(&self, position: BlockPosition) -> u8 {
+        self.levels
+            .get(&position_key(position))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn levels(&self) -> impl Iterator<Item = ((i64, i32, i64), u8)> + '_ {
+        self.levels
+            .iter()
+            .map(|(position, level)| (*position, *level))
+    }
+}
+
+fn adjacent_positions(position: BlockPosition) -> [BlockPosition; 6] {
+    [
+        BlockPosition {
+            x: position.x.saturating_sub(1),
+            ..position
+        },
+        BlockPosition {
+            x: position.x.saturating_add(1),
+            ..position
+        },
+        BlockPosition {
+            y: position.y.saturating_sub(1),
+            ..position
+        },
+        BlockPosition {
+            y: position.y.saturating_add(1),
+            ..position
+        },
+        BlockPosition {
+            z: position.z.saturating_sub(1),
+            ..position
+        },
+        BlockPosition {
+            z: position.z.saturating_add(1),
+            ..position
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::voxel::{
+        BlockCapabilities, BlockStateDefinition, CollisionShape, ModelGeometry, RenderClass,
+    };
+
+    fn state(id: &str) -> BlockStateKey {
+        BlockStateKey::simple(id).unwrap()
+    }
+
+    fn light_registry() -> BlockStateRegistry {
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition::full_cube("test:solid").unwrap())
+            .unwrap();
+
+        let mut transparent = BlockCapabilities::full_cube();
+        transparent.light.filter = 0;
+        registry
+            .register(BlockStateDefinition {
+                block_id: NamespacedId::parse("test:transparent").unwrap(),
+                properties: BTreeMap::new(),
+                capabilities: transparent,
+            })
+            .unwrap();
+
+        let mut torch = BlockCapabilities::full_cube();
+        torch.collision = CollisionShape::None;
+        torch.render_class = RenderClass::NonRendered;
+        torch.model.geometry = ModelGeometry::Invisible;
+        torch.light = BlockLightProperties {
+            emitted: 14,
+            filter: 0,
+        };
+        registry
+            .register(BlockStateDefinition {
+                block_id: NamespacedId::parse("test:torch").unwrap(),
+                properties: BTreeMap::new(),
+                capabilities: torch,
+            })
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn light_field_propagates_and_rebuild_removes_deleted_emitters() {
+        let registry = light_registry();
+        let bounds = BlockLightBounds::new(
+            BlockPosition { x: 0, y: 0, z: 0 },
+            BlockPosition { x: 5, y: 1, z: 1 },
+        )
+        .unwrap();
+        let lit = BlockLightField::rebuild(&registry, bounds, |position| {
+            if position.x == 0 {
+                Some(state("test:torch"))
+            } else {
+                Some(state("test:transparent"))
+            }
+        })
+        .unwrap();
+        assert_eq!(lit.light_at(BlockPosition { x: 0, y: 0, z: 0 }), 14);
+        assert_eq!(lit.light_at(BlockPosition { x: 1, y: 0, z: 0 }), 13);
+        assert_eq!(lit.light_at(BlockPosition { x: 4, y: 0, z: 0 }), 10);
+
+        let dark = BlockLightField::rebuild(&registry, bounds, |_| Some(state("test:transparent")))
+            .unwrap();
+        assert_eq!(dark.light_at(BlockPosition { x: 1, y: 0, z: 0 }), 0);
+    }
+
+    #[test]
+    fn gravity_waits_for_loaded_replaceable_destination_and_emits_atomic_move() {
+        let handler = BlockBehaviorHandler::Gravity {
+            maximum_fall_distance: 512,
+        };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::ScheduledTick,
+            BlockPosition { x: 0, y: 2, z: 0 },
+            state("minecraft:sand"),
+        );
+        input.fall_distance = Some(0);
+        input.below = Some(BlockBehaviorNeighbor {
+            position: BlockPosition { x: 0, y: 1, z: 0 },
+            state: BlockStateKey::air(),
+            loaded: false,
+            replaceable: true,
+        });
+        assert!(
+            evaluate_block_behavior(&handler, &input)
+                .unwrap()
+                .is_empty()
+        );
+        input.below.as_mut().unwrap().loaded = true;
+        assert_eq!(evaluate_block_behavior(&handler, &input).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn gravity_requires_measured_fall_distance_and_enforces_its_limit() {
+        let handler = BlockBehaviorHandler::Gravity {
+            maximum_fall_distance: 512,
+        };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::ScheduledTick,
+            BlockPosition { x: 0, y: 2, z: 0 },
+            state("minecraft:sand"),
+        );
+        input.below = Some(BlockBehaviorNeighbor {
+            position: BlockPosition { x: 0, y: 1, z: 0 },
+            state: BlockStateKey::air(),
+            loaded: true,
+            replaceable: true,
+        });
+
+        let missing = evaluate_block_behavior(&handler, &input).unwrap_err();
+        assert!(missing.contains("fall-distance sample"));
+
+        input.fall_distance = Some(513);
+        assert!(
+            evaluate_block_behavior(&handler, &input)
+                .unwrap()
+                .is_empty()
+        );
+
+        input.fall_distance = Some(512);
+        assert_eq!(evaluate_block_behavior(&handler, &input).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn gravity_rejects_a_nonadjacent_below_sample() {
+        let handler = BlockBehaviorHandler::Gravity {
+            maximum_fall_distance: 512,
+        };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::ScheduledTick,
+            BlockPosition { x: 0, y: 2, z: 0 },
+            state("minecraft:sand"),
+        );
+        input.fall_distance = Some(0);
+        input.below = Some(BlockBehaviorNeighbor {
+            position: BlockPosition { x: 0, y: 0, z: 0 },
+            state: BlockStateKey::air(),
+            loaded: true,
+            replaceable: true,
+        });
+
+        let error = evaluate_block_behavior(&handler, &input).unwrap_err();
+        assert!(error.contains("directly adjacent block below"));
+    }
+
+    #[test]
+    fn grass_reversion_and_spread_use_source_light_and_cover_gates() {
+        let handler = BlockBehaviorHandler::SpreadableSurface {
+            reversion_block_id: NamespacedId::parse("minecraft:dirt").unwrap(),
+            snowy_property: Some("snowy".to_owned()),
+            spread_light_threshold: 9,
+            revert_light_threshold: 4,
+            cover_opacity_threshold: 2,
+            attempts_per_tick: 4,
+        };
+        let grass = BlockStateKey::new(
+            NamespacedId::parse("minecraft:grass_block").unwrap(),
+            [("snowy".to_owned(), "false".to_owned())],
+        )
+        .unwrap();
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::RandomTick,
+            BlockPosition { x: 0, y: 1, z: 0 },
+            grass.clone(),
+        );
+        input.above_light = Some(3);
+        input.above_opacity = Some(3);
+        input.reversion_state = Some(state("minecraft:dirt"));
+        let reverted = evaluate_block_behavior(&handler, &input).unwrap();
+        assert!(
+            matches!(reverted.as_slice(), [BlockBehaviorWrite { next_state, .. }] if next_state.block_id == NamespacedId::parse("minecraft:dirt").unwrap())
+        );
+
+        let mut spread_input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::RandomTick,
+            BlockPosition { x: 0, y: 1, z: 0 },
+            grass.clone(),
+        );
+        spread_input.above_light = Some(9);
+        spread_input.above_opacity = Some(0);
+        spread_input.spread_state = Some(grass);
+        spread_input.grass_targets.push(GrassSpreadTarget {
+            position: BlockPosition { x: 1, y: 1, z: 0 },
+            state: state("minecraft:dirt"),
+            light_above: 9,
+            opacity_above: 0,
+        });
+        assert_eq!(
+            evaluate_block_behavior(&handler, &spread_input)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn leaf_decay_respects_persistence_and_updates_distance() {
+        let handler = BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property: "distance".to_owned(),
+            persistent_property: "persistent".to_owned(),
+            maximum_distance: 7,
+        };
+        let leaves = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_leaves").unwrap(),
+            [
+                ("distance".to_owned(), "7".to_owned()),
+                ("persistent".to_owned(), "false".to_owned()),
+            ],
+        )
+        .unwrap();
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::RandomTick,
+            BlockPosition { x: 0, y: 0, z: 0 },
+            leaves,
+        );
+        assert_eq!(evaluate_block_behavior(&handler, &input).unwrap().len(), 1);
+
+        input.state = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_leaves").unwrap(),
+            [
+                ("distance".to_owned(), "7".to_owned()),
+                ("persistent".to_owned(), "true".to_owned()),
+            ],
+        )
+        .unwrap();
+        assert!(
+            evaluate_block_behavior(&handler, &input)
+                .unwrap()
+                .is_empty()
+        );
+
+        input.trigger = BlockBehaviorTrigger::NeighborUpdate;
+        input.state = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_leaves").unwrap(),
+            [
+                ("distance".to_owned(), "7".to_owned()),
+                ("persistent".to_owned(), "false".to_owned()),
+            ],
+        )
+        .unwrap();
+        input.leaf_neighbor_distances = vec![Some(2)];
+        let writes = evaluate_block_behavior(&handler, &input).unwrap();
+        assert_eq!(writes[0].next_state.property("distance"), Some("3"));
+    }
+
+    #[test]
+    fn plant_support_removes_only_after_an_explicit_negative_sample() {
+        let handler = BlockBehaviorHandler::PlantSupport {
+            support: BlockSupportRule::FullCubeBelow,
+        };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            BlockPosition { x: 0, y: 1, z: 0 },
+            state("minecraft:torch"),
+        );
+        input.support_satisfied = Some(false);
+        assert_eq!(evaluate_block_behavior(&handler, &input).unwrap().len(), 1);
+        input.support_satisfied = None;
+        assert!(evaluate_block_behavior(&handler, &input).is_err());
+    }
+
+    #[test]
+    fn crop_growth_requires_light_soil_and_source_growth_gate() {
+        let handler = BlockBehaviorHandler::CropGrowth {
+            age_property: "age".to_owned(),
+            maximum_age: 7,
+            minimum_light: 9,
+            soil: BlockSupportRule::BlockTag {
+                tag: NamespacedId::parse("minecraft:farmland").unwrap(),
+            },
+        };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::RandomTick,
+            BlockPosition { x: 0, y: 1, z: 0 },
+            BlockStateKey::new(
+                NamespacedId::parse("minecraft:wheat").unwrap(),
+                [("age".to_owned(), "2".to_owned())],
+            )
+            .unwrap(),
+        );
+        input.light_level = Some(9);
+        input.soil_satisfied = Some(true);
+        input.source_growth_gate_passed = Some(true);
+        let writes = evaluate_block_behavior(&handler, &input).unwrap();
+        assert_eq!(writes[0].next_state.property("age"), Some("3"));
+    }
+
+    #[test]
+    fn blocked_and_unclassified_handlers_are_never_registerable() {
+        assert!(!BlockBehaviorHandler::Unclassified.is_registerable());
+        assert!(
+            !BlockBehaviorHandler::Blocked {
+                dependencies: vec!["source method audit".to_owned()]
+            }
+            .is_registerable()
+        );
+        assert!(!BlockBehaviorDefinition::unclassified().is_registerable());
+    }
+
+    #[test]
+    fn blocked_composite_retains_typed_handler_without_runtime_admission() {
+        let dependency = "source tick scheduling and owner commit are not integrated".to_owned();
+        let definition = BlockBehaviorDefinition {
+            disposition: BehaviorDisposition::Blocked,
+            handler: BlockBehaviorHandler::Composite {
+                handlers: vec![
+                    BlockBehaviorHandler::Gravity {
+                        maximum_fall_distance: 512,
+                    },
+                    BlockBehaviorHandler::Blocked {
+                        dependencies: vec![dependency.clone()],
+                    },
+                ],
+            },
+            blockers: vec![dependency],
+        };
+
+        assert!(definition.validate().is_ok());
+        assert!(definition.handler.has_blocker());
+        assert!(!definition.handler.is_registerable());
+        assert!(!definition.is_registerable());
+
+        let mut registry = BlockBehaviorRegistry::default();
+        let block_id = NamespacedId::parse("minecraft:sand").unwrap();
+        registry.register(block_id.clone(), definition).unwrap();
+        assert!(registry.definition(&block_id).is_some());
+        assert!(registry.registerable_definition(&block_id).is_none());
+    }
+
+    #[test]
+    fn blocked_composite_capability_is_rejected_by_block_state_registry() {
+        let dependency = "falling-block lifecycle and owner commit are not integrated".to_owned();
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.behavior = BlockBehaviorHandler::Composite {
+            handlers: vec![
+                BlockBehaviorHandler::Gravity {
+                    maximum_fall_distance: 512,
+                },
+                BlockBehaviorHandler::Blocked {
+                    dependencies: vec![dependency],
+                },
+            ],
+        };
+        let definition = BlockStateDefinition {
+            block_id: NamespacedId::parse("test:falling_block").unwrap(),
+            properties: BTreeMap::new(),
+            capabilities,
+        };
+        let error = BlockStateRegistry::new()
+            .register(definition)
+            .unwrap_err();
+        assert!(
+            error.contains("not admitted for runtime registration"),
+            "a typed candidate with a blocked lifecycle must not enter BlockStateRegistry: {error}"
+        );
+    }
+
+    #[test]
+    fn block_mining_properties_accept_target_and_legacy_harvest_tool_shapes() {
+        let target: BlockMiningProperties = serde_json::from_str(
+            r#"{
+                "hardness": 1.5,
+                "blast_resistance": 6.0,
+                "diggable": true,
+                "harvest_tool_item_ids": [737, 742, 747],
+                "drop_item_numeric_ids": [2],
+                "source_material": "mineable/pickaxe"
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            target.harvest_tools,
+            BTreeMap::from([(737, true), (742, true), (747, true)])
+        );
+        assert_eq!(target.material.as_deref(), Some("mineable/pickaxe"));
+        let serialized = serde_json::to_value(&target).unwrap();
+        assert_eq!(
+            serialized["harvest_tool_item_ids"],
+            serde_json::json!([737, 742, 747])
+        );
+        assert_eq!(
+            serialized["source_material"],
+            serde_json::json!("mineable/pickaxe")
+        );
+
+        let legacy: BlockMiningProperties = serde_json::from_str(
+            r#"{
+                "hardness": 1.5,
+                "blast_resistance": 6.0,
+                "diggable": true,
+                "harvest_tools": {"737": true, "747": false},
+                "drop_item_numeric_ids": [2],
+                "material": "mineable/pickaxe"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy.harvest_tools,
+            BTreeMap::from([(737, true), (747, false)])
+        );
+        assert!(serde_json::from_str::<BlockMiningProperties>(
+            r#"{"harvest_tool_item_ids": [737, 737], "drop_item_numeric_ids": []}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn blocked_wrapper_requires_exact_nested_dependency_set() {
+        let mismatched = BlockBehaviorDefinition {
+            disposition: BehaviorDisposition::Blocked,
+            handler: BlockBehaviorHandler::Blocked {
+                dependencies: vec!["nested dependency".to_owned()],
+            },
+            blockers: vec!["different wrapper dependency".to_owned()],
+        };
+        assert!(mismatched.validate().is_err());
+
+        let missing = BlockBehaviorDefinition {
+            disposition: BehaviorDisposition::Blocked,
+            handler: BlockBehaviorHandler::Gravity {
+                maximum_fall_distance: 512,
+            },
+            blockers: vec!["lifecycle integration".to_owned()],
+        };
+        assert!(missing.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_behavior_registration_does_not_replace_the_original() {
+        let mut registry = BlockBehaviorRegistry::default();
+        let block_id = NamespacedId::parse("minecraft:stone").unwrap();
+        registry
+            .register(
+                block_id.clone(),
+                BlockBehaviorDefinition {
+                    disposition: BehaviorDisposition::Static,
+                    handler: BlockBehaviorHandler::Static,
+                    blockers: Vec::new(),
+                },
+            )
+            .unwrap();
+        let duplicate = registry.register(
+            block_id.clone(),
+            BlockBehaviorDefinition {
+                disposition: BehaviorDisposition::Static,
+                handler: BlockBehaviorHandler::Static,
+                blockers: Vec::new(),
+            },
+        );
+        assert!(duplicate.is_err());
+        assert_eq!(
+            registry.definition(&block_id).unwrap().disposition,
+            BehaviorDisposition::Static
+        );
+    }
+}

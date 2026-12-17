@@ -83,7 +83,13 @@ pub(super) fn configure_clock(config: Res<RuntimeConfig>, mut clock: ResMut<Envi
     clock.set_day_cycle_seconds(config.engine.environment.day_cycle_seconds);
 }
 
-pub(super) fn advance_clock(time: Res<Time<Real>>, mut clock: ResMut<EnvironmentClock>) {
+pub(super) fn advance_clock(
+    time: Res<Time<Real>>,
+    mut clock: ResMut<EnvironmentClock>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
+    let _performance_timer = performance_timer.start("environment.advance_clock");
+
     clock.advance(time.delta_secs_f64());
 }
 

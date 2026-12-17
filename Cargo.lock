@@ -4929,10 +4929,13 @@ dependencies = [
  "anyhow",
  "avian3d",
  "bevy",
+ "blake3",
  "ctt",
  "image",
+ "naga",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -6480,12 +6483,14 @@ dependencies = [
  "hashbrown 0.17.2",
  "js-sys",
  "log",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
  "smallvec",
  "static_assertions",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "wgpu-core",
  "wgpu-hal",

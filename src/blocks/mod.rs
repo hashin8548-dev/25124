@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -8,12 +8,10 @@ use bevy::{
 };
 
 use crate::{
-    config::{BlockBehavior, BlockDefinition, PbrTextureFormat, RuntimeConfig},
+    config::{BlockDefinition, PbrTextureFormat, RuntimeConfig},
     engine::AppMode,
-    grid::GridSpec,
     persistence::{PersistedBlockCell, PersistedTerrainExcavation, WorldStateFile},
     ui::MenuState,
-    world::WorldOrigin,
 };
 
 const PARALLAX_DEPTH_BOOST: f32 = 1.15;
@@ -38,49 +36,11 @@ pub(crate) struct BlockWorld {
     excavation_depths: BTreeMap<(i64, i64), f32>,
     /// Conserved material removed from the world and available for later placement.
     inventory: BTreeMap<String, f64>,
-    /// Columns changed since the last terrain-mesh refresh.
-    dirty_columns: BTreeSet<(i64, i64)>,
-    revision: u64,
 }
 
 impl BlockWorld {
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub(crate) fn dirty_columns(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
-        self.dirty_columns.iter().copied()
-    }
-
-    pub(crate) fn clear_dirty_columns(&mut self) {
-        self.dirty_columns.clear();
-    }
-
     pub(crate) fn column(&self, x: i64, z: i64) -> Option<&[BlockParcel]> {
         self.columns.get(&(x, z)).map(Vec::as_slice)
-    }
-
-    pub(crate) fn excavation_depth(&self, x: i64, z: i64) -> f32 {
-        self.excavation_depths.get(&(x, z)).copied().unwrap_or(0.0)
-    }
-
-    pub(crate) fn top_block_id(&self, x: i64, z: i64) -> Option<&str> {
-        self.column(x, z)?
-            .last()
-            .map(|parcel| parcel.block_id.as_str())
-    }
-
-    pub(crate) fn column_height(&self, x: i64, z: i64, catalog: &RuntimeConfig) -> f32 {
-        self.columns.get(&(x, z)).map_or(0.0, |parcels| {
-            parcels.iter().fold(0.0, |height, parcel| {
-                let Some(definition) = catalog.blocks.blocks.get(&parcel.block_id) else {
-                    return height;
-                };
-                let placements =
-                    (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32;
-                height + definition.height_per_placement_m * placements
-            })
-        })
     }
 
     pub(crate) fn to_persisted_cells(&self) -> Vec<PersistedBlockCell> {
@@ -111,10 +71,6 @@ impl BlockWorld {
     }
 
     fn load_state(&mut self, world_id: &str, state: &WorldStateFile, config: &RuntimeConfig) {
-        self.dirty_columns.clear();
-        self.dirty_columns.extend(self.columns.keys().copied());
-        self.dirty_columns
-            .extend(self.excavation_depths.keys().copied());
         self.columns.clear();
         self.excavation_depths.clear();
         self.inventory = state
@@ -130,8 +86,6 @@ impl BlockWorld {
                 (excavation.coordinate_xz[0], excavation.coordinate_xz[1]),
                 excavation.depth_m,
             );
-            self.dirty_columns
-                .insert((excavation.coordinate_xz[0], excavation.coordinate_xz[1]));
         }
         for cell in &state.block_cells {
             if !config.blocks.blocks.contains_key(&cell.block_id) {
@@ -149,7 +103,6 @@ impl BlockWorld {
                     block_id: cell.block_id.clone(),
                     mass_units: cell.mass_units,
                 });
-            self.dirty_columns.insert(coordinate);
         }
         self.world_id = world_id.to_owned();
         if !config.blocks.blocks.contains_key(&self.active_block_id) {
@@ -159,7 +112,6 @@ impl BlockWorld {
                 .unwrap_or_default()
                 .to_owned();
         }
-        self.revision = self.revision.wrapping_add(1);
     }
 
     fn push_parcel(&mut self, coordinate: (i64, i64), parcel: BlockParcel) {
@@ -213,9 +165,6 @@ impl BlockWorld {
             self.columns.remove(&from);
         }
         self.push_parcel(to, moved);
-        self.dirty_columns.insert(from);
-        self.dirty_columns.insert(to);
-        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -241,81 +190,6 @@ impl BlockWorld {
                 mass_units: placement_mass,
             },
         );
-        self.dirty_columns.insert(coordinate);
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Apply a bounded rectangular fill as stacked surface material columns.
-    /// This is a developer command path; it intentionally creates material mass.
-    pub(crate) fn fill_rectangle(
-        &mut self,
-        minimum_xz: (i64, i64),
-        maximum_xz: (i64, i64),
-        parcel: &BlockParcel,
-    ) -> Result<usize, String> {
-        const MAX_FILL_CELLS: i128 = 65_536;
-
-        if minimum_xz.0 > maximum_xz.0 || minimum_xz.1 > maximum_xz.1 {
-            return Err("fill bounds must be ordered from minimum to maximum".to_owned());
-        }
-        if parcel.block_id.trim().is_empty()
-            || !parcel.mass_units.is_finite()
-            || parcel.mass_units <= 0.0
-        {
-            return Err("fill material and mass must be valid and positive".to_owned());
-        }
-
-        let width = i128::from(maximum_xz.0) - i128::from(minimum_xz.0) + 1;
-        let depth = i128::from(maximum_xz.1) - i128::from(minimum_xz.1) + 1;
-        let cell_count = width
-            .checked_mul(depth)
-            .filter(|count| *count <= MAX_FILL_CELLS)
-            .ok_or_else(|| "fill exceeds the 65,536-column safety limit".to_owned())?;
-
-        for z in minimum_xz.1..=maximum_xz.1 {
-            for x in minimum_xz.0..=maximum_xz.0 {
-                let coordinate = (x, z);
-                self.push_parcel(coordinate, parcel.clone());
-                self.dirty_columns.insert(coordinate);
-            }
-        }
-
-        self.revision = self.revision.wrapping_add(1);
-        Ok(cell_count as usize)
-    }
-
-    /// Remove one deterministic terrain slice and return its material to inventory.
-    pub(crate) fn excavate_surface(
-        &mut self,
-        coordinate: (i64, i64),
-        depth_m: f32,
-        parcel: BlockParcel,
-    ) -> Result<f32, String> {
-        const MAX_EXCAVATION_DEPTH_M: f32 = 512.0;
-
-        if parcel.block_id.trim().is_empty()
-            || !parcel.mass_units.is_finite()
-            || parcel.mass_units <= 0.0
-            || !depth_m.is_finite()
-            || depth_m <= 0.0
-        {
-            return Err(
-                "excavation depth and recovered material must be valid and positive".to_owned(),
-            );
-        }
-
-        let updated_depth = self.excavation_depth(coordinate.0, coordinate.1) + depth_m;
-        if !updated_depth.is_finite() || updated_depth > MAX_EXCAVATION_DEPTH_M {
-            return Err(
-                "terrain excavation reached the 512 m safety limit for this column".to_owned(),
-            );
-        }
-
-        self.excavation_depths.insert(coordinate, updated_depth);
-        self.add_to_inventory(parcel);
-        self.dirty_columns.insert(coordinate);
-        self.revision = self.revision.wrapping_add(1);
-        Ok(updated_depth)
     }
 
     fn add_to_inventory(&mut self, parcel: BlockParcel) {
@@ -360,8 +234,6 @@ impl BlockWorld {
         if column_is_empty {
             self.columns.remove(&coordinate);
         }
-        self.dirty_columns.insert(coordinate);
-        self.revision = self.revision.wrapping_add(1);
         Some(removed)
     }
 }
@@ -372,6 +244,8 @@ pub(crate) struct BlockUpdateSet;
 #[derive(Resource, Default)]
 pub(crate) struct BlockMaterials {
     pub(crate) materials: BTreeMap<String, Handle<StandardMaterial>>,
+    /// Candidate/block material failures are terminal and never replaced by a procedural map.
+    pub(crate) failures: BTreeMap<String, String>,
     ready: bool,
 }
 
@@ -405,35 +279,42 @@ enum BlockTextureHandles {
 }
 
 #[derive(Resource, Default)]
-struct PendingBlockTextures {
+pub(crate) struct PendingBlockTextures {
     sources: BTreeMap<String, BlockTextureHandles>,
     face_sources: BTreeMap<String, SourceTextureHandles>,
+    failures: BTreeMap<String, String>,
     started: bool,
     completed: bool,
+}
+
+/// Registers the exact texture-loading startup path used by BlockPlugin.
+///
+/// Offscreen material fixtures use this narrow seam with a filtered RuntimeConfig; they still
+/// pass through AssetServer, the production completion system, and compiled_standard_material.
+pub(crate) fn register_block_material_texture_loading(app: &mut App) {
+    app.init_resource::<BlockMaterials>()
+        .init_resource::<PendingBlockTextures>()
+        .add_systems(Startup, begin_texture_loads);
 }
 
 pub struct BlockPlugin;
 
 impl Plugin for BlockPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BlockWorld>()
-            .init_resource::<BlockMaterials>()
-            .init_resource::<PendingBlockTextures>()
-            .add_systems(Startup, begin_texture_loads)
-            .add_systems(
-                Update,
-                (
-                    sync_block_world,
-                    complete_texture_loads,
-                    choose_active_block,
-                    interact_with_terrain,
-                )
-                    .chain()
-                    .after(crate::camera::CameraUpdateSet)
-                    .after(crate::world::ChunkStreamingUpdateSet)
-                    .in_set(BlockUpdateSet),
+        app.init_resource::<BlockWorld>();
+        register_block_material_texture_loading(app);
+        app.add_systems(
+            Update,
+            (
+                sync_block_world,
+                complete_texture_loads,
+                choose_active_block,
             )
-            .add_systems(FixedUpdate, settle_granular_blocks);
+                .chain()
+                .after(crate::camera::CameraUpdateSet)
+                .after(crate::world::ChunkStreamingUpdateSet)
+                .in_set(BlockUpdateSet),
+        );
     }
 }
 
@@ -454,19 +335,46 @@ fn begin_texture_loads(
         let has_face_variants = !definition.textures.face_variants.is_empty();
         let handles = if compiled_albedo_path.is_file() && !has_face_variants {
             let asset_path = |filename: &str| format!("textures/compiled/{id}/{filename}");
-            let optional_map = |filename: &str| {
+            let load_map = |filename: &str| {
                 compiled_root
                     .join(filename)
                     .is_file()
                     .then(|| asset_server.load(asset_path(filename)))
             };
 
+            // A compiled material is an indivisible product of its configured source maps.
+            // Missing required derivatives are terminal failures, not a cue to silently drop
+            // normal/parallax or metallic/roughness and not a cue to use procedural textures.
+            let mut missing = Vec::new();
+            for (required, filename, role) in [
+                (
+                    definition.textures.normal.is_some(),
+                    "normal_rg.ktx2",
+                    "normal",
+                ),
+                (definition.textures.normal.is_some(), "depth.ktx2", "depth"),
+                (
+                    definition.textures.specular.is_some(),
+                    "metallic_roughness_rg.ktx2",
+                    "metallic/roughness",
+                ),
+            ] {
+                if required && !compiled_root.join(filename).is_file() {
+                    missing.push(format!(
+                        "required compiled {role} output is missing: {filename}"
+                    ));
+                }
+            }
+            if !missing.is_empty() {
+                pending.failures.insert(id.clone(), missing.join("; "));
+            }
+
             BlockTextureHandles::Compiled(CompiledTextureHandles {
                 albedo: asset_server.load(asset_path("albedo.ktx2")),
-                normal: optional_map("normal_rg.ktx2"),
-                depth: optional_map("depth.ktx2"),
-                metallic_roughness: optional_map("metallic_roughness_rg.ktx2"),
-                emissive: optional_map("emissive.ktx2"),
+                normal: load_map("normal_rg.ktx2"),
+                depth: load_map("depth.ktx2"),
+                metallic_roughness: load_map("metallic_roughness_rg.ktx2"),
+                emissive: load_map("emissive.ktx2"),
             })
         } else {
             BlockTextureHandles::Source(load_source_texture_handles(
@@ -535,7 +443,10 @@ fn sync_block_world(
     config: Res<RuntimeConfig>,
     save: Res<WorldStateFile>,
     mut world: ResMut<BlockWorld>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("blocks.sync_block_world");
+
     // Settings edits also mark RuntimeConfig changed; only a world switch or save-resource
     // replacement should reload the persisted block snapshot and discard no live edits.
     if world.world_id != config.world.id {
@@ -543,7 +454,7 @@ fn sync_block_world(
     }
 }
 
-fn complete_texture_loads(
+pub(crate) fn complete_texture_loads(
     config: Res<RuntimeConfig>,
     asset_server: Res<AssetServer>,
     mut image_assets: ResMut<Assets<Image>>,
@@ -555,86 +466,119 @@ fn complete_texture_loads(
         return;
     }
 
-    let is_resolved = |id| {
-        asset_server.is_loaded_with_dependencies(id)
-            || matches!(
-                asset_server.load_state(id),
-                bevy::asset::LoadState::Failed(_)
-            )
+    let mut waiting_for_assets = false;
+    let mut dependency_failures = BTreeMap::<String, String>::new();
+    let mut inspect_image = |block_id: &str, role: &str, handle: &Handle<Image>| match asset_server
+        .load_state(handle.id())
+    {
+        bevy::asset::LoadState::Failed(error) => {
+            dependency_failures.insert(
+                block_id.to_owned(),
+                format!("{role} asset load failed: {error}"),
+            );
+        }
+        bevy::asset::LoadState::Loaded => {
+            match asset_server.recursive_dependency_load_state(handle.id()) {
+                bevy::asset::RecursiveDependencyLoadState::Loaded => {}
+                bevy::asset::RecursiveDependencyLoadState::Failed(error) => {
+                    dependency_failures.insert(
+                        block_id.to_owned(),
+                        format!("{role} dependency load failed: {error}"),
+                    );
+                }
+                _ => waiting_for_assets = true,
+            }
+        }
+        _ => waiting_for_assets = true,
     };
-    if pending.sources.values().any(|handles| match handles {
-        BlockTextureHandles::Compiled(handles) => {
-            !is_resolved(handles.albedo.id())
-                || handles
-                    .normal
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
-                || handles
-                    .depth
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
-                || handles
-                    .metallic_roughness
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
-                || handles
-                    .emissive
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
+
+    for (id, handles) in &pending.sources {
+        match handles {
+            BlockTextureHandles::Compiled(handles) => {
+                inspect_image(id, "albedo", &handles.albedo);
+                if let Some(handle) = &handles.normal {
+                    inspect_image(id, "normal", handle);
+                }
+                if let Some(handle) = &handles.depth {
+                    inspect_image(id, "depth", handle);
+                }
+                if let Some(handle) = &handles.metallic_roughness {
+                    inspect_image(id, "metallic/roughness", handle);
+                }
+                if let Some(handle) = &handles.emissive {
+                    inspect_image(id, "emissive", handle);
+                }
+            }
+            BlockTextureHandles::Source(handles) => {
+                inspect_image(id, "albedo", &handles.albedo);
+                if let Some(handle) = &handles.normal {
+                    inspect_image(id, "normal", handle);
+                }
+                if let Some(handle) = &handles.specular {
+                    inspect_image(id, "specular", handle);
+                }
+                if let Some(handle) = &handles.occlusion {
+                    inspect_image(id, "occlusion", handle);
+                }
+            }
         }
-        BlockTextureHandles::Source(handles) => {
-            !is_resolved(handles.albedo.id())
-                || handles
-                    .normal
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
-                || handles
-                    .specular
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
-                || handles
-                    .occlusion
-                    .as_ref()
-                    .is_some_and(|handle| !is_resolved(handle.id()))
+    }
+    for (key, handles) in &pending.face_sources {
+        inspect_image(key, "face albedo", &handles.albedo);
+        if let Some(handle) = &handles.normal {
+            inspect_image(key, "face normal", handle);
         }
-    }) || pending.face_sources.values().any(|handles| {
-        !is_resolved(handles.albedo.id())
-            || handles
-                .normal
-                .as_ref()
-                .is_some_and(|handle| !is_resolved(handle.id()))
-            || handles
-                .specular
-                .as_ref()
-                .is_some_and(|handle| !is_resolved(handle.id()))
-    }) {
+        if let Some(handle) = &handles.specular {
+            inspect_image(key, "face specular", handle);
+        }
+    }
+    drop(inspect_image);
+    if waiting_for_assets {
         return;
+    }
+    output.failures.extend(pending.failures.clone());
+    for (id, error) in dependency_failures {
+        if matches!(
+            pending.sources.get(&id),
+            Some(BlockTextureHandles::Compiled(_))
+        ) {
+            output.failures.insert(id, error);
+        } else {
+            // Preserve the existing source-PNG fallback/degradation policy. Strict fail-closed
+            // semantics apply to compiled production sets whose manifest promises these maps.
+            warn!("Source texture dependency for '{id}' failed: {error}");
+        }
     }
 
     for (id, definition) in &config.blocks.blocks {
+        if output.failures.contains_key(id) {
+            warn!(
+                "Block '{id}' compiled material rejected without procedural fallback: {}",
+                output.failures.get(id).expect("failure was just checked")
+            );
+            continue;
+        }
         let Some(handles) = pending.sources.get(id) else {
             continue;
         };
         if let BlockTextureHandles::Compiled(handles) = handles {
-            let material = compiled_standard_material(
+            match compiled_standard_material(
                 id,
                 definition,
                 handles,
                 &mut image_assets,
                 &mut standard_materials,
-            )
-            .unwrap_or_else(|| {
-                warn!(
-                    "Block '{id}' compiled texture set is incomplete; using procedural PBR fallback"
-                );
-                procedural_fallback_material(
-                    id,
-                    definition,
-                    &mut image_assets,
-                    &mut standard_materials,
-                )
-            });
-            output.materials.insert(id.clone(), material);
+            ) {
+                Ok(material) => {
+                    output.materials.insert(id.clone(), material);
+                }
+                Err(error) => {
+                    warn!(
+                        "Block '{id}' compiled material rejected without procedural fallback: {error}"
+                    );
+                    output.failures.insert(id.clone(), error);
+                }
+            }
             continue;
         }
         let BlockTextureHandles::Source(handles) = handles else {
@@ -846,11 +790,11 @@ fn complete_texture_loads(
     }
 
     for (id, definition) in &config.blocks.blocks {
-        if output.materials.contains_key(id) {
+        if output.materials.contains_key(id) || output.failures.contains_key(id) {
             continue;
         }
         warn!(
-            "Block '{id}' is using a fallback PBR material because its texture maps are unavailable or unsupported"
+            "Block '{id}' is using a fallback PBR material because its authored texture set is unavailable or unsupported"
         );
         let material = procedural_fallback_material(
             id,
@@ -1092,54 +1036,83 @@ fn compiled_standard_material(
     handles: &CompiledTextureHandles,
     image_assets: &mut Assets<Image>,
     standard_materials: &mut Assets<StandardMaterial>,
-) -> Option<Handle<StandardMaterial>> {
-    let albedo = compiled_texture_handle(image_assets, Some(&handles.albedo), None, id, "albedo")?;
-    let (width, height, mip_levels, albedo_format) = image_assets.get(&albedo).map(|image| {
-        (
-            image.texture_descriptor.size.width,
-            image.texture_descriptor.size.height,
-            image.texture_descriptor.mip_level_count,
-            image.texture_descriptor.format,
-        )
-    })?;
+) -> Result<Handle<StandardMaterial>, String> {
+    let albedo = compiled_texture_handle(
+        image_assets,
+        Some(&handles.albedo),
+        None,
+        TextureFormat::Bc7RgbaUnormSrgb,
+        None,
+        true,
+        id,
+        "albedo",
+    )?
+    .expect("required albedo handle is present");
+    let (width, height, mip_levels, albedo_format) = image_assets
+        .get(&albedo)
+        .map(|image| {
+            (
+                image.texture_descriptor.size.width,
+                image.texture_descriptor.size.height,
+                image.texture_descriptor.mip_level_count,
+                image.texture_descriptor.format,
+            )
+        })
+        .ok_or_else(|| format!("Block '{id}' compiled albedo disappeared during validation"))?;
     let dimensions = (width, height);
+    let full_mip_levels = full_mip_level_count(width, height);
+    if mip_levels != full_mip_levels {
+        return Err(format!(
+            "Block '{id}' compiled albedo has {mip_levels} mip levels; expected {full_mip_levels}"
+        ));
+    }
 
-    // Companions are independent: one failed KTX2 load must not discard a valid compressed
-    // albedo or any of the other maps that did load successfully.
     let normal = compiled_texture_handle(
         image_assets,
         handles.normal.as_ref(),
         Some(dimensions),
+        TextureFormat::Bc5RgUnorm,
+        Some(full_mip_levels),
+        definition.textures.normal.is_some(),
         id,
         "normal",
-    );
+    )?;
     let depth = compiled_texture_handle(
         image_assets,
         handles.depth.as_ref(),
         Some(dimensions),
+        TextureFormat::Bc4RUnorm,
+        Some(1),
+        definition.textures.normal.is_some(),
         id,
         "depth",
-    );
+    )?;
     let metallic_roughness = compiled_texture_handle(
         image_assets,
         handles.metallic_roughness.as_ref(),
         Some(dimensions),
+        TextureFormat::Bc5RgUnorm,
+        Some(full_mip_levels),
+        definition.textures.specular.is_some(),
         id,
         "metallic/roughness",
-    );
+    )?;
     let emissive = compiled_texture_handle(
         image_assets,
         handles.emissive.as_ref(),
         Some(dimensions),
+        TextureFormat::Bc7RgbaUnorm,
+        Some(full_mip_levels),
+        false,
         id,
         "emissive",
-    );
+    )?;
 
     let normal_info = loaded_texture_info(image_assets, normal.as_ref());
     let depth_info = loaded_texture_info(image_assets, depth.as_ref());
     let metallic_roughness_info = loaded_texture_info(image_assets, metallic_roughness.as_ref());
     let emissive_info = loaded_texture_info(image_assets, emissive.as_ref());
-    let has_metallic_roughness = metallic_roughness_info.is_some();
+    let has_metallic_roughness = metallic_roughness.is_some();
     let has_emissive = emissive.is_some();
     let has_depth = depth.is_some();
     let material = standard_materials.add(StandardMaterial {
@@ -1173,7 +1146,7 @@ fn compiled_standard_material(
     });
 
     info!(
-        "Block '{id}' loaded compiled albedo {}x{} GPU {:?}, {} mips; normal={:?}, flip_y={}, depth={:?}, metallic/roughness={:?}, emissive={:?}; Relief parallax={}, depth={:.3}, steps={}",
+        "Block '{id}' loaded complete compiled PBR set: albedo {}x{} GPU {:?}, {} mips; normal={:?}, flip_y={}, depth={:?}, metallic/roughness={:?}, emissive={:?}; Relief parallax={}, depth={:.3}, steps={}",
         width,
         height,
         albedo_format,
@@ -1187,7 +1160,7 @@ fn compiled_standard_material(
         effective_parallax_depth_scale(definition.textures.parallax_depth_scale),
         definition.textures.parallax_relief_steps
     );
-    Some(material)
+    Ok(material)
 }
 
 fn loaded_texture_info(
@@ -1204,34 +1177,61 @@ fn loaded_texture_info(
     ))
 }
 
+fn full_mip_level_count(width: u32, height: u32) -> u32 {
+    32 - width.max(height).leading_zeros()
+}
+
 fn compiled_texture_handle(
     image_assets: &mut Assets<Image>,
     handle: Option<&Handle<Image>>,
     expected_dimensions: Option<(u32, u32)>,
+    expected_format: TextureFormat,
+    expected_mip_levels: Option<u32>,
+    required: bool,
     block_id: &str,
     map_name: &str,
-) -> Option<Handle<Image>> {
-    let handle = handle?.clone();
-    let Some(mut image) = image_assets.get_mut(&handle) else {
-        warn!(
-            "Block '{block_id}' compiled {map_name} map failed to load; omitting only this material input"
-        );
-        return None;
+) -> Result<Option<Handle<Image>>, String> {
+    let Some(handle) = handle.cloned() else {
+        return if required {
+            Err(format!(
+                "Block '{block_id}' requires compiled {map_name}, but its handle is absent"
+            ))
+        } else {
+            Ok(None)
+        };
     };
-    let size = image.texture_descriptor.size;
-    if size.width == 0
-        || size.height == 0
-        || size.depth_or_array_layers != 1
-        || expected_dimensions.is_some_and(|expected| (size.width, size.height) != expected)
+    let Some(mut image) = image_assets.get_mut(&handle) else {
+        return Err(format!(
+            "Block '{block_id}' compiled {map_name} image is not present in Assets<Image>"
+        ));
+    };
+    let descriptor = &image.texture_descriptor;
+    if descriptor.size.width == 0
+        || descriptor.size.height == 0
+        || descriptor.size.depth_or_array_layers != 1
+        || expected_dimensions
+            .is_some_and(|expected| (descriptor.size.width, descriptor.size.height) != expected)
     {
-        warn!(
-            "Block '{block_id}' compiled {map_name} map has invalid dimensions {}x{}; omitting only this material input",
-            size.width, size.height
-        );
-        return None;
+        return Err(format!(
+            "Block '{block_id}' compiled {map_name} has invalid dimensions {}x{}x{}",
+            descriptor.size.width, descriptor.size.height, descriptor.size.depth_or_array_layers
+        ));
+    }
+    if descriptor.format != expected_format {
+        return Err(format!(
+            "Block '{block_id}' compiled {map_name} format is {:?}; expected {:?}",
+            descriptor.format, expected_format
+        ));
+    }
+    if expected_mip_levels.is_some_and(|expected| descriptor.mip_level_count != expected) {
+        return Err(format!(
+            "Block '{block_id}' compiled {map_name} has {} mip levels; expected {}",
+            descriptor.mip_level_count,
+            expected_mip_levels.expect("mip expectation was just checked")
+        ));
     }
     image.sampler = terrain_texture_sampler();
-    Some(handle)
+    Ok(Some(handle))
 }
 
 const FALLBACK_TEXTURE_EDGE: usize = 128;
@@ -1467,404 +1467,6 @@ fn choose_active_block(
     }
 }
 
-/// Input resources are injected individually by Bevy's system parameter model.
-#[allow(clippy::too_many_arguments)]
-fn interact_with_terrain(
-    buttons: Res<ButtonInput<MouseButton>>,
-    mode: Res<State<AppMode>>,
-    menu: Res<MenuState>,
-    console: Res<crate::console::ConsoleState>,
-    config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    origin: Res<WorldOrigin>,
-    mut world: ResMut<BlockWorld>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    cameras: Query<(&Camera, &GlobalTransform), With<crate::camera::FreeFlyCamera>>,
-) {
-    if *mode.get() != AppMode::Simulation || menu.visible || console.open {
-        return;
-    }
-    let placing = buttons.just_pressed(MouseButton::Left);
-    let removing = buttons.just_pressed(MouseButton::Middle);
-    if !placing && !removing {
-        return;
-    }
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    let Some(cursor) = window.cursor_position() else {
-        return;
-    };
-    let Some((camera, camera_transform)) = cameras.iter().next() else {
-        return;
-    };
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
-        return;
-    };
-
-    let absolute_origin = origin.0 + ray.origin.as_dvec3();
-    let direction = ray.direction.as_vec3().as_dvec3().normalize_or_zero();
-    if direction == bevy::math::DVec3::ZERO {
-        return;
-    }
-
-    // The terrain is a deterministic heightfield. A bounded ray march avoids allocating a
-    // collider query per cell and resolves the exact absolute grid coordinate for placement.
-    const MAX_RAY_DISTANCE_M: f64 = 1_024.0;
-    let ray_step_m = grid.cell_size_world_units();
-    let ray_steps = (MAX_RAY_DISTANCE_M / ray_step_m).ceil() as usize;
-    let mut hit = None;
-    let mut previous_clearance = f64::INFINITY;
-    for step in 0..=ray_steps {
-        let distance = (step as f64 * ray_step_m).min(MAX_RAY_DISTANCE_M);
-        let point = absolute_origin + direction * distance;
-        let Ok(cell) = grid.world_to_cell(point) else {
-            break;
-        };
-        let Some(base_height) = crate::terrain::sample_surface_height(&config, point.x, point.z)
-        else {
-            break;
-        };
-        let excavation = f64::from(world.excavation_depth(cell.x, cell.z));
-        let overlay = f64::from(world.column_height(cell.x, cell.z, &config));
-        let clearance = point.y - (base_height - excavation + overlay);
-        if clearance <= 0.0 && (previous_clearance > 0.0 || step == 0) {
-            hit = Some((cell.x, cell.z));
-            break;
-        }
-        previous_clearance = clearance;
-    }
-
-    let Some(coordinate) = hit else {
-        return;
-    };
-    if placing {
-        let Some(definition) = config.blocks.blocks.get(&world.active_block_id).cloned() else {
-            return;
-        };
-        let active_block_id = world.active_block_id.clone();
-        world.deposit(coordinate, &definition, &active_block_id);
-    } else if removing {
-        if let Some(removed) = world.remove_top(coordinate, &config.blocks.blocks) {
-            let block_id = removed.block_id.clone();
-            let mass_units = removed.mass_units;
-            world.add_to_inventory(removed);
-            info!(
-                "Removed {mass_units:.6} mass units of '{block_id}' at grid column {:?}; returned material to inventory",
-                coordinate
-            );
-        } else {
-            let cell_size = grid.cell_size_world_units();
-            let cell_x =
-                grid.origin_absolute_world_units().x + (coordinate.0 as f64 + 0.5) * cell_size;
-            let cell_z =
-                grid.origin_absolute_world_units().z + (coordinate.1 as f64 + 0.5) * cell_size;
-            let excavation_depth = world.excavation_depth(coordinate.0, coordinate.1);
-            let Some(block_id) = crate::terrain::sample_surface_block_id(
-                &config,
-                cell_x,
-                cell_z,
-                excavation_depth,
-                cell_size,
-            ) else {
-                return;
-            };
-            let Some(definition) = config.blocks.blocks.get(&block_id) else {
-                return;
-            };
-            let excavation_step = cell_size as f32;
-            let mass_units = f64::from(definition.mass_per_placement)
-                * f64::from(excavation_step / definition.height_per_placement_m);
-            let parcel = BlockParcel {
-                block_id: block_id.clone(),
-                mass_units,
-            };
-            match world.excavate_surface(coordinate, excavation_step, parcel) {
-                Ok(updated_depth) => info!(
-                    "Excavated {block_id} at grid column {:?} to {:.2} m below generated surface; recovered {:.6} mass units",
-                    coordinate, updated_depth, mass_units
-                ),
-                Err(error) => warn!("Could not excavate terrain at {:?}: {error}", coordinate),
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-struct TransferProposal {
-    from: (i64, i64),
-    to: (i64, i64),
-    excess_slope: f32,
-    mass_units: f64,
-}
-
-fn is_solid_overlay(
-    top: Option<&BlockParcel>,
-    definitions: &BTreeMap<String, BlockDefinition>,
-) -> bool {
-    top.and_then(|parcel| definitions.get(&parcel.block_id))
-        .is_some_and(|definition| definition.behavior == BlockBehavior::Solid)
-}
-
-fn is_within_active_region(coordinate: (i64, i64), center: (i64, i64), radius_cells: u64) -> bool {
-    coordinate.0.abs_diff(center.0) <= radius_cells
-        && coordinate.1.abs_diff(center.1) <= radius_cells
-}
-
-fn slope_excess_height(
-    source_height: f32,
-    target_height: f32,
-    angle_of_repose_degrees: f32,
-    horizontal_distance: f32,
-) -> f32 {
-    source_height - target_height - angle_of_repose_degrees.to_radians().tan() * horizontal_distance
-}
-
-fn reserve_transfer_proposals(mut proposals: Vec<TransferProposal>) -> Vec<TransferProposal> {
-    proposals.sort_by(|left, right| {
-        right
-            .excess_slope
-            .total_cmp(&left.excess_slope)
-            .then_with(|| left.from.cmp(&right.from))
-            .then_with(|| left.to.cmp(&right.to))
-    });
-
-    let mut claimed_cells = BTreeSet::new();
-    let mut accepted = Vec::with_capacity(proposals.len().min(512));
-    for proposal in proposals {
-        // A cell participates in at most one transfer per tick. Claim both endpoints so
-        // concurrent moves cannot remove and refill the same column in an order-dependent way.
-        if claimed_cells.contains(&proposal.from) || claimed_cells.contains(&proposal.to) {
-            continue;
-        }
-        claimed_cells.insert(proposal.from);
-        claimed_cells.insert(proposal.to);
-        accepted.push(proposal);
-        if accepted.len() >= 512 {
-            break;
-        }
-    }
-    accepted
-}
-
-/// Only active streamed-region cells are simulated; unloaded material remains conserved and dormant.
-#[allow(clippy::too_many_arguments)]
-fn settle_granular_blocks(
-    time: Res<Time<Fixed>>,
-    config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    origin: Res<WorldOrigin>,
-    cameras: Query<&Transform, With<crate::camera::FreeFlyCamera>>,
-    mut elapsed: Local<f32>,
-    mut world: ResMut<BlockWorld>,
-) {
-    *elapsed += time.delta_secs();
-    if *elapsed < 0.05 {
-        return;
-    }
-    *elapsed %= 0.05;
-    if !matches!(
-        config.world.generation.as_ref(),
-        Some(crate::config::WorldGeneration::NaturalTerrain { .. })
-    ) {
-        return;
-    }
-
-    let chunk_size_cells = match config.world.generation.as_ref() {
-        Some(crate::config::WorldGeneration::NaturalTerrain {
-            chunk_size_cells, ..
-        }) => i64::from(*chunk_size_cells),
-        _ => return,
-    };
-    let camera_local = cameras.iter().next().map_or_else(
-        || {
-            (bevy::math::DVec3::from_array(config.engine.camera.spawn_position_m.map(f64::from))
-                - origin.0)
-                .as_vec3()
-        },
-        |transform| transform.translation,
-    );
-    let camera_absolute = origin.0 + camera_local.as_dvec3();
-    let Ok(camera_cell) = grid.world_to_cell(camera_absolute) else {
-        return;
-    };
-    let active_radius_cells = i64::from(config.engine.streaming.unload_radius_chunks)
-        .saturating_add(1)
-        .saturating_mul(chunk_size_cells);
-    let active_radius_cells_u64 = u64::try_from(active_radius_cells).unwrap_or(u64::MAX);
-    let active_min_x = camera_cell.x.saturating_sub(active_radius_cells);
-    let active_max_x = camera_cell.x.saturating_add(active_radius_cells);
-
-    let cell_size_m = grid.cell_size_world_units() as f32;
-
-    const NEIGHBORS: [(i64, i64); 8] = [
-        (-1, 0),
-        (1, 0),
-        (0, -1),
-        (0, 1),
-        (-1, -1),
-        (1, -1),
-        (-1, 1),
-        (1, 1),
-    ];
-
-    // Read one immutable snapshot to make transfer proposals independent of iteration order.
-    // The borrow ends before the live block map is mutated; no full BTreeMap clone is needed.
-    let proposals = {
-        let snapshot = &world.columns;
-        let mut proposals = Vec::new();
-
-        // BTreeMap ordering is lexicographic by absolute X then Z. Restrict the scan
-        // to active X stripes before filtering Z so distant saved columns aren't visited.
-        for (&from, parcels) in snapshot.range((active_min_x, i64::MIN)..=(active_max_x, i64::MAX))
-        {
-            if !is_within_active_region(
-                from,
-                (camera_cell.x, camera_cell.z),
-                active_radius_cells_u64,
-            ) {
-                continue;
-            }
-            let Some(parcel) = parcels.last() else {
-                continue;
-            };
-            let Some(definition) = config.blocks.blocks.get(&parcel.block_id) else {
-                continue;
-            };
-            if definition.behavior != BlockBehavior::Granular || definition.mobility <= 0.0 {
-                continue;
-            }
-
-            let source_base = crate::terrain::sample_surface_height(
-                &config,
-                grid_cell_world_x(&config, from.0),
-                grid_cell_world_z(&config, from.1),
-            )
-            .unwrap_or(0.0);
-            let source_height = source_base as f32 - world.excavation_depth(from.0, from.1)
-                + column_height_from_snapshot(snapshot, from, &config);
-
-            let mut best: Option<((i64, i64), f32)> = None;
-            for (dx, dz) in NEIGHBORS {
-                let Some(nx) = from.0.checked_add(dx) else {
-                    continue;
-                };
-                let Some(nz) = from.1.checked_add(dz) else {
-                    continue;
-                };
-                let target_has_solid_overlay = is_solid_overlay(
-                    snapshot.get(&(nx, nz)).and_then(|column| column.last()),
-                    &config.blocks.blocks,
-                );
-                if target_has_solid_overlay {
-                    continue;
-                }
-
-                let target_base = crate::terrain::sample_surface_height(
-                    &config,
-                    grid_cell_world_x(&config, nx),
-                    grid_cell_world_z(&config, nz),
-                )
-                .unwrap_or(0.0);
-                let target_height = target_base as f32 - world.excavation_depth(nx, nz)
-                    + column_height_from_snapshot(snapshot, (nx, nz), &config);
-                let distance = cell_size_m
-                    * if dx != 0 && dz != 0 {
-                        std::f32::consts::SQRT_2
-                    } else {
-                        1.0
-                    };
-                let excess = slope_excess_height(
-                    source_height,
-                    target_height,
-                    definition.angle_of_repose_degrees,
-                    distance,
-                );
-                if excess > 0.001 && best.as_ref().is_none_or(|(_, current)| excess > *current) {
-                    best = Some(((nx, nz), excess));
-                }
-            }
-            if let Some((to, excess_slope)) = best {
-                let mass_units = mass_for_slope_excess(
-                    excess_slope,
-                    parcel.mass_units,
-                    definition.height_per_placement_m,
-                    definition.mass_per_placement,
-                    definition.mobility,
-                );
-                if mass_units > 1.0e-12 {
-                    proposals.push(TransferProposal {
-                        from,
-                        to,
-                        excess_slope: excess_slope * definition.mobility,
-                        mass_units,
-                    });
-                }
-            }
-        }
-
-        proposals
-    };
-
-    for proposal in reserve_transfer_proposals(proposals) {
-        // Split only the live top parcel. Partial mass stays in the source column, while the
-        // transferred fraction is merged into the destination when its top material matches.
-        world.transfer_top_mass(proposal.from, proposal.to, proposal.mass_units);
-    }
-}
-
-fn mass_for_slope_excess(
-    excess_height_m: f32,
-    available_mass_units: f64,
-    height_per_placement_m: f32,
-    mass_per_placement: f32,
-    mobility: f32,
-) -> f64 {
-    if !excess_height_m.is_finite()
-        || !available_mass_units.is_finite()
-        || !height_per_placement_m.is_finite()
-        || !mass_per_placement.is_finite()
-        || height_per_placement_m <= 0.0
-        || mass_per_placement <= 0.0
-        || available_mass_units <= 0.0
-        || mobility <= 0.0
-    {
-        return 0.0;
-    }
-
-    // Moving m units lowers the source and raises the destination by the same amount.
-    // Divide the excess by twice the material's height-per-mass ratio to avoid overshooting.
-    let height_per_mass = f64::from(height_per_placement_m) / f64::from(mass_per_placement);
-    (f64::from(excess_height_m) * f64::from(mobility) / (2.0 * height_per_mass))
-        .clamp(0.0, available_mass_units)
-}
-fn column_height_from_snapshot(
-    columns: &BTreeMap<(i64, i64), Vec<BlockParcel>>,
-    coordinate: (i64, i64),
-    config: &RuntimeConfig,
-) -> f32 {
-    columns.get(&coordinate).map_or(0.0, |parcels| {
-        parcels.iter().fold(0.0, |height, parcel| {
-            let Some(definition) = config.blocks.blocks.get(&parcel.block_id) else {
-                return height;
-            };
-            height
-                + definition.height_per_placement_m
-                    * (parcel.mass_units / f64::from(definition.mass_per_placement)) as f32
-        })
-    })
-}
-
-fn grid_cell_world_x(config: &RuntimeConfig, coordinate: i64) -> f64 {
-    config.engine.grid.origin_absolute_world_units[0]
-        + (coordinate as f64 + 0.5) * config.engine.grid.cell_size_world_units
-}
-
-fn grid_cell_world_z(config: &RuntimeConfig, coordinate: i64) -> f64 {
-    config.engine.grid.origin_absolute_world_units[2]
-        + (coordinate as f64 + 0.5) * config.engine.grid.cell_size_world_units
-}
-
 #[derive(Clone, Copy)]
 enum MipSemantic {
     SrgbColor,
@@ -1913,10 +1515,17 @@ fn image_with_rgba8_mip_chain(
     semantic: MipSemantic,
     usage: RenderAssetUsages,
 ) -> Image {
-    let (data, mip_level_count) =
+    let (mip_data, mip_level_count) =
         generate_rgba8_mip_chain(&base_level, extent.width, extent.height, semantic)
-            .unwrap_or((base_level, 1));
-    let mut image = Image::new(extent, TextureDimension::D2, data, format, usage);
+            .unwrap_or_else(|| (base_level.clone(), 1));
+
+    // Bevy's Image::new validates exactly one base level against the extent/format. Once that
+    // invariant has been checked, the concatenated mip payload and descriptor count can be
+    // installed together for RenderDevice::create_texture_with_data. Passing the concatenated
+    // chain to Image::new makes its base-level assertion fail (e.g. 5,592,404 vs 4,194,304 B
+    // for a 1024² RGBA8 image with a full mip chain).
+    let mut image = Image::new(extent, TextureDimension::D2, base_level, format, usage);
+    image.data = Some(mip_data);
     image.texture_descriptor.mip_level_count = mip_level_count;
     image.sampler = terrain_texture_sampler();
     image
@@ -1925,6 +1534,8 @@ fn image_with_rgba8_mip_chain(
 fn image_with_r8_depth(extent: Extent3d, base_level: Vec<u8>, usage: RenderAssetUsages) -> Image {
     // Bevy Relief Mapping samples depth at explicit LOD 0. Mip levels would never be read,
     // so retain the full-resolution base level without allocating unused depth mip storage.
+    // The height lookup is scalar and high-frequency; nearest filtering avoids the extra
+    // anisotropic/linear work that is useful for albedo and normal maps but not this LOD-0 pass.
     let mut image = Image::new(
         extent,
         TextureDimension::D2,
@@ -1932,7 +1543,9 @@ fn image_with_r8_depth(extent: Extent3d, base_level: Vec<u8>, usage: RenderAsset
         TextureFormat::R8Unorm,
         usage,
     );
-    image.sampler = terrain_texture_sampler();
+    let mut sampler = ImageSamplerDescriptor::nearest();
+    sampler.set_address_mode(ImageAddressMode::Repeat);
+    image.sampler = ImageSampler::Descriptor(sampler);
     image
 }
 
@@ -2125,6 +1738,7 @@ fn decode_old_pbr_specular_map(specular: &[u8]) -> Option<DecodedOldPbrSpecular>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::schema::BlockBehavior;
 
     #[test]
     fn parallax_depth_is_boosted_uniformly_for_every_material() {
@@ -2142,6 +1756,28 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(mips.len(), 20);
         assert!((i16::from(mips[16]) - 188).abs() <= 1);
+    }
+
+    #[test]
+    fn rgba8_image_constructor_validates_base_level_and_keeps_complete_mip_payload() {
+        let base = vec![
+            0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let image = image_with_rgba8_mip_chain(
+            Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            base.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            MipSemantic::SrgbColor,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        let data = image.data.as_ref().expect("mip chain remains CPU-backed");
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(&data[..base.len()], base.as_slice());
+        assert_eq!(data.len(), 20);
     }
 
     #[test]
@@ -2341,131 +1977,6 @@ mod tests {
     }
 
     #[test]
-    fn slope_excess_is_converted_to_a_fractional_conserved_mass() {
-        let moved = mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 1.0);
-        let expected = f64::from(0.07_f32) / (2.0 * f64::from(0.175_f32) / f64::from(0.25_f32));
-        assert!((moved - expected).abs() < 1.0e-12);
-        assert!(moved < 0.25);
-        assert_eq!(mass_for_slope_excess(0.07, 0.25, 0.175, 0.25, 0.0), 0.0);
-    }
-
-    #[test]
-    fn rectangular_fill_creates_dirty_surface_columns_with_conserved_parcel_mass() {
-        let parcel = BlockParcel {
-            block_id: "dirt".to_owned(),
-            mass_units: 0.75,
-        };
-        let mut world = BlockWorld::default();
-
-        let filled = world.fill_rectangle((-1, 2), (1, 3), &parcel).unwrap();
-
-        assert_eq!(filled, 6);
-        assert_eq!(world.revision(), 1);
-        assert_eq!(world.dirty_columns().count(), 6);
-        assert_eq!(world.column(-1, 2).unwrap()[0].mass_units, 0.75);
-        assert_eq!(world.column(1, 3).unwrap()[0].block_id, "dirt");
-        assert_eq!(
-            world
-                .columns
-                .values()
-                .flatten()
-                .map(|item| item.mass_units)
-                .sum::<f64>(),
-            4.5
-        );
-    }
-
-    #[test]
-    fn rectangular_fill_rejects_unbounded_or_invalid_requests() {
-        let parcel = BlockParcel {
-            block_id: "stone".to_owned(),
-            mass_units: 0.25,
-        };
-        let mut world = BlockWorld::default();
-
-        assert!(world.fill_rectangle((1, 0), (0, 0), &parcel).is_err());
-        assert!(
-            world
-                .fill_rectangle((0, 0), (300, 300), &parcel)
-                .unwrap_err()
-                .contains("safety limit")
-        );
-        assert!(
-            world
-                .fill_rectangle(
-                    (0, 0),
-                    (0, 0),
-                    &BlockParcel {
-                        block_id: "stone".to_owned(),
-                        mass_units: f64::NAN,
-                    }
-                )
-                .is_err()
-        );
-        assert_eq!(world.revision(), 0);
-        assert_eq!(world.dirty_columns().count(), 0);
-    }
-
-    #[test]
-    fn excavation_lowers_the_surface_and_returns_material_to_inventory() {
-        let mut world = BlockWorld::default();
-        let parcel = BlockParcel {
-            block_id: "dirt".to_owned(),
-            mass_units: 0.5,
-        };
-
-        let depth = world.excavate_surface((-4, 7), 0.25, parcel).unwrap();
-
-        assert_eq!(depth, 0.25);
-        assert_eq!(world.excavation_depth(-4, 7), 0.25);
-        assert_eq!(world.inventory["dirt"], 0.5);
-        assert_eq!(world.dirty_columns().collect::<Vec<_>>(), vec![(-4, 7)]);
-        assert_eq!(
-            world.to_persisted_excavations(),
-            vec![PersistedTerrainExcavation {
-                coordinate_xz: [-4, 7],
-                depth_m: 0.25,
-            }]
-        );
-    }
-
-    #[test]
-    fn excavation_rejects_invalid_depth_mass_and_excessive_depth() {
-        let mut world = BlockWorld::default();
-        let parcel = BlockParcel {
-            block_id: "stone".to_owned(),
-            mass_units: 0.25,
-        };
-
-        assert!(world.excavate_surface((0, 0), 0.0, parcel.clone()).is_err());
-        assert!(
-            world
-                .excavate_surface((0, 0), f32::NAN, parcel.clone())
-                .is_err()
-        );
-        assert!(
-            world
-                .excavate_surface((0, 0), 513.0, parcel.clone())
-                .is_err()
-        );
-        assert!(
-            world
-                .excavate_surface(
-                    (0, 0),
-                    0.25,
-                    BlockParcel {
-                        block_id: "stone".to_owned(),
-                        mass_units: f64::NAN,
-                    }
-                )
-                .is_err()
-        );
-        assert_eq!(world.revision(), 0);
-        assert!(world.excavation_depths.is_empty());
-        assert!(world.inventory.is_empty());
-    }
-
-    #[test]
     fn generated_fallback_pbr_maps_are_deterministic_and_non_uniform() {
         let color = [0.36, 0.24, 0.14, 1.0];
         let first = generate_procedural_block_maps("dirt", color);
@@ -2591,10 +2102,6 @@ mod tests {
                 .get(block_id)
                 .unwrap_or_else(|| panic!("requested terrain material '{block_id}' is absent"));
             assert!((definition.mass_per_placement - 4.0).abs() < f32::EPSILON);
-            assert!(
-                definition.terrain.is_some(),
-                "{block_id} must declare its terrain role"
-            );
         }
 
         let legacy_source_sets = [
@@ -2653,15 +2160,6 @@ mod tests {
                 .contains_key("side_overlay")
         );
         assert_eq!(
-            catalog.blocks["mud"].terrain.as_ref().unwrap().placement,
-            crate::config::schema::BlockPlacementAvailability::GeneratedOnly
-        );
-        assert_eq!(
-            catalog.blocks["dirt"].terrain.is_none(),
-            true,
-            "the existing dirt definition is not reclassified by this change"
-        );
-        assert_eq!(
             catalog.blocks["dirt"].textures.albedo,
             "textures/block/dirt.png"
         );
@@ -2672,29 +2170,6 @@ mod tests {
         assert_eq!(cycled_block_id(&catalog, "stone", 1), Some("coarse_dirt"));
         assert_eq!(cycled_block_id(&catalog, "dirt", -1), Some("obsidian"));
         assert!(!catalog.selection_order.iter().any(|id| id == "mud"));
-    }
-
-    #[test]
-    fn granular_transfer_reservations_keep_every_cell_exclusive() {
-        let mut claimed_sources = std::collections::BTreeSet::new();
-        let mut claimed_destinations = std::collections::BTreeSet::new();
-        let proposals = [((0, 0), (1, 0)), ((2, 0), (1, 0)), ((1, 0), (2, 0))];
-        let mut accepted = Vec::new();
-        for (from, to) in proposals {
-            if claimed_sources.contains(&from)
-                || claimed_sources.contains(&to)
-                || claimed_destinations.contains(&from)
-                || claimed_destinations.contains(&to)
-            {
-                continue;
-            }
-            claimed_sources.insert(from);
-            claimed_destinations.insert(from);
-            claimed_sources.insert(to);
-            claimed_destinations.insert(to);
-            accepted.push((from, to));
-        }
-        assert_eq!(accepted, vec![((0, 0), (1, 0))]);
     }
 
     #[test]
@@ -2720,117 +2195,6 @@ mod tests {
         assert!(world.column(-7, 11).is_none());
         assert!((world.inventory["dirt"] - 4.4).abs() < 1.0e-12);
         assert!(world.remove_top((-7, 11), &catalog.blocks).is_none());
-    }
-
-    #[test]
-    fn transfers_at_negative_grid_coordinates_preserve_mass_and_dirty_both_columns() {
-        let mut world = BlockWorld::default();
-        world.push_parcel(
-            (-9, -4),
-            BlockParcel {
-                block_id: "dirt".to_owned(),
-                mass_units: 0.25,
-            },
-        );
-
-        assert!(world.transfer_top_mass((-9, -4), (-10, -5), 0.0625));
-        assert!((world.column(-9, -4).unwrap()[0].mass_units - 0.1875).abs() < 1.0e-12);
-        assert!((world.column(-10, -5).unwrap()[0].mass_units - 0.0625).abs() < 1.0e-12);
-        assert_eq!(
-            world.dirty_columns().collect::<Vec<_>>(),
-            vec![(-10, -5), (-9, -4)]
-        );
-        let total = world
-            .columns
-            .values()
-            .flatten()
-            .map(|parcel| parcel.mass_units)
-            .sum::<f64>()
-            + world.inventory.values().sum::<f64>();
-        assert!((total - 0.25).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn repose_threshold_is_stable_for_cardinal_and_diagonal_neighbors() {
-        let angle = 34.0_f32;
-        let cardinal_distance = 1.0_f32;
-        let diagonal_distance = std::f32::consts::SQRT_2 * cardinal_distance;
-        let cardinal_drop = angle.to_radians().tan() * cardinal_distance;
-        let diagonal_drop = angle.to_radians().tan() * diagonal_distance;
-
-        assert!(slope_excess_height(cardinal_drop, 0.0, angle, cardinal_distance).abs() < 1.0e-6);
-        assert!(slope_excess_height(diagonal_drop, 0.0, angle, diagonal_distance).abs() < 1.0e-6);
-        assert!(slope_excess_height(cardinal_drop + 0.01, 0.0, angle, cardinal_distance) > 0.0);
-        assert!(slope_excess_height(diagonal_drop + 0.01, 0.0, angle, diagonal_distance) > 0.0);
-    }
-
-    #[test]
-    fn granular_transfer_reservations_are_deterministic_and_cell_exclusive() {
-        let proposals = vec![
-            TransferProposal {
-                from: (0, 0),
-                to: (1, 0),
-                excess_slope: 0.5,
-                mass_units: 0.1,
-            },
-            TransferProposal {
-                from: (2, 0),
-                to: (1, 0),
-                excess_slope: 0.4,
-                mass_units: 0.1,
-            },
-            TransferProposal {
-                from: (1, 0),
-                to: (2, 0),
-                excess_slope: 0.3,
-                mass_units: 0.1,
-            },
-            TransferProposal {
-                from: (4, 0),
-                to: (5, 0),
-                excess_slope: 0.2,
-                mass_units: 0.1,
-            },
-        ];
-
-        let accepted = reserve_transfer_proposals(proposals);
-        let endpoints = accepted
-            .iter()
-            .flat_map(|proposal| [proposal.from, proposal.to])
-            .collect::<BTreeSet<_>>();
-        assert_eq!(accepted.len(), 2);
-        assert_eq!(endpoints.len(), accepted.len() * 2);
-        assert_eq!(accepted[0].from, (0, 0));
-        assert_eq!(accepted[0].to, (1, 0));
-        assert_eq!(accepted[1].from, (4, 0));
-        assert_eq!(accepted[1].to, (5, 0));
-    }
-
-    #[test]
-    fn active_region_includes_negative_boundary_cells_and_excludes_distant_cells() {
-        let center = (-100, 25);
-        assert!(is_within_active_region((-110, 35), center, 10));
-        assert!(is_within_active_region((-90, 15), center, 10));
-        assert!(!is_within_active_region((-111, 25), center, 10));
-        assert!(!is_within_active_region((-100, 36), center, 10));
-    }
-
-    #[test]
-    fn only_solid_overlay_columns_obstruct_granular_transfers() {
-        let catalog: crate::config::schema::BlockCatalog =
-            serde_json::from_str(include_str!("../../data/blocks.json")).unwrap();
-        let stone = BlockParcel {
-            block_id: "stone".to_owned(),
-            mass_units: 0.25,
-        };
-        let dirt = BlockParcel {
-            block_id: "dirt".to_owned(),
-            mass_units: 0.25,
-        };
-
-        assert!(!is_solid_overlay(None, &catalog.blocks));
-        assert!(!is_solid_overlay(Some(&dirt), &catalog.blocks));
-        assert!(is_solid_overlay(Some(&stone), &catalog.blocks));
     }
 
     #[test]

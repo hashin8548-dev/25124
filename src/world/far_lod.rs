@@ -96,7 +96,10 @@ pub(super) fn update_far_chunk_lod(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut far_entities: FarChunkLodQuery<'_, '_>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("world.update_far_chunk_lod");
+
     if *context.mode.get() != AppMode::Simulation {
         for (_, _, _, mut visibility) in &mut far_entities {
             visibility.set_if_neq(Visibility::Hidden);

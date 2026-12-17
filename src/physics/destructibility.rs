@@ -104,7 +104,10 @@ pub(super) fn fracture_on_new_impacts(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     bonds: Query<(Entity, &VoxelBond)>,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let _performance_timer = performance_timer.start("physics.fracture_on_new_impacts");
+
     let mut candidates = std::collections::HashMap::<Entity, ImpactTransfer>::new();
 
     for pair in collisions.iter().filter(|pair| pair.collision_started()) {
