@@ -379,17 +379,6 @@ fn build_voxel_region_internal(
                         ));
                     }
                 };
-                let boxes: &[UnitBox] = match &model.geometry {
-                    ModelGeometry::FullCube => std::slice::from_ref(&full_cube_box),
-                    ModelGeometry::Partial { boxes } => boxes.as_slice(),
-                    ModelGeometry::Invisible => continue,
-                    unsupported => {
-                        return Err(format!(
-                            "voxel renderer does not yet implement {:?} geometry for {}",
-                            unsupported, canonical.block_id
-                        ));
-                    }
-                };
                 let hidden_faces_for_model: Option<&[[bool; 6]]> = match &model.geometry {
                     ModelGeometry::Partial { boxes } => {
                         let faces = hidden_internal_faces
