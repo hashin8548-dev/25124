@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    config::schema::BlockCatalog,
+    config::schema::{BlockCatalog, BlockDefinition},
     voxel::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorRegistry,
         BlockLightProperties, BlockMiningProperties, BlockStateDefinition, BlockStateRegistry,
-        BlockSupportRule, CollisionShape, CollisionShapeTable, NamespacedId,
-        StatePropertyDefinition,
+        BlockSupportRule, CollisionShape, CollisionShapeTable, ModelGeometry, NamespacedId,
+        RenderClass, StatePropertyDefinition,
     },
 };
 
@@ -1390,6 +1390,7 @@ fn validate_material_reference(
         )
     })?;
 
+    validate_render_material_contract(block_id, material_handle, material, definition)?;
     validate_model_material_reference(
         block_id,
         material_handle,
@@ -1407,6 +1408,45 @@ fn validate_material_reference(
             &format!("model variant {index}"),
             context.assets_root,
         )?;
+    }
+    Ok(())
+}
+
+fn validate_render_material_contract(
+    block_id: &NamespacedId,
+    material_handle: &str,
+    material: &BlockDefinition,
+    definition: &BlockStateDefinition,
+) -> Result<(), String> {
+    let render_class = definition.capabilities.render_class;
+    if matches!(
+        render_class,
+        RenderClass::Cutout | RenderClass::DoubleSidedCutout
+    ) && material.textures.alpha_cutoff.is_none()
+    {
+        return Err(format!(
+            "{block_id} material '{material_handle}' uses {render_class:?} rendering but has no alpha_cutoff"
+        ));
+    }
+
+    let requires_two_sided = |geometry: &ModelGeometry| {
+        matches!(geometry, ModelGeometry::CrossedPlanes)
+    };
+    if requires_two_sided(&definition.capabilities.model.geometry)
+        && render_class != RenderClass::DoubleSidedCutout
+    {
+        return Err(format!(
+            "{block_id} material '{material_handle}' uses CrossedPlanes geometry without DoubleSidedCutout rendering"
+        ));
+    }
+    for (index, variant) in definition.capabilities.model_variants.iter().enumerate() {
+        if requires_two_sided(&variant.model.geometry)
+            && render_class != RenderClass::DoubleSidedCutout
+        {
+            return Err(format!(
+                "{block_id} material '{material_handle}' model variant {index} uses CrossedPlanes geometry without DoubleSidedCutout rendering"
+            ));
+        }
     }
     Ok(())
 }
@@ -2262,6 +2302,37 @@ mod tests {
             load_block_catalogue(&value.to_string(), context.clone())
                 .unwrap_err()
                 .contains("duplicate or overlapping")
+        );
+    }
+
+    #[test]
+    fn cutout_render_classes_require_alpha_cutoff_and_crossed_planes_require_two_sided_cutout() {
+        let (project, _root) = project_context();
+        let mut material = project.blocks["dirt"].clone();
+        let id = NamespacedId::parse("minecraft:foliage_fixture").unwrap();
+
+        let mut definition = BlockStateDefinition::full_cube("minecraft:foliage_fixture").unwrap();
+        definition.capabilities.render_class = RenderClass::Cutout;
+        assert!(
+            validate_render_material_contract(&id, "dirt", &material, &definition)
+                .is_err_and(|error| error.contains("no alpha_cutoff")),
+            "a cutout candidate without an alpha threshold must remain rejected"
+        );
+
+        material.textures.alpha_cutoff = Some(0.45);
+        assert!(
+            validate_render_material_contract(&id, "dirt", &material, &definition).is_ok()
+        );
+
+        definition.capabilities.model.geometry = ModelGeometry::CrossedPlanes;
+        assert!(
+            validate_render_material_contract(&id, "dirt", &material, &definition)
+                .is_err_and(|error| error.contains("without DoubleSidedCutout")),
+            "crossed planes must not use a one-sided cutout material"
+        );
+        definition.capabilities.render_class = RenderClass::DoubleSidedCutout;
+        assert!(
+            validate_render_material_contract(&id, "dirt", &material, &definition).is_ok()
         );
     }
 
