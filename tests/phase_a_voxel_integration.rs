@@ -626,11 +626,17 @@ fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overla
     assert_eq!(committed.position, destination);
     assert_eq!(committed.source_chunk_coord, [8, 0]);
     assert_eq!(committed.edit_ledger_revision, 1);
-    assert_eq!(committed.chunk_event_sequence, east_after.event_feed_sequence());
+    assert_eq!(
+        committed.chunk_event_sequence,
+        east_after.event_feed_sequence()
+    );
     assert_eq!(east_after.edit_ledger_revision(), 1);
     assert_eq!(ledger.revision_for_world(WORLD_ID), 1);
     assert_eq!(
         ledger.entries_for_world(WORLD_ID),
-        vec![([destination.x, i64::from(destination.y), destination.z], granite)]
+        vec![(
+            [destination.x, i64::from(destination.y), destination.z],
+            granite
+        )]
     );
 }
