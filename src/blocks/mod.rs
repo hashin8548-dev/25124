@@ -8,7 +8,9 @@ use bevy::{
 };
 
 use crate::{
-    config::{BlockDefinition, ProceduralAlphaShape, PbrTextureFormat, RuntimeConfig},
+    config::{
+        schema::ProceduralAlphaShape, BlockDefinition, PbrTextureFormat, RuntimeConfig,
+    },
     engine::AppMode,
     persistence::{PersistedBlockCell, PersistedTerrainExcavation, WorldStateFile},
     ui::MenuState,
