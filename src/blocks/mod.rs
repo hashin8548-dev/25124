@@ -4,11 +4,11 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
 };
 
 use crate::{
-    config::{BlockDefinition, PbrTextureFormat, RuntimeConfig},
+    config::{BlockDefinition, ProceduralAlphaShape, PbrTextureFormat, RuntimeConfig},
     engine::AppMode,
     persistence::{PersistedBlockCell, PersistedTerrainExcavation, WorldStateFile},
     ui::MenuState,
@@ -724,6 +724,16 @@ pub(crate) fn complete_texture_loads(
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
+            alpha_mode: definition
+                .textures
+                .alpha_cutoff
+                .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+            double_sided: definition.textures.alpha_cutoff.is_some(),
+            cull_mode: if definition.textures.alpha_cutoff.is_some() {
+                None
+            } else {
+                Some(Face::Back)
+            },
             normal_map_texture: normal_map,
             flip_normal_map_y: definition.textures.normal_map_y_flip,
             metallic_roughness_texture: metallic_roughness_map,
@@ -1002,6 +1012,16 @@ fn source_face_standard_material(
     Some(standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(handles.albedo.clone()),
+        alpha_mode: definition
+            .textures
+            .alpha_cutoff
+            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        double_sided: definition.textures.alpha_cutoff.is_some(),
+        cull_mode: if definition.textures.alpha_cutoff.is_some() {
+            None
+        } else {
+            Some(Face::Back)
+        },
         normal_map_texture: normal_map,
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         metallic_roughness_texture: metallic_roughness_map,
@@ -1118,6 +1138,16 @@ fn compiled_standard_material(
     let material = standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
+        alpha_mode: definition
+            .textures
+            .alpha_cutoff
+            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        double_sided: definition.textures.alpha_cutoff.is_some(),
+        cull_mode: if definition.textures.alpha_cutoff.is_some() {
+            None
+        } else {
+            Some(Face::Back)
+        },
         normal_map_texture: normal,
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         metallic_roughness_texture: metallic_roughness,
@@ -1236,6 +1266,96 @@ fn compiled_texture_handle(
 
 const FALLBACK_TEXTURE_EDGE: usize = 128;
 
+/// Replace only the procedural fallback albedo's alpha channel. RGB remains the deterministic
+/// material pigment; the binary silhouette is sampled by Bevy's configured alpha-mask cutoff.
+fn apply_procedural_alpha_shape(albedo: &mut [u8], shape: ProceduralAlphaShape) {
+    let expected_bytes = FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4;
+    if albedo.len() != expected_bytes {
+        return;
+    }
+
+    let edge = FALLBACK_TEXTURE_EDGE as f32;
+    for y in 0..FALLBACK_TEXTURE_EDGE {
+        for x in 0..FALLBACK_TEXTURE_EDGE {
+            let nx = (x as f32 + 0.5) / edge;
+            let ny = (y as f32 + 0.5) / edge;
+            let opaque = match shape {
+                ProceduralAlphaShape::LeafCluster => {
+                    let noise = fallback_texture_noise(0x4C45_4146_5348_4150, x, y, 16) * 0.13;
+                    [
+                        (0.50, 0.50, 0.29, 0.34),
+                        (0.34, 0.50, 0.22, 0.25),
+                        (0.66, 0.50, 0.22, 0.25),
+                        (0.40, 0.69, 0.22, 0.20),
+                        (0.60, 0.69, 0.22, 0.20),
+                    ]
+                    .into_iter()
+                    .any(|(cx, cy, rx, ry)| {
+                        let dx = (nx - cx) / rx;
+                        let dy = (ny - cy) / ry;
+                        dx * dx + dy * dy <= 1.0 + noise
+                    })
+                }
+                ProceduralAlphaShape::Flower => {
+                    let petals = (0..5).any(|index| {
+                        let angle = index as f32 * std::f32::consts::TAU / 5.0;
+                        let cx = 0.50 + angle.cos() * 0.13;
+                        let cy = 0.30 + angle.sin() * 0.13;
+                        let dx = (nx - cx) / 0.105;
+                        let dy = (ny - cy) / 0.12;
+                        dx * dx + dy * dy <= 1.0
+                    });
+                    let center = {
+                        let dx = (nx - 0.50) / 0.075;
+                        let dy = (ny - 0.30) / 0.075;
+                        dx * dx + dy * dy <= 1.0
+                    };
+                    let stem = (0.475..=0.525).contains(&nx) && (0.39..=0.96).contains(&ny);
+                    let leaves = {
+                        let left_x = (nx - 0.43) / 0.11;
+                        let left_y = (ny - 0.66) / 0.055;
+                        let right_x = (nx - 0.57) / 0.11;
+                        let right_y = (ny - 0.78) / 0.055;
+                        left_x * left_x + left_y * left_y <= 1.0
+                            || right_x * right_x + right_y * right_y <= 1.0
+                    };
+                    petals || center || stem || leaves
+                }
+                ProceduralAlphaShape::Mushroom => {
+                    let cap_y = (ny - 0.49) / 0.34;
+                    let cap_width = if cap_y.abs() <= 1.0 {
+                        0.36 * (1.0 - cap_y * cap_y).sqrt()
+                    } else {
+                        0.0
+                    };
+                    let cap = (0.14..=0.58).contains(&ny)
+                        && (nx - 0.50).abs() <= cap_width;
+                    let stem = (0.445..=0.555).contains(&nx) && (0.47..=0.94).contains(&ny);
+                    cap || stem
+                }
+                ProceduralAlphaShape::Sapling => {
+                    let stem = (0.48..=0.52).contains(&nx) && (0.34..=0.96).contains(&ny);
+                    let leaves = [
+                        (0.50, 0.20, 0.13, 0.17),
+                        (0.37, 0.34, 0.14, 0.10),
+                        (0.63, 0.36, 0.14, 0.10),
+                        (0.43, 0.48, 0.12, 0.08),
+                        (0.58, 0.51, 0.12, 0.08),
+                    ]
+                    .into_iter()
+                    .any(|(cx, cy, rx, ry)| {
+                        let dx = (nx - cx) / rx;
+                        let dy = (ny - cy) / ry;
+                        dx * dx + dy * dy <= 1.0
+                    });
+                    stem || leaves
+                }
+            };
+            albedo[(y * FALLBACK_TEXTURE_EDGE + x) * 4 + 3] = if opaque { 255 } else { 0 };
+        }
+    }
+}
+
 /// Build a real, tileable tangent-space material when a project's authored texture set is absent.
 /// The generated maps are deterministic per block ID and remain runtime assets (no source PNGs).
 fn procedural_fallback_material(
@@ -1244,8 +1364,11 @@ fn procedural_fallback_material(
     image_assets: &mut Assets<Image>,
     standard_materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
-    let (albedo_bytes, normal_bytes, depth_bytes) =
+    let (mut albedo_bytes, normal_bytes, depth_bytes) =
         generate_procedural_block_maps(id, definition.textures.fallback_color_srgba);
+    if let Some(shape) = definition.textures.procedural_alpha_shape {
+        apply_procedural_alpha_shape(&mut albedo_bytes, shape);
+    }
     let extent = Extent3d {
         width: FALLBACK_TEXTURE_EDGE as u32,
         height: FALLBACK_TEXTURE_EDGE as u32,
@@ -1276,6 +1399,16 @@ fn procedural_fallback_material(
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
+        alpha_mode: definition
+            .textures
+            .alpha_cutoff
+            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        double_sided: definition.textures.alpha_cutoff.is_some(),
+        cull_mode: if definition.textures.alpha_cutoff.is_some() {
+            None
+        } else {
+            Some(Face::Back)
+        },
         normal_map_texture: Some(normal),
         flip_normal_map_y: definition.textures.normal_map_y_flip,
         depth_map: Some(depth),
@@ -1756,6 +1889,29 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(mips.len(), 20);
         assert!((i16::from(mips[16]) - 188).abs() <= 1);
+    }
+
+    #[test]
+    fn procedural_alpha_shapes_produce_nonempty_and_transparent_plant_silhouettes() {
+        for shape in [
+            ProceduralAlphaShape::LeafCluster,
+            ProceduralAlphaShape::Flower,
+            ProceduralAlphaShape::Mushroom,
+            ProceduralAlphaShape::Sapling,
+        ] {
+            let mut albedo = vec![255_u8; FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4];
+            apply_procedural_alpha_shape(&mut albedo, shape);
+            let alpha = albedo.chunks_exact(4).map(|pixel| pixel[3]).collect::<Vec<_>>();
+            let opaque = alpha.iter().filter(|value| **value == 255).count();
+            let transparent = alpha.iter().filter(|value| **value == 0).count();
+            assert!(opaque > 0, "{shape:?} must retain visible pixels");
+            assert!(transparent > 0, "{shape:?} must retain transparent pixels");
+            assert_eq!(
+                opaque + transparent,
+                FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE,
+                "{shape:?} silhouette must remain binary for AlphaMode::Mask"
+            );
+        }
     }
 
     #[test]
