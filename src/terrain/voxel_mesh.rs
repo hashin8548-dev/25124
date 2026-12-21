@@ -54,6 +54,49 @@ impl MeshBuffers {
     }
 }
 
+/// Emit the two vertical diagonal planes used by crossed-plane plants. The material owns
+/// alpha masking and two-sided rasterization; geometry remains canonical block-local data.
+fn append_crossed_planes(
+    buffers: &mut MeshBuffers,
+    block_origin: [f32; 3],
+    rotation: Quat,
+) {
+    const DIAGONAL: f32 = 0.707_106_77;
+    const UVS: [[f32; 2]; 4] = [
+        [0.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let planes = [
+        (
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0],
+            ],
+            [-DIAGONAL, 0.0, DIAGONAL],
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+            [-DIAGONAL, 0.0, -DIAGONAL],
+        ),
+    ];
+    for (points, normal) in planes {
+        buffers.push_quad(
+            rotate_model_points(points, block_origin, rotation),
+            (rotation * Vec3::from_array(normal)).to_array(),
+            UVS,
+        );
+    }
+}
+
 /// Geometry produced by the same registered voxel states for the active terrain stream.
 /// Render meshes and Avian collider shapes are constructed independently from their respective
 /// BlockModel and CollisionShape descriptors.
@@ -294,11 +337,46 @@ fn build_voxel_region_internal(
                         ));
                     }
                 };
-                if capabilities.render_class != RenderClass::Opaque {
+                if !matches!(
+                    capabilities.render_class,
+                    RenderClass::Opaque | RenderClass::Cutout | RenderClass::DoubleSidedCutout
+                ) {
                     return Err(format!(
                         "voxel renderer does not yet implement {:?} materials for {}",
                         capabilities.render_class, canonical.block_id
                     ));
+                }
+
+                if matches!(&model.geometry, ModelGeometry::CrossedPlanes) {
+                    if capabilities.render_class != RenderClass::DoubleSidedCutout {
+                        return Err(format!(
+                            "CrossedPlanes geometry for {} requires DoubleSidedCutout rendering",
+                            canonical.block_id
+                        ));
+                    }
+                    let face = BlockFace::Up;
+                    let texture = model.texture_for_face(face).ok_or_else(|| {
+                        format!(
+                            "voxel model for {} has no {:?} face texture mapping",
+                            canonical.block_id, face
+                        )
+                    })?;
+                    let material_cache_key = (canonical, selection.variant_index, face as u8);
+                    let material = match resolved_materials.get(&material_cache_key) {
+                        Some(material) => material.clone(),
+                        None => {
+                            let material = material_key(canonical, face, texture)?;
+                            resolved_materials.insert(material_cache_key, material.clone());
+                            material
+                        }
+                    };
+                    append_crossed_planes(
+                        meshes.entry((chunk.chunk_coord, material)).or_default(),
+                        block_local,
+                        rotation,
+                    );
+                    visible_face_count += 2;
+                    continue;
                 }
 
                 let hidden_faces_for_model: Option<&[[bool; 6]]> = match &model.geometry {
@@ -1592,10 +1670,124 @@ mod tests {
     }
 
     #[test]
+    fn crossed_plane_foliage_builds_two_chunk_owned_double_sided_surfaces() {
+        use crate::voxel::{
+            BlockCapabilities, BlockStateDefinition, CollisionShape, FaceOcclusion,
+            ModelGeometry, RenderClass, SelectionShape,
+        };
+
+        let block_id = NamespacedId::parse("test:foliage").unwrap();
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.render_class = RenderClass::DoubleSidedCutout;
+        capabilities.model.geometry = ModelGeometry::CrossedPlanes;
+        capabilities.model.default_texture = Some(FaceTextureMaps {
+            albedo: Some("textures/block/foliage.png".to_owned()),
+            ..Default::default()
+        });
+        capabilities.collision = CollisionShape::None;
+        capabilities.selection = SelectionShape::None;
+        capabilities.occlusion = FaceOcclusion::default();
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition {
+                block_id: block_id.clone(),
+                properties: BTreeMap::new(),
+                capabilities,
+            })
+            .unwrap();
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let position = BlockPosition { x: 1, y: 1, z: 1 };
+        chunks[0]
+            .set_block_state_registered(
+                position,
+                BlockStateKey::new(block_id, std::iter::empty::<(String, String)>()).unwrap(),
+                &registry,
+            )
+            .unwrap();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+
+        let output = build_voxel_region_render_only(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            |_state, _face, _maps| Ok("foliage".to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(output.block_count, 1);
+        assert_eq!(output.visible_face_count, 2);
+        assert_eq!(output.meshes.len(), 1);
+        assert!(output.collider_shapes.is_empty());
+        let (owner, material, mesh) = &output.meshes[0];
+        assert_eq!(*owner, [0, 0]);
+        assert_eq!(material, "foliage");
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .expect("crossed planes must include positions");
+        assert_eq!(positions.len(), 8, "two quads own eight vertices");
+        let uvs = mesh
+            .attribute(Mesh::ATTRIBUTE_UV_0)
+            .expect("crossed planes must include texture coordinates");
+        assert_eq!(uvs.len(), 8);
+        let normals = mesh
+            .attribute(Mesh::ATTRIBUTE_NORMAL)
+            .expect("crossed planes must include normals");
+        assert_eq!(normals.len(), 8);
+    }
+
+    #[test]
+    fn cutout_full_cube_geometry_uses_the_production_voxel_mesh_path() {
+        use crate::voxel::{BlockCapabilities, BlockStateDefinition, RenderClass};
+
+        let block_id = NamespacedId::parse("test:cutout_cube").unwrap();
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.render_class = RenderClass::Cutout;
+        capabilities.model.default_texture = Some(FaceTextureMaps {
+            albedo: Some("textures/block/cutout.png".to_owned()),
+            ..Default::default()
+        });
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition {
+                block_id: block_id.clone(),
+                properties: BTreeMap::new(),
+                capabilities,
+            })
+            .unwrap();
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        chunks[0]
+            .set_block_state_registered(
+                BlockPosition { x: 1, y: 1, z: 1 },
+                BlockStateKey::new(block_id, std::iter::empty::<(String, String)>()).unwrap(),
+                &registry,
+            )
+            .unwrap();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let output = build_voxel_region_render_only(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            |_state, _face, _maps| Ok("cutout".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(output.block_count, 1);
+        assert_eq!(output.meshes.len(), 1);
+        assert_eq!(output.meshes[0].1, "cutout");
+        assert_eq!(output.meshes[0].2.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 24);
+    }
+
+    #[test]
     fn unsupported_render_classes_fail_closed_instead_of_using_opaque_meshes() {
         let classes = [
-            crate::voxel::RenderClass::Cutout,
-            crate::voxel::RenderClass::DoubleSidedCutout,
             crate::voxel::RenderClass::Translucent,
             crate::voxel::RenderClass::Emissive,
             crate::voxel::RenderClass::Animated,
