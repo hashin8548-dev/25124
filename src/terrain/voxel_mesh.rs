@@ -322,21 +322,6 @@ fn build_voxel_region_internal(
                 } else {
                     block_model_rotation(selection.transform)
                 };
-                let full_cube_box = UnitBox {
-                    min: [0.0; 3],
-                    max: [1.0; 3],
-                };
-                let boxes: &[UnitBox] = match &model.geometry {
-                    ModelGeometry::FullCube => std::slice::from_ref(&full_cube_box),
-                    ModelGeometry::Partial { boxes } => boxes.as_slice(),
-                    ModelGeometry::Invisible => continue,
-                    unsupported => {
-                        return Err(format!(
-                            "voxel renderer does not yet implement {:?} geometry for {}",
-                            unsupported, canonical.block_id
-                        ));
-                    }
-                };
                 if !matches!(
                     capabilities.render_class,
                     RenderClass::Opaque | RenderClass::Cutout | RenderClass::DoubleSidedCutout
@@ -379,6 +364,32 @@ fn build_voxel_region_internal(
                     continue;
                 }
 
+                let full_cube_box = UnitBox {
+                    min: [0.0; 3],
+                    max: [1.0; 3],
+                };
+                let boxes: &[UnitBox] = match &model.geometry {
+                    ModelGeometry::FullCube => std::slice::from_ref(&full_cube_box),
+                    ModelGeometry::Partial { boxes } => boxes.as_slice(),
+                    ModelGeometry::Invisible => continue,
+                    unsupported => {
+                        return Err(format!(
+                            "voxel renderer does not yet implement {:?} geometry for {}",
+                            unsupported, canonical.block_id
+                        ));
+                    }
+                };
+                let boxes: &[UnitBox] = match &model.geometry {
+                    ModelGeometry::FullCube => std::slice::from_ref(&full_cube_box),
+                    ModelGeometry::Partial { boxes } => boxes.as_slice(),
+                    ModelGeometry::Invisible => continue,
+                    unsupported => {
+                        return Err(format!(
+                            "voxel renderer does not yet implement {:?} geometry for {}",
+                            unsupported, canonical.block_id
+                        ));
+                    }
+                };
                 let hidden_faces_for_model: Option<&[[bool; 6]]> = match &model.geometry {
                     ModelGeometry::Partial { boxes } => {
                         let faces = hidden_internal_faces
