@@ -1499,6 +1499,7 @@ fn validate_face_maps(
             variant.normal.as_deref(),
             variant.specular.as_deref(),
             assets_root,
+            material.textures.procedural_alpha_shape.is_some(),
         )
     } else {
         validate_base_maps(block_id, handle, material, maps, assets_root)
@@ -1520,6 +1521,7 @@ fn validate_base_maps(
         material.textures.normal.as_deref(),
         material.textures.specular.as_deref(),
         assets_root,
+        material.textures.procedural_alpha_shape.is_some(),
     )
 }
 
@@ -1531,6 +1533,7 @@ fn validate_exact_paths(
     normal: Option<&str>,
     specular: Option<&str>,
     assets_root: &Path,
+    allow_procedural_alpha_fallback: bool,
 ) -> Result<(), String> {
     if maps.albedo.as_deref() != Some(albedo)
         || maps.normal.as_deref() != normal
@@ -1541,7 +1544,10 @@ fn validate_exact_paths(
             block_id, handle
         ));
     }
-    for path in [Some(albedo), normal, specular].into_iter().flatten() {
+    for (map_name, path) in [("albedo", Some(albedo)), ("normal", normal), ("specular", specular)] {
+        let Some(path) = path else {
+            continue;
+        };
         let normalized = path.replace('\\', "/");
         let relative = Path::new(&normalized);
         if relative.is_absolute()
@@ -1557,9 +1563,11 @@ fn validate_exact_paths(
                 block_id, path
             ));
         }
-        if !assets_root.join(relative).is_file() {
+        if !assets_root.join(relative).is_file()
+            && !(map_name == "albedo" && allow_procedural_alpha_fallback)
+        {
             return Err(format!(
-                "{} material '{}' references missing asset '{}'",
+                "{} material '{}' references missing {map_name} asset '{}'",
                 block_id, handle, path
             ));
         }
@@ -2334,6 +2342,72 @@ mod tests {
         assert!(
             validate_render_material_contract(&id, "dirt", &material, &definition).is_ok()
         );
+    }
+
+    #[test]
+    fn procedural_alpha_fallback_allows_only_the_missing_authored_albedo() {
+        let id = NamespacedId::parse("minecraft:dandelion").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "25124-catalogue-alpha-fallback-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let maps = FaceTextureMaps {
+            albedo: Some("textures/block/dandelion.png".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            validate_exact_paths(
+                &id,
+                "dandelion",
+                &maps,
+                "textures/block/dandelion.png",
+                None,
+                None,
+                &root,
+                true,
+            )
+            .is_ok(),
+            "an explicitly configured procedural alpha silhouette must cover a missing authored albedo"
+        );
+        assert!(
+            validate_exact_paths(
+                &id,
+                "dandelion",
+                &maps,
+                "textures/block/dandelion.png",
+                None,
+                None,
+                &root,
+                false,
+            )
+            .is_err(),
+            "materials without a procedural alpha fallback must still require their authored albedo"
+        );
+
+        let maps_with_missing_normal = FaceTextureMaps {
+            albedo: Some("textures/block/dandelion.png".to_owned()),
+            normal: Some("textures/block/dandelion_n.png".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            validate_exact_paths(
+                &id,
+                "dandelion",
+                &maps_with_missing_normal,
+                "textures/block/dandelion.png",
+                Some("textures/block/dandelion_n.png"),
+                None,
+                &root,
+                true,
+            )
+            .is_err_and(|error| error.contains("missing normal asset")),
+            "procedural alpha fallback must not silently waive an explicitly referenced normal map"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
