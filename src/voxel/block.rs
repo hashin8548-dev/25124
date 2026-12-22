@@ -882,6 +882,9 @@ impl BlockStateDefinition {
 #[derive(Clone, Debug)]
 pub struct BlockStateRegistry {
     definitions: BTreeMap<NamespacedId, BlockStateDefinition>,
+    /// Pinned source block-tag membership. This participates in the registry fingerprint,
+    /// because support behavior and other derived products may depend on tag membership.
+    block_tags: BTreeMap<NamespacedId, BTreeSet<NamespacedId>>,
 }
 
 impl Default for BlockStateRegistry {
@@ -893,6 +896,7 @@ impl Default for BlockStateRegistry {
         };
         Self {
             definitions: BTreeMap::from([(air.block_id.clone(), air)]),
+            block_tags: BTreeMap::new(),
         }
     }
 }
@@ -926,6 +930,57 @@ impl BlockStateRegistry {
 
     pub fn definitions(&self) -> impl Iterator<Item = &BlockStateDefinition> {
         self.definitions.values()
+    }
+
+    /// Registers one canonical source block tag without requiring every member to be an
+    /// admitted runtime block. Unresolved catalogue identities still belong in source tags;
+    /// only a sampled world state must already be registered/canonical.
+    pub fn register_block_tag(
+        &mut self,
+        tag_id: NamespacedId,
+        members: impl IntoIterator<Item = NamespacedId>,
+    ) -> Result<(), String> {
+        if tag_id.canonicalized()? != tag_id {
+            return Err(format!("block tag ID '{tag_id}' is not canonical"));
+        }
+        if self.block_tags.contains_key(&tag_id) {
+            return Err(format!("block tag '{tag_id}' is already registered"));
+        }
+
+        let mut member_set = BTreeSet::new();
+        for member in members {
+            if member.canonicalized()? != member {
+                return Err(format!(
+                    "block tag '{tag_id}' contains non-canonical member '{member}'"
+                ));
+            }
+            if !member_set.insert(member.clone()) {
+                return Err(format!(
+                    "block tag '{tag_id}' contains duplicated member '{member}'"
+                ));
+            }
+        }
+        self.block_tags.insert(tag_id, member_set);
+        Ok(())
+    }
+
+    /// Returns an error for an unknown tag. Unknown and known-empty tags are distinct states.
+    pub fn block_tag_contains(
+        &self,
+        tag_id: &NamespacedId,
+        block_id: &NamespacedId,
+    ) -> Result<bool, String> {
+        let members = self
+            .block_tags
+            .get(tag_id)
+            .ok_or_else(|| format!("block tag '{tag_id}' is not registered"))?;
+        Ok(members.contains(block_id))
+    }
+
+    pub fn block_tags(
+        &self,
+    ) -> impl Iterator<Item = (&NamespacedId, &BTreeSet<NamespacedId>)> {
+        self.block_tags.iter()
     }
 
     pub fn canonicalize(&self, state: &BlockStateKey) -> Result<BlockStateKey, String> {
@@ -1113,6 +1168,62 @@ mod tests {
         let unknown =
             BlockStateKey::new(raw.block_id, [("facing".to_owned(), "north".to_owned())]).unwrap();
         assert!(registry.canonicalize(&unknown).is_err());
+    }
+
+    #[test]
+    fn block_tag_registry_is_canonical_data_driven_and_distinguishes_unknown_tags() {
+        let mut registry = BlockStateRegistry::new();
+        let dirt_tag = NamespacedId::parse("minecraft:dirt").unwrap();
+        registry
+            .register_block_tag(
+                dirt_tag.clone(),
+                [
+                    "minecraft:dirt",
+                    "minecraft:grass_block",
+                    "minecraft:podzol",
+                ]
+                .into_iter()
+                .map(|id| NamespacedId::parse(id).unwrap()),
+            )
+            .unwrap();
+
+        assert!(
+            registry
+                .block_tag_contains(
+                    &dirt_tag,
+                    &NamespacedId::parse("minecraft:grass_block").unwrap()
+                )
+                .unwrap()
+        );
+        assert!(
+            !registry
+                .block_tag_contains(
+                    &dirt_tag,
+                    &NamespacedId::parse("minecraft:granite").unwrap()
+                )
+                .unwrap()
+        );
+        assert!(
+            registry
+                .block_tag_contains(
+                    &NamespacedId::parse("minecraft:unknown_tag").unwrap(),
+                    &NamespacedId::parse("minecraft:dirt").unwrap()
+                )
+                .is_err(),
+            "unknown tags must not be treated as known empty tags"
+        );
+        assert!(
+            registry
+                .register_block_tag(
+                    NamespacedId::parse("minecraft:duplicate").unwrap(),
+                    [
+                        NamespacedId::parse("minecraft:dirt").unwrap(),
+                        NamespacedId::parse("minecraft:dirt").unwrap(),
+                    ],
+                )
+                .is_err(),
+            "duplicate tag members must be rejected"
+        );
     }
 
     #[test]
