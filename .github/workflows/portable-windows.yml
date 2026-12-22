@@ -70,6 +70,7 @@ jobs:
                   "data/materials.json",
                   "data/components.json",
                   "data/blocks.json",
+                  "data/voxel_block_tags.json",
                   "assets/ui/main_menu.json",
                   "worlds/.gitkeep"
               )) {
