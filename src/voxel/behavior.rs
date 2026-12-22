@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize, de::{Deserializer, MapAccess, SeqAccess, Visitor}, ser::Serializer};
 
 use super::{
-    BlockPosition, BlockStateKey, BlockStateRegistry, NamespacedId, StatePropertyDefinition,
+    BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry, CollisionShape,
+    NamespacedId, StatePropertyDefinition,
 };
 
 const MAX_LIGHT_REBUILD_CELLS: u64 = 1_048_576;
@@ -291,6 +292,58 @@ impl BlockSupportRule {
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
+
+    /// Resolves a support rule against one already-canonicalized block directly below the
+    /// candidate. Tag and attached-face rules stay fail-closed until their source registries and
+    /// orientation inputs are wired into the runtime.
+    pub fn is_satisfied_by(
+        &self,
+        support_state: &BlockStateKey,
+        support_definition: &BlockStateDefinition,
+    ) -> Result<bool, String> {
+        if support_state.block_id != support_definition.block_id {
+            return Err(format!(
+                "support state '{}' does not match its registered definition '{}'",
+                support_state.block_id, support_definition.block_id
+            ));
+        }
+        if support_state.is_air() {
+            return Ok(false);
+        }
+
+        match self {
+            Self::None | Self::AnyBlockBelow => Ok(true),
+            Self::FullCubeBelow => {
+                Ok(matches!(support_definition.capabilities.collision, CollisionShape::FullCube))
+            }
+            Self::SolidFaceBelow => {
+                Ok(collision_has_full_top_face(&support_definition.capabilities.collision))
+            }
+            Self::BlockIds { ids } => Ok(ids.iter().any(|id| id == &support_state.block_id)),
+            Self::BlockTag { tag } => Err(format!(
+                "support block tag '{tag}' cannot be resolved because no canonical block-tag registry is installed"
+            )),
+            Self::AttachedFace => Err(
+                "attached-face support cannot be resolved without a source attachment-face input"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+fn collision_has_full_top_face(collision: &CollisionShape) -> bool {
+    match collision {
+        CollisionShape::FullCube => true,
+        CollisionShape::None => false,
+        CollisionShape::Boxes { boxes } => boxes.iter().any(|shape| {
+            shape.min[0] <= 0.0
+                && shape.max[0] >= 1.0
+                && shape.max[1] >= 1.0
+                && shape.min[2] <= 0.0
+                && shape.max[2] >= 1.0
+        }),
+    }
+}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1552,6 +1605,69 @@ mod tests {
         input.leaf_neighbor_distances = vec![Some(2)];
         let writes = evaluate_block_behavior(&handler, &input).unwrap();
         assert_eq!(writes[0].next_state.property("distance"), Some("3"));
+    }
+
+    #[test]
+    fn support_rules_resolve_only_from_registered_canonical_shapes_and_ids() {
+        let stone_state = state("minecraft:stone");
+        let stone_definition = BlockStateDefinition::full_cube("minecraft:stone").unwrap();
+
+        assert!(BlockSupportRule::AnyBlockBelow
+            .is_satisfied_by(&stone_state, &stone_definition)
+            .unwrap());
+        assert!(BlockSupportRule::FullCubeBelow
+            .is_satisfied_by(&stone_state, &stone_definition)
+            .unwrap());
+        assert!(BlockSupportRule::SolidFaceBelow
+            .is_satisfied_by(&stone_state, &stone_definition)
+            .unwrap());
+
+        let mut partial = BlockStateDefinition::full_cube("test:top_supported").unwrap();
+        partial.capabilities.collision = CollisionShape::Boxes {
+            boxes: vec![super::super::UnitBox::new([0.0, 0.5, 0.0], [1.0, 1.0, 1.0]).unwrap()],
+        };
+        let partial_state = state("test:top_supported");
+        assert!(BlockSupportRule::SolidFaceBelow
+            .is_satisfied_by(&partial_state, &partial)
+            .unwrap());
+        assert!(!BlockSupportRule::FullCubeBelow
+            .is_satisfied_by(&partial_state, &partial)
+            .unwrap());
+
+        let mut pass_through = BlockStateDefinition::full_cube("test:pass_through").unwrap();
+        pass_through.capabilities.collision = CollisionShape::None;
+        assert!(!BlockSupportRule::SolidFaceBelow
+            .is_satisfied_by(&state("test:pass_through"), &pass_through)
+            .unwrap());
+
+        assert!(BlockSupportRule::BlockIds {
+            ids: vec![NamespacedId::parse("minecraft:stone").unwrap()],
+        }
+        .is_satisfied_by(&stone_state, &stone_definition)
+        .unwrap());
+        assert!(!BlockSupportRule::BlockIds {
+            ids: vec![NamespacedId::parse("minecraft:dirt").unwrap()],
+        }
+        .is_satisfied_by(&stone_state, &stone_definition)
+        .unwrap());
+
+        assert!(
+            BlockSupportRule::BlockTag {
+                tag: NamespacedId::parse("minecraft:dirt").unwrap(),
+            }
+            .is_satisfied_by(&stone_state, &stone_definition)
+            .is_err(),
+            "tag support must not be guessed without a canonical tag registry"
+        );
+        assert!(
+            BlockSupportRule::AttachedFace
+                .is_satisfied_by(&stone_state, &stone_definition)
+                .is_err(),
+            "attached support must not be guessed without a source face input"
+        );
+        assert!(!BlockSupportRule::AnyBlockBelow
+            .is_satisfied_by(&BlockStateKey::air(), &BlockStateDefinition::air())
+            .unwrap());
     }
 
     #[test]
