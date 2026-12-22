@@ -11,7 +11,8 @@ use crate::{
     voxel::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorRegistry,
         BlockLightProperties, BlockMiningProperties, BlockStateDefinition, BlockStateRegistry,
-        BlockSupportRule, CollisionShape, CollisionShapeTable, ModelGeometry, NamespacedId,
+        BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps, ModelGeometry,
+        NamespacedId,
         RenderClass, StatePropertyDefinition,
     },
 };
@@ -1544,7 +1545,11 @@ fn validate_exact_paths(
             block_id, handle
         ));
     }
-    for (map_name, path) in [("albedo", Some(albedo)), ("normal", normal), ("specular", specular)] {
+    for (map_name, path) in [
+        ("albedo", Some(albedo)),
+        ("normal", normal),
+        ("specular", specular),
+    ] {
         let Some(path) = path else {
             continue;
         };
