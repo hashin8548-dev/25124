@@ -1633,165 +1633,130 @@ fn process_voxel_block_behaviors(
                 continue;
             }
         };
-        let Some(event) = due.first() else {
+        let Some(owner) = owner_runtime.by_region.get(&region_origin) else {
             continue;
         };
-        if event.trigger != BlockBehaviorTrigger::NeighborUpdate {
-            // This system intentionally owns only immediate neighbor updates. Random and
-            // scheduled ticks need a separate authoritative clock/RNG and are not acknowledged.
-            continue;
-        }
-
-        let state = match neighborhood.sample_neighborhood(event.position) {
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(state)) => state,
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension) => {
-                if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
-                    warn!("Could not retire out-of-dimension behavior event: {error}");
-                }
-                continue;
-            }
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable) => {
-                continue;
-            }
-            Err(error) => {
-                warn!("Could not revalidate behavior event at {:?}: {error}", event.position);
-                continue;
-            }
-        };
-        if state != event.expected_state {
-            if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
-                warn!("Could not retire stale behavior event {}: {error}", event.sequence);
-            }
-            continue;
-        }
-
-        let Some(definition) = behavior_registry.registerable_definition(&state.block_id) else {
-            if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
-                warn!("Could not retire non-registerable behavior event {}: {error}", event.sequence);
-            }
-            continue;
-        };
-        let support_rule = match &definition.handler {
-            BlockBehaviorHandler::PlantSupport { support } => support,
-            BlockBehaviorHandler::Composite { handlers } if handlers.len() == 1 => {
-                match &handlers[0] {
-                    BlockBehaviorHandler::PlantSupport { support } => support,
-                    _ => {
-                        warn!(
-                            "Voxel behavior event {} uses an unsupported composite neighbor handler; retaining it",
-                            event.sequence
-                        );
-                        continue;
-                    }
-                }
-            }
-            _ => {
-                // Leaf-distance and other neighbor handlers require their own source-exact
-                // neighborhood reducers. Do not run them with fabricated/default input values.
-                warn!(
-                    "Voxel behavior event {} uses an unimplemented neighbor reducer; retaining it",
-                    event.sequence
-                );
-                continue;
-            }
-        };
-
-        let support_position = match event.position.y.checked_sub(1) {
-            Some(y) => BlockPosition { y, ..event.position },
-            None => {
-                let mut input = BlockBehaviorInput::new(
-                    event.trigger,
-                    event.position,
-                    state.clone(),
-                );
-                input.support_satisfied = Some(false);
-                let writes = match evaluate_block_behavior(&definition.handler, &input) {
-                    Ok(writes) => writes,
-                    Err(error) => {
-                        warn!("Voxel plant-support behavior {} failed: {error}", event.sequence);
-                        continue;
-                    }
-                };
-                if let Err(error) = scheduler.commit_evaluated_batch(
-                    &scope,
-                    causal_tick,
-                    &due,
-                    &writes,
-                    owner_runtime.by_region[&region_origin].as_ref(),
-                    world_id,
-                    source_epoch.world_revision(),
-                    source_epoch.owner_epoch_sequence(),
-                    &mut ledger,
-                ) {
-                    warn!("Voxel plant-support behavior {} did not commit: {error}", event.sequence);
-                }
-                continue;
-            }
-        };
-
-        let support_satisfied = match neighborhood.sample_neighborhood(support_position) {
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension) => false,
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(support_state)) => {
-                let Some(support_definition) =
-                    source_epoch.registry().definition(&support_state.block_id)
-                else {
-                    warn!(
-                        "Voxel plant-support behavior {} has no registered support definition for {}",
-                        event.sequence, support_state.block_id
-                    );
-                    continue;
-                };
-                match support_rule.is_satisfied_by(&support_state, support_definition) {
-                    Ok(satisfied) => satisfied,
-                    Err(error) => {
-                        warn!(
-                            "Voxel plant-support behavior {} cannot resolve its source support rule: {error}",
-                            event.sequence
-                        );
-                        continue;
-                    }
-                }
-            }
-            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable) => continue,
-            Err(error) => {
-                warn!(
-                    "Could not sample support cell {:?} for behavior {}: {error}",
-                    support_position, event.sequence
-                );
-                continue;
-            }
-        };
-
-        let mut input = BlockBehaviorInput::new(event.trigger, event.position, state);
-        input.support_satisfied = Some(support_satisfied);
-        let writes = match evaluate_block_behavior(&definition.handler, &input) {
-            Ok(writes) => writes,
-            Err(error) => {
-                warn!("Voxel plant-support behavior {} failed: {error}", event.sequence);
-                continue;
-            }
-        };
-        let owner = match owner_runtime.by_region.get(&region_origin) {
-            Some(owner) => owner.as_ref(),
-            None => continue,
-        };
-        if let Err(error) = scheduler.commit_evaluated_batch(
+        if let Err(error) = execute_neighbor_plant_support_event(
             &scope,
-            causal_tick,
             &due,
-            &writes,
-            owner,
-            world_id,
-            source_epoch.world_revision(),
-            source_epoch.owner_epoch_sequence(),
+            owner.as_ref(),
+            &source_epoch,
+            &neighborhood,
+            behavior_registry,
+            &mut scheduler,
             &mut ledger,
         ) {
             warn!(
-                "Voxel plant-support behavior {} did not commit: {error}",
-                event.sequence
+                "Voxel neighbor behavior for owner {:?} was deferred: {error}",
+                region_origin
             );
         }
     }
+}
+
+/// Evaluates one state-pinned plant-support event from a coherent source/cardinal snapshot.
+///
+/// The scheduler's due batch is intentionally one event per owner. A successful commit advances
+/// the owner epoch, so the next event is revalidated against a fresh snapshot on the next frame.
+fn execute_neighbor_plant_support_event(
+    scope: &BlockBehaviorOwnerScope,
+    due: &[crate::voxel::BlockBehaviorScheduledEvent],
+    owner: &VoxelWorldOwner,
+    source_epoch: &crate::voxel::VoxelWorldEpoch,
+    neighborhood: &crate::voxel::BlockBehaviorNeighborhoodSnapshotSet,
+    behavior_registry: &crate::voxel::BlockBehaviorRegistry,
+    scheduler: &mut crate::voxel::BlockBehaviorScheduler,
+    ledger: &mut VoxelEditLedger,
+) -> Result<Option<crate::voxel::VoxelBehaviorCommitResult>, String> {
+    if due.len() != 1 {
+        return Err("plant-support executor requires exactly one due event".to_owned());
+    }
+    let event = &due[0];
+    if event.owner_scope != *scope
+        || event.trigger != BlockBehaviorTrigger::NeighborUpdate
+    {
+        return Err("plant-support event has the wrong owner scope or lifecycle trigger".to_owned());
+    }
+    let causal_tick = source_epoch.owner_epoch_sequence();
+
+    let state = match neighborhood.sample_neighborhood(event.position)? {
+        crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(state) => state,
+        crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => {
+            scheduler.acknowledge_noop(scope, causal_tick, due)?;
+            return Ok(None);
+        }
+        crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
+            return Err(format!(
+                "plant-support state at {:?} is unavailable from loaded owner snapshots",
+                event.position
+            ));
+        }
+    };
+    if state != event.expected_state {
+        scheduler.acknowledge_noop(scope, causal_tick, due)?;
+        return Ok(None);
+    }
+    let Some(definition) = behavior_registry.registerable_definition(&state.block_id) else {
+        scheduler.acknowledge_noop(scope, causal_tick, due)?;
+        return Ok(None);
+    };
+    let support_rule = match &definition.handler {
+        BlockBehaviorHandler::PlantSupport { support } => support,
+        BlockBehaviorHandler::Composite { handlers } if handlers.len() == 1 => {
+            match &handlers[0] {
+                BlockBehaviorHandler::PlantSupport { support } => support,
+                _ => return Err(format!(
+                    "neighbor handler for {} has no dedicated production reducer",
+                    state.block_id
+                )),
+            }
+        }
+        _ => return Err(format!(
+            "neighbor handler for {} has no dedicated production reducer",
+            state.block_id
+        )),
+    };
+
+    let support_satisfied = match event.position.y.checked_sub(1) {
+        None => false,
+        Some(y) => {
+            let support_position = BlockPosition { y, ..event.position };
+            match neighborhood.sample_neighborhood(support_position)? {
+                crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => false,
+                crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
+                    return Err(format!(
+                        "plant-support cell {:?} is unavailable from loaded owner snapshots",
+                        support_position
+                    ));
+                }
+                crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(support_state) => {
+                    let support_definition = source_epoch
+                        .registry()
+                        .definition(&support_state.block_id)
+                        .ok_or_else(|| format!(
+                            "support block '{}' at {:?} has no registered definition",
+                            support_state.block_id, support_position
+                        ))?;
+                    support_rule.is_satisfied_by(&support_state, support_definition)?
+                }
+            }
+        }
+    };
+
+    let mut input = BlockBehaviorInput::new(event.trigger, event.position, state);
+    input.support_satisfied = Some(support_satisfied);
+    let writes = evaluate_block_behavior(&definition.handler, &input)?;
+    scheduler.commit_evaluated_batch(
+        scope,
+        causal_tick,
+        due,
+        &writes,
+        owner,
+        source_epoch.world_id(),
+        source_epoch.world_revision(),
+        source_epoch.owner_epoch_sequence(),
+        ledger,
+    )
 }
 
 fn sync_voxel_item_catalogue(
