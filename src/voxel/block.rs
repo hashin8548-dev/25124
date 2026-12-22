@@ -197,6 +197,33 @@ impl FaceOcclusion {
     }
 }
 
+/// Faces that can physically support another block, independent of render occlusion,
+/// collision geometry, selection geometry, or visual model geometry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockSupportFaces {
+    #[serde(default)]
+    pub full_faces: BTreeSet<BlockFace>,
+}
+
+impl BlockSupportFaces {
+    pub fn full_cube() -> Self {
+        Self {
+            full_faces: BlockFace::ALL.into_iter().collect(),
+        }
+    }
+
+    pub fn supports_full_face(&self, face: BlockFace) -> bool {
+        self.full_faces.contains(&face)
+    }
+
+    pub fn is_full_cube(&self) -> bool {
+        BlockFace::ALL
+            .into_iter()
+            .all(|face| self.full_faces.contains(&face))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockModel {
@@ -512,6 +539,9 @@ pub struct BlockCapabilities {
     pub collision: CollisionShape,
     pub selection: SelectionShape,
     pub occlusion: FaceOcclusion,
+    /// Source support surfaces. This is deliberately independent of collision and occlusion.
+    #[serde(default)]
+    pub support_faces: BlockSupportFaces,
     pub physical: PhysicalProperties,
     pub interactions: BlockInteractions,
     pub fluid: Option<FluidProperties>,
@@ -544,6 +574,7 @@ impl BlockCapabilities {
             collision: CollisionShape::FullCube,
             selection: SelectionShape::SameAsCollision,
             occlusion: FaceOcclusion::full_cube(),
+            support_faces: BlockSupportFaces::full_cube(),
             physical: PhysicalProperties::default(),
             interactions: BlockInteractions::default(),
             fluid: None,
@@ -570,6 +601,7 @@ impl BlockCapabilities {
             collision: CollisionShape::None,
             selection: SelectionShape::None,
             occlusion: FaceOcclusion::default(),
+            support_faces: BlockSupportFaces::default(),
             physical: PhysicalProperties::default(),
             interactions: BlockInteractions {
                 breakable: false,
@@ -1163,6 +1195,7 @@ mod tests {
                 boxes: vec![UnitBox::new([0.1, 0.1, 0.1], [0.9, 0.9, 0.9]).unwrap()],
             },
             occlusion: FaceOcclusion::default(),
+            support_faces: BlockSupportFaces::default(),
             physical: PhysicalProperties::default(),
             interactions: Default::default(),
             fluid: None,
@@ -1480,6 +1513,7 @@ mod tests {
             collision: CollisionShape::None,
             selection: SelectionShape::None,
             occlusion: Default::default(),
+            support_faces: BlockSupportFaces::default(),
             physical: PhysicalProperties::default(),
             interactions: Default::default(),
             fluid: None,
