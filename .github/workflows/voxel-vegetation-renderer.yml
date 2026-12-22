@@ -55,6 +55,9 @@ jobs:
       - name: Test cutout catalogue and material contract
         run: cargo test --locked --profile ci --jobs 2 cutout_render_classes_require_alpha_cutoff_and_crossed_planes_require_two_sided_cutout
 
+      - name: Test declared procedural alpha fallback contract
+        run: cargo test --locked --profile ci --jobs 2 procedural_alpha_fallback_allows_only_the_missing_authored_albedo
+
       - name: Test cutout production mesh path
         run: cargo test --locked --profile ci --jobs 2 cutout_full_cube_geometry_uses_the_production_voxel_mesh_path
 
