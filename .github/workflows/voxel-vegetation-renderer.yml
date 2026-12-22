@@ -61,6 +61,9 @@ jobs:
       - name: Test canonical support-rule resolution
         run: cargo test --locked --profile ci --jobs 2 support_rules_resolve_only_from_canonical_support_faces_and_ids
 
+      - name: Test legacy support-face deserialization defaults
+        run: cargo test --locked --profile ci --jobs 2 legacy_capability_data_defaults_to_no_support_faces
+
       - name: Test atomic placement support validation
         run: cargo test --locked --profile ci --jobs 2 placement_support_is_checked_inside_the_owner_and_ledger_transaction
 
