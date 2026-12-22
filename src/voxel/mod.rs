@@ -42,7 +42,8 @@ pub use behavior_scheduler::{
 pub use block::{
     BlockCapabilities, BlockFace, BlockInteractions, BlockModel, BlockModelSelection,
     BlockModelTransform, BlockModelVariant, BlockStateDefinition, BlockStateRegistry,
-    CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps, FaceUvTransform,
+    BlockSupportFaces, CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps,
+    FaceUvTransform,
     FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, PhysicalProperties,
     RenderClass, SelectionShape, StatePropertyDefinition, UnitBox, minecraft_block_rendering_seed,
 };
