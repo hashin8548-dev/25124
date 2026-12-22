@@ -1,6 +1,6 @@
 # Procedural vegetation generation
 
-> **Current VoxelTerrain status (2026-12-17):** This document is a historical implementation record for the earlier WorldGeneration::NaturalTerrain pipeline. The active branch now uses WorldGeneration::VoxelTerrain; src/terrain/mod.rs does not currently produce or install the vegetation payloads described below. The registered vegetation block definitions and material fallback metadata are retained, but procedural tree/ground-cover generation, vegetation rendering, trunk collision integration, and in-game visual acceptance are **not active in the current VoxelTerrain path**. Treat the sections below as prior-architecture reference, not as proof of current runtime capability. A VoxelTerrain-native port remains separate work.
+> **Current VoxelTerrain status (2026-12-22):** This document is the historical NaturalTerrain vegetation-generation record; that generation path remains inactive. The current VoxelTerrain renderer now supports alpha-cutout and double-sided cutout materials, crossed-plane plant geometry, and deterministic procedural alpha silhouettes. The catalogue loader permits an absent authored albedo only when that material explicitly declares a procedural alpha shape; explicitly referenced auxiliary maps remain required. These are renderer/material primitives only: there is still no generated vegetation feature payload, placement pass, tree-trunk collision integration, or live visual acceptance. All candidate flora identities remain unresolved in the canonical voxel catalogue. The active world recipe generates granite only and exposes no source-grounded soil/biome/moisture surface input. Do not infer vegetation placement or revive NaturalTerrain from this renderer work. Current branch head: [`1fc5fb56`](https://github.com/hashin8548-dev/25124/commit/1fc5fb5632e77818c3601af125cc674980868832); see [Actions run 51188651590](https://github.com/hashin8548-dev/25124/actions/runs/51188651590).
 
 
 Historical status at the time this design was written: vegetation generation and chunk rendering were integrated in the earlier NaturalTerrain path. The nine material definitions are now registered, but authored source-texture installation and in-game visual acceptance remain pending; this path is not wired into current VoxelTerrain. The project-owned source directory is referenced by the existing compiled texture manifests.
@@ -68,15 +68,12 @@ See [vegetation-material-manifest.md](vegetation-material-manifest.md) for the r
 
 ## Verification snapshot
 
-- The terrain/vegetation generator integration at parent commit `c481069` passed `cargo fmt --all -- --check` and `cargo check --offline --profile ci --jobs 1` in the connected working tree.
-- A subsequent local full run at that integration point reported 374 application tests and 8 texture-compiler tests passing. That working tree also contained separate, uncommitted liquid-simulation WIP, so this is not a clean validation result for the terrain branch alone.
-- Follow-up commit `81182d8` adds material schema, validation, procedural alpha silhouettes, and renderer alpha-mode wiring. It has **not** been compiled or tested after those changes. GitHub Actions reports no workflow run for that commit.
-- No in-game visual review has been performed. The MIEJOJO source images remain absent; the runtime fallback paths need rendered inspection before visual acceptance.
+- Historical terrain/vegetation generator integration at parent commit `c481069` passed `cargo fmt --all -- --check` and `cargo check --offline --profile ci --jobs 1` in the connected working tree. A subsequent local full run reported 374 application tests and 8 texture-compiler tests, but its worktree also contained separate uncommitted liquid-simulation WIP; those results are not a clean validation of this feature branch.
+- On the current `integration/natural-terrain-vegetation-wip` branch, the VoxelTerrain renderer foundation and procedural fallback have been repaired and given a branch-scoped Linux Actions workflow. The latest workflow includes test-target compilation and eight focused renderer/support regressions. [Exact-head run 51188651590](https://github.com/hashin8548-dev/25124/actions/runs/51188651590) targets `1fc5fb5632e77818c3601af125cc674980868832` and is queued; no fresh compile/test pass is claimed yet. Earlier pushes cancelled preceding runs before all tests completed.
+- The historical Linux validation at `b3a18bdd` passed `cargo check --tests --profile ci` and four focused renderer regressions. It did not provide GPU pixel readback or live gameplay acceptance. Vulkan readback was unavailable in that Colab runtime, and repository-wide formatting remained non-green.
+- No in-game foliage visual review has been performed. MIEJOJO source textures remain absent and are not redistributed. Procedural silhouettes are a target-side fallback, not source texture provenance or pixel parity.
 
-Reproduce against the published branch with:
+Reproduce the current CPU/build gate with:
 
-    cargo fmt --all -- --check
-    cargo check --offline --profile ci --jobs 1
-    cargo test --offline --profile ci --jobs 1 -- --test-threads=1
+    cargo check --locked --tests --profile ci --jobs 2
 
-The procedural-alpha regression test verifies determinism, transparent/opaque coverage, and that legacy opaque fallback remains unchanged.
