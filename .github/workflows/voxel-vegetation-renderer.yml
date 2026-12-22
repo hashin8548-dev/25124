@@ -59,7 +59,7 @@ jobs:
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_fallback_allows_only_the_missing_authored_albedo
 
       - name: Test canonical support-rule resolution
-        run: cargo test --locked --profile ci --jobs 2 support_rules_resolve_only_from_registered_canonical_shapes_and_ids
+        run: cargo test --locked --profile ci --jobs 2 support_rules_resolve_only_from_canonical_support_faces_and_ids
 
       - name: Test atomic placement support validation
         run: cargo test --locked --profile ci --jobs 2 placement_support_is_checked_inside_the_owner_and_ledger_transaction
