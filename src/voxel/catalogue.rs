@@ -189,6 +189,133 @@ pub struct CatalogueLoadContext<'a> {
     pub assets_root: &'a Path,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockTagManifest {
+    schema_version: u32,
+    target: VoxelBlockTagTarget,
+    tags: Vec<VoxelBlockTagEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockTagTarget {
+    minecraft_version: String,
+    client_jar_sha1: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockTagEntry {
+    tag_id: String,
+    members: Vec<String>,
+    source: VoxelBlockTagSource,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockTagSource {
+    repository: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+    path: String,
+    git_blob_sha1: String,
+}
+
+fn load_pinned_block_tags(
+    data_root: &Path,
+    registry: &mut BlockStateRegistry,
+) -> Result<(), String> {
+    const MANIFEST_NAME: &str = "voxel_block_tags.json";
+    const PINNED_DIRT_MEMBERS: &[&str] = &[
+        "minecraft:dirt",
+        "minecraft:grass_block",
+        "minecraft:podzol",
+        "minecraft:coarse_dirt",
+        "minecraft:mycelium",
+        "minecraft:rooted_dirt",
+        "minecraft:moss_block",
+        "minecraft:mud",
+        "minecraft:muddy_mangrove_roots",
+    ];
+    let path = data_root.join(MANIFEST_NAME);
+    let source = std::fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let manifest: VoxelBlockTagManifest = serde_json::from_str(&source)
+        .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+
+    if manifest.schema_version != 1 {
+        return Err(format!(
+            "{} schema version {} is unsupported",
+            path.display(), manifest.schema_version
+        ));
+    }
+    if manifest.target.minecraft_version != "1.19.2"
+        || !manifest.target.client_jar_sha1.eq_ignore_ascii_case(
+            "055b30d860ead928cba3849ba920c88b6950b654"
+        )
+    {
+        return Err(format!(
+            "{} does not target the pinned Minecraft 1.19.2 client",
+            path.display()
+        ));
+    }
+    if manifest.tags.len() != 1 {
+        return Err(format!(
+            "{} must contain exactly the currently reconciled minecraft:dirt tag",
+            path.display()
+        ));
+    }
+
+    for entry in manifest.tags {
+        let tag_id = NamespacedId::parse(&entry.tag_id)?;
+        if tag_id.to_string() != entry.tag_id || entry.tag_id != "minecraft:dirt" {
+            return Err(format!(
+                "{} contains an unsupported or non-canonical tag ID '{}'",
+                path.display(), entry.tag_id
+            ));
+        }
+        if entry.source.repository != "InventivetalentDev/minecraft-assets"
+            || entry.source.git_ref != "1.19.2"
+            || entry.source.path != "data/minecraft/tags/blocks/dirt.json"
+            || !entry.source.git_blob_sha1.eq_ignore_ascii_case(
+                "a75db4a093fb1a08e190c879218a74a451707851"
+            )
+        {
+            return Err(format!(
+                "{} tag '{}' source does not match the pinned 1.19.2 dirt-tag asset",
+                path.display(), entry.tag_id
+            ));
+        }
+        validate_digest(&entry.source.git_blob_sha1, 40, "block tag source git_blob_sha1")?;
+
+        let mut members = Vec::with_capacity(entry.members.len());
+        let mut unique = BTreeSet::new();
+        for member in entry.members {
+            let block_id = NamespacedId::parse(&member)?;
+            if block_id.to_string() != member || !unique.insert(block_id.clone()) {
+                return Err(format!(
+                    "{} tag '{}' contains a non-canonical or duplicate member '{}'",
+                    path.display(), entry.tag_id, member
+                ));
+            }
+            members.push(block_id);
+        }
+        let expected_members = PINNED_DIRT_MEMBERS
+            .iter()
+            .map(|member| NamespacedId::parse(member))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if unique != expected_members {
+            return Err(format!(
+                "{} tag '{}' membership differs from the pinned Minecraft 1.19.2 source asset",
+                path.display(), entry.tag_id
+            ));
+        }
+        registry.register_block_tag(tag_id, members)?;
+    }
+    Ok(())
+}
+
 pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
@@ -395,6 +522,7 @@ pub fn load_block_catalogue(
     }
 
     entries.sort_by(|left, right| left.block_id.cmp(&right.block_id));
+    load_pinned_block_tags(&context.data_root, &mut registry)?;
     let shape_table = CollisionShapeTable::from_registry(&registry)?;
     Ok(LoadedBlockCatalogue {
         catalogue_id: document.catalogue_id,
