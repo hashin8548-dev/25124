@@ -64,6 +64,9 @@ jobs:
       - name: Test atomic placement support validation
         run: cargo test --locked --profile ci --jobs 2 placement_support_is_checked_inside_the_owner_and_ledger_transaction
 
+      - name: Test support-loss neighbor lifecycle
+        run: cargo test --locked --profile ci --jobs 2 owner_event_runner_removes_plant_after_its_support_is_broken
+
       - name: Test cutout production mesh path
         run: cargo test --locked --profile ci --jobs 2 cutout_full_cube_geometry_uses_the_production_voxel_mesh_path
 
