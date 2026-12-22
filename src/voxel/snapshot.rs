@@ -121,10 +121,21 @@ pub(crate) fn fingerprint_registry(registry: &BlockStateRegistry) -> Result<u64,
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for definition in registry.definitions() {
         let id = definition.block_id.to_string();
+        hash_bytes(&mut hash, b"\\0block\\0");
         hash_bytes(&mut hash, id.as_bytes());
         let encoded = serde_json::to_vec(definition)
             .map_err(|error| format!("could not fingerprint block definition {id}: {error}"))?;
         hash_bytes(&mut hash, &encoded);
+    }
+    // Tag membership is part of registry identity. Replacing a source tag must invalidate
+    // owner snapshots and every derived product whose behavior depends on membership.
+    for (tag_id, members) in registry.block_tags() {
+        hash_bytes(&mut hash, b"\\0tag\\0");
+        hash_bytes(&mut hash, tag_id.to_string().as_bytes());
+        for member in members {
+            hash_bytes(&mut hash, b"\\0member\\0");
+            hash_bytes(&mut hash, member.to_string().as_bytes());
+        }
     }
     Ok(hash)
 }
@@ -616,6 +627,43 @@ mod tests {
         assert!(snapshot.matches_revision("world-a", 19, shapes.revision()));
         assert!(!snapshot.matches_revision("world-a", 18, shapes.revision()));
         assert!(!snapshot.matches_revision("world-b", 19, shapes.revision()));
+    }
+
+    #[test]
+    fn registry_fingerprint_includes_sorted_block_tag_membership() {
+        let mut first = registry_with_stone();
+        let mut second = registry_with_stone();
+        first
+            .register_block_tag(
+                NamespacedId::parse("minecraft:dirt").unwrap(),
+                [
+                    "minecraft:dirt",
+                    "minecraft:coarse_dirt",
+                ]
+                .into_iter()
+                .map(|id| NamespacedId::parse(id).unwrap()),
+            )
+            .unwrap();
+        second
+            .register_block_tag(
+                NamespacedId::parse("minecraft:dirt").unwrap(),
+                ["minecraft:dirt"]
+                    .into_iter()
+                    .map(|id| NamespacedId::parse(id).unwrap()),
+            )
+            .unwrap();
+
+        assert_ne!(
+            fingerprint_registry(&first).unwrap(),
+            fingerprint_registry(&second).unwrap(),
+            "different canonical tag membership must change registry identity"
+        );
+        let first_clone = first.clone();
+        assert_eq!(
+            fingerprint_registry(&first).unwrap(),
+            fingerprint_registry(&first_clone).unwrap(),
+            "BTree-backed tag iteration must remain deterministic"
+        );
     }
 
     #[test]
