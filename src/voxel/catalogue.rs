@@ -522,7 +522,12 @@ pub fn load_block_catalogue(
     }
 
     entries.sort_by(|left, right| left.block_id.cmp(&right.block_id));
-    load_pinned_block_tags(&context.data_root, &mut registry)?;
+    load_pinned_block_tags(
+        context.assets_root.parent().ok_or_else(|| {
+            "catalogue asset root has no parent data directory".to_owned()
+        })?,
+        &mut registry,
+    )?;
     let shape_table = CollisionShapeTable::from_registry(&registry)?;
     Ok(LoadedBlockCatalogue {
         catalogue_id: document.catalogue_id,
