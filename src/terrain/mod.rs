@@ -5836,8 +5836,8 @@ mod voxel_rebuild_identity_tests {
     #[test]
     fn owner_event_runner_removes_plant_after_its_support_is_broken() {
         let world_id = "phase-a-plant-support-runtime";
-        let support_position = BlockPosition { x: 0, y: 0, z: 0 };
-        let plant_position = BlockPosition { x: 0, y: 1, z: 0 };
+        let support_position = BlockPosition { x: 8, y: 0, z: 8 };
+        let plant_position = BlockPosition { x: 8, y: 1, z: 8 };
         let stone_state = BlockStateKey::simple("minecraft:stone").unwrap();
         let plant_state = BlockStateKey::simple("test:plant").unwrap();
 
@@ -5891,7 +5891,7 @@ mod voxel_rebuild_identity_tests {
             state: stone_state,
             face: Some(BlockFace::Up),
             distance: 1.0,
-            point: [0.5, 1.0, 0.5],
+            point: [8.5, 1.0, 8.5],
             breakable: true,
             placeable: true,
         };
