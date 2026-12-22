@@ -497,7 +497,7 @@ mod tests {
         BlockStateDefinition, DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelChunk,
     };
 
-    fn registry_with_stone() -> BlockStateRegistry {
+    fn BlockStateRegistry::new() -> BlockStateRegistry {
         let mut registry = BlockStateRegistry::new();
         registry
             .register(BlockStateDefinition::full_cube("minecraft:stone").unwrap())
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn source_shape_table_is_deterministic_one_based_and_quantized() {
-        let registry = registry_with_stone();
+        let registry = BlockStateRegistry::new();
         let first = CollisionShapeTable::from_registry(&registry).unwrap();
         let second = CollisionShapeTable::from_registry(&registry).unwrap();
         assert_eq!(first.revision(), second.revision());
@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn borrowed_snapshot_distinguishes_air_missing_unloaded_and_out_of_dimension() {
         let bounds = DimensionBounds::new(-64, 320).unwrap();
-        let registry = registry_with_stone();
+        let registry = BlockStateRegistry::new();
         let region = region_with_stone(bounds, &registry);
         let shapes = CollisionShapeTable::from_registry(&registry).unwrap();
         let unloaded = std::collections::BTreeSet::from([[8, 0]]);
@@ -631,8 +631,8 @@ mod tests {
 
     #[test]
     fn registry_fingerprint_includes_sorted_block_tag_membership() {
-        let mut first = registry_with_stone();
-        let mut second = registry_with_stone();
+        let mut first = BlockStateRegistry::new();
+        let mut second = BlockStateRegistry::new();
         first
             .register_block_tag(
                 NamespacedId::parse("minecraft:dirt").unwrap(),
@@ -669,7 +669,7 @@ mod tests {
     #[test]
     fn bounded_walk_visits_each_cell_without_cloning_states() {
         let bounds = DimensionBounds::new(0, 16).unwrap();
-        let registry = registry_with_stone();
+        let registry = BlockStateRegistry::new();
         let region = region_with_stone(bounds, &registry);
         let shapes = CollisionShapeTable::from_registry(&registry).unwrap();
         let unloaded = std::collections::BTreeSet::new();
