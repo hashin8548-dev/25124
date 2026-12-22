@@ -1360,6 +1360,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_capability_data_defaults_to_no_support_faces() {
+        let mut legacy_value = serde_json::to_value(BlockCapabilities::full_cube()).unwrap();
+        legacy_value
+            .as_object_mut()
+            .expect("block capabilities serialize as an object")
+            .remove("support_faces");
+
+        let legacy: BlockCapabilities = serde_json::from_value(legacy_value).unwrap();
+        assert!(
+            legacy.support_faces.full_faces.is_empty(),
+            "legacy definitions must not inherit support faces from their collision or full-cube constructor"
+        );
+        assert!(
+            BlockCapabilities::full_cube().support_faces.is_full_cube(),
+            "new full-cube definitions explicitly declare all six support faces"
+        );
+    }
+
+    #[test]
     fn empty_or_unbounded_collision_and_selection_shapes_are_rejected() {
         assert!(
             CollisionShape::Boxes { boxes: Vec::new() }
