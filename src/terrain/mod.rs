@@ -1737,7 +1737,7 @@ fn execute_neighbor_plant_support_event(
                             "support block '{}' at {:?} has no registered definition",
                             support_state.block_id, support_position
                         ))?;
-                    support_rule.is_satisfied_by(&support_state, support_definition)?
+                    support_rule.is_satisfied_by(&support_state, support_definition, source_epoch.registry())?
                 }
             }
         }
