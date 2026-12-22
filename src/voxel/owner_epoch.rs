@@ -6,8 +6,8 @@ use std::{
 use super::{
     block_chunk_address, BlockCapabilities, BlockPosition, BlockRayHit, BlockStateKey, BlockStateRegistry,
     CollisionShapeTable, VoxelChunk, VoxelChunkEventFeed, VoxelChunkLifecycleKind,
-    BlockBehaviorTrigger, BlockBehaviorWrite, VoxelChunkRegion, VoxelCollisionSnapshot,
-    VoxelEditLedger, snapshot::fingerprint_registry,
+    BlockBehaviorTrigger, BlockBehaviorWrite, BlockSupportRule, VoxelChunkRegion,
+    VoxelCollisionSnapshot, VoxelEditLedger, snapshot::fingerprint_registry,
 };
 
 pub const VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT: usize = 4096;
@@ -226,6 +226,71 @@ pub struct VoxelEditCommitResult {
     pub owner_event_sequence: u64,
     pub chunk_event_sequence: u64,
     pub edit_ledger_revision: u64,
+}
+
+fn validate_placement_support(
+    epoch: &VoxelWorldEpoch,
+    destination: BlockPosition,
+    placed_state: &BlockStateKey,
+    support_rule: &BlockSupportRule,
+) -> Result<(), String> {
+    if support_rule.is_none() {
+        return Ok(());
+    }
+
+    let support_y = destination
+        .y
+        .checked_sub(1)
+        .ok_or_else(|| "placement support Y coordinate underflowed".to_owned())?;
+    let support_position = BlockPosition {
+        y: support_y,
+        ..destination
+    };
+    if !epoch.region.dimension_bounds.contains(support_position.y) {
+        return Err(format!(
+            "block {} at {:?} has no in-dimension support cell below",
+            placed_state.block_id, destination
+        ));
+    }
+
+    let address = block_chunk_address(support_position.x, support_position.z);
+    let support_chunk = [address.chunk_x, address.chunk_z];
+    if !epoch.is_chunk_loaded(support_chunk) {
+        return Err(format!(
+            "support cell {:?} is unavailable because source chunk {:?} is not loaded",
+            support_position, support_chunk
+        ));
+    }
+    let sampled = epoch
+        .region
+        .get_block_state(support_position)
+        .map_err(|error| format!("could not read support cell {support_position:?}: {error}"))?
+        .unwrap_or_else(BlockStateKey::air);
+    let support_state = epoch
+        .registry
+        .canonicalize(&sampled)
+        .map_err(|error| format!("support cell {support_position:?} is invalid: {error}"))?;
+    let support_definition = epoch
+        .registry
+        .definition(&support_state.block_id)
+        .ok_or_else(|| {
+            format!(
+                "support block '{}' at {:?} has no registered definition",
+                support_state.block_id, support_position
+            )
+        })?;
+    let satisfied = support_rule.is_satisfied_by(&support_state, support_definition)?;
+    if !satisfied {
+        return Err(format!(
+            "block {} at {:?} requires {:?} below, but found {} at {:?}",
+            placed_state.block_id,
+            destination,
+            support_rule,
+            support_state.block_id,
+            support_position
+        ));
+    }
+    Ok(())
 }
 
 impl VoxelWorldOwner {
@@ -529,6 +594,12 @@ impl VoxelWorldOwner {
             if !definition.capabilities.interactions.placeable {
                 return Err(format!("block {} is not placeable", state.block_id));
             }
+            validate_placement_support(
+                next,
+                destination,
+                &state,
+                &definition.capabilities.support,
+            )?;
             if !placement_guard(destination, &definition.capabilities) {
                 return Err(format!(
                     "voxel placement at {:?} would overlap the player collision volume",
@@ -729,6 +800,12 @@ impl VoxelWorldOwner {
         if !definition.capabilities.interactions.placeable {
             return Err(format!("block {} is not placeable", state.block_id));
         }
+        validate_placement_support(
+            destination_epoch,
+            destination,
+            &state,
+            &definition.capabilities.support,
+        )?;
         if !placement_guard(destination, &definition.capabilities) {
             return Err(format!(
                 "voxel placement at {:?} would overlap the player collision volume",
@@ -1767,6 +1844,91 @@ mod tests {
             breakable: true,
             placeable: true,
         }
+    }
+
+    #[test]
+    fn placement_support_is_checked_inside_the_owner_and_ledger_transaction() {
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition::full_cube("minecraft:stone").unwrap())
+            .unwrap();
+        let mut plant = BlockStateDefinition::full_cube("test:plant").unwrap();
+        plant.capabilities.support = BlockSupportRule::SolidFaceBelow;
+        plant.capabilities.behavior = super::super::BlockBehaviorHandler::PlantSupport {
+            support: BlockSupportRule::SolidFaceBelow,
+        };
+        registry.register(plant).unwrap();
+
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = VoxelWorldOwner::new(
+            "world-owner-test",
+            1,
+            region(),
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            BlockPosition { x: 0, y: 0, z: 0 },
+        )
+        .unwrap();
+        let initial = owner.read_epoch().unwrap();
+        let mut chunk = initial.region().source_chunk([0, 0]).unwrap().clone();
+        let support_position = BlockPosition { x: 0, y: 0, z: 0 };
+        chunk
+            .set_block_state_registered(
+                support_position,
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+                initial.registry(),
+            )
+            .unwrap();
+        let seeded = owner.publish_chunk(chunk, initial.world_revision()).unwrap();
+
+        let make_hit = |epoch: &VoxelWorldEpoch, face: crate::voxel::BlockFace| {
+            let chunk = epoch.region().source_chunk([0, 0]).unwrap();
+            BlockRayHit {
+                world_id: epoch.world_id().to_owned(),
+                world_revision: epoch.world_revision(),
+                owner_epoch_sequence: epoch.owner_epoch_sequence(),
+                source_chunk_coord: [0, 0],
+                chunk_revision: chunk.chunk_revision(),
+                position: support_position,
+                state: BlockStateKey::simple("minecraft:stone").unwrap(),
+                face: Some(face),
+                distance: 1.0,
+                point: [0.5, 1.0, 0.5],
+                breakable: true,
+                placeable: true,
+            }
+        };
+
+        let mut ledger = VoxelEditLedger::default();
+        let supported = owner
+            .place_target_with_ledger(
+                &make_hit(&seeded, crate::voxel::BlockFace::Up),
+                BlockStateKey::simple("test:plant").unwrap(),
+                &mut ledger,
+                |_, _| true,
+            )
+            .unwrap();
+        assert_eq!(
+            supported.position,
+            BlockPosition { x: 0, y: 1, z: 0 }
+        );
+        assert_eq!(supported.edit_ledger_revision, 1);
+
+        let unsupported_owner_epoch = owner.read_epoch().unwrap();
+        let rejected = owner
+            .place_target_with_ledger(
+                &make_hit(&unsupported_owner_epoch, crate::voxel::BlockFace::East),
+                BlockStateKey::simple("test:plant").unwrap(),
+                &mut ledger,
+                |_, _| true,
+            )
+            .unwrap_err();
+        assert!(rejected.contains("requires SolidFaceBelow"));
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), unsupported_owner_epoch.owner_epoch_sequence());
+        assert_eq!(after.edit_ledger_revision(), 1);
+        assert_eq!(ledger.revision_for_world("world-owner-test"), 1);
     }
 
     #[test]
