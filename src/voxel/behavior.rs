@@ -293,13 +293,13 @@ impl BlockSupportRule {
         matches!(self, Self::None)
     }
 
-    /// Resolves a support rule against one already-canonicalized block directly below the
-    /// candidate. Tag and attached-face rules stay fail-closed until their source registries and
-    /// orientation inputs are wired into the runtime.
+    /// Resolves a support rule against one canonical support state and its registered definition.
+    /// Tag membership is read from the same canonical block registry used to validate the state.
     pub fn is_satisfied_by(
         &self,
         support_state: &BlockStateKey,
         support_definition: &BlockStateDefinition,
+        registry: &BlockStateRegistry,
     ) -> Result<bool, String> {
         if support_state.block_id != support_definition.block_id {
             return Err(format!(
@@ -321,9 +321,9 @@ impl BlockSupportRule {
                 .support_faces
                 .supports_full_face(BlockFace::Up)),
             Self::BlockIds { ids } => Ok(ids.iter().any(|id| id == &support_state.block_id)),
-            Self::BlockTag { tag } => Err(format!(
-                "support block tag '{tag}' cannot be resolved because no canonical block-tag registry is installed"
-            )),
+            Self::BlockTag { tag } => {
+                registry.block_tag_contains(tag, &support_state.block_id)
+            },
             Self::AttachedFace => Err(
                 "attached-face support cannot be resolved without a source attachment-face input"
                     .to_owned(),
@@ -1597,34 +1597,48 @@ mod tests {
     fn support_rules_resolve_only_from_canonical_support_faces_and_ids() {
         let stone_state = state("minecraft:stone");
         let stone_definition = BlockStateDefinition::full_cube("minecraft:stone").unwrap();
-
-        assert!(BlockSupportRule::AnyBlockBelow
-            .is_satisfied_by(&stone_state, &stone_definition)
-            .unwrap());
-        assert!(BlockSupportRule::FullCubeBelow
-            .is_satisfied_by(&stone_state, &stone_definition)
-            .unwrap());
-        assert!(BlockSupportRule::SolidFaceBelow
-            .is_satisfied_by(&stone_state, &stone_definition)
-            .unwrap());
-
         let mut partial = BlockStateDefinition::full_cube("test:top_supported").unwrap();
         partial.capabilities.collision = super::super::CollisionShape::None;
-        partial.capabilities.support_faces.full_faces =
-            BTreeSet::from([BlockFace::Up]);
+        partial.capabilities.support_faces.full_faces = BTreeSet::from([BlockFace::Up]);
         let partial_state = state("test:top_supported");
-        assert!(BlockSupportRule::SolidFaceBelow
-            .is_satisfied_by(&partial_state, &partial)
-            .unwrap());
-        assert!(!BlockSupportRule::FullCubeBelow
-            .is_satisfied_by(&partial_state, &partial)
-            .unwrap());
-
         let mut collision_only = BlockStateDefinition::full_cube("test:collision_only").unwrap();
         collision_only.capabilities.support_faces = Default::default();
+
+        let mut registry = BlockStateRegistry::new();
+        registry.register(stone_definition.clone()).unwrap();
+        registry.register(partial.clone()).unwrap();
+        registry.register(collision_only.clone()).unwrap();
+        registry
+            .register_block_tag(
+                NamespacedId::parse("minecraft:dirt").unwrap(),
+                [
+                    "minecraft:dirt",
+                    "minecraft:grass_block",
+                    "minecraft:podzol",
+                ]
+                .into_iter()
+                .map(|id| NamespacedId::parse(id).unwrap()),
+            )
+            .unwrap();
+
+        assert!(BlockSupportRule::AnyBlockBelow
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap());
+        assert!(BlockSupportRule::FullCubeBelow
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap());
+        assert!(BlockSupportRule::SolidFaceBelow
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap());
+        assert!(BlockSupportRule::SolidFaceBelow
+            .is_satisfied_by(&partial_state, &partial, &registry)
+            .unwrap());
+        assert!(!BlockSupportRule::FullCubeBelow
+            .is_satisfied_by(&partial_state, &partial, &registry)
+            .unwrap());
         assert!(
             !BlockSupportRule::SolidFaceBelow
-                .is_satisfied_by(&state("test:collision_only"), &collision_only)
+                .is_satisfied_by(&state("test:collision_only"), &collision_only, &registry)
                 .unwrap(),
             "collision geometry must not implicitly grant block support"
         );
@@ -1632,25 +1646,32 @@ mod tests {
         assert!(BlockSupportRule::BlockIds {
             ids: vec![NamespacedId::parse("minecraft:stone").unwrap()],
         }
-        .is_satisfied_by(&stone_state, &stone_definition)
+        .is_satisfied_by(&stone_state, &stone_definition, &registry)
         .unwrap());
         assert!(!BlockSupportRule::BlockIds {
             ids: vec![NamespacedId::parse("minecraft:dirt").unwrap()],
         }
-        .is_satisfied_by(&stone_state, &stone_definition)
+        .is_satisfied_by(&stone_state, &stone_definition, &registry)
         .unwrap());
 
+        let dirt_tag = NamespacedId::parse("minecraft:dirt").unwrap();
+        assert!(
+            BlockSupportRule::BlockTag { tag: dirt_tag.clone() }
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap() == false,
+            "a known tag must resolve to its pinned membership"
+        );
         assert!(
             BlockSupportRule::BlockTag {
-                tag: NamespacedId::parse("minecraft:dirt").unwrap(),
+                tag: NamespacedId::parse("minecraft:unknown_tag").unwrap(),
             }
-            .is_satisfied_by(&stone_state, &stone_definition)
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
             .is_err(),
-            "tag support must not be guessed without a canonical tag registry"
+            "unknown tags must remain errors rather than empty membership"
         );
         assert!(
             BlockSupportRule::AttachedFace
-                .is_satisfied_by(&stone_state, &stone_definition)
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
                 .is_err(),
             "attached support must not be guessed without a source face input"
         );
@@ -1660,7 +1681,7 @@ mod tests {
             capabilities: super::super::BlockCapabilities::air(),
         };
         assert!(!BlockSupportRule::AnyBlockBelow
-            .is_satisfied_by(&BlockStateKey::air(), &air_definition)
+            .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
             .unwrap());
     }
 
