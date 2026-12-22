@@ -61,6 +61,15 @@ jobs:
       - name: Test canonical support-rule resolution
         run: cargo test --locked --profile ci --jobs 2 support_rules_resolve_only_from_canonical_support_faces_and_ids
 
+      - name: Test canonical block-tag registry
+        run: cargo test --locked --profile ci --jobs 2 block_tag_registry_is_canonical_data_driven_and_distinguishes_unknown_tags
+
+      - name: Test pinned dirt block-tag manifest
+        run: cargo test --locked --profile ci --jobs 2 pinned_dirt_block_tag_manifest_loads_from_versioned_data
+
+      - name: Test registry fingerprint includes block tags
+        run: cargo test --locked --profile ci --jobs 2 registry_fingerprint_includes_sorted_block_tag_membership
+
       - name: Test legacy support-face deserialization defaults
         run: cargo test --locked --profile ci --jobs 2 legacy_capability_data_defaults_to_no_support_faces
 
