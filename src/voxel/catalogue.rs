@@ -1836,7 +1836,51 @@ mod tests {
         }).to_string()
     }
 
-    #[test]
+        #[test]
+    fn pinned_dirt_block_tag_manifest_loads_from_versioned_data() {
+        let data_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+        let mut registry = BlockStateRegistry::new();
+        load_pinned_block_tags(&data_root, &mut registry).unwrap();
+
+        let dirt = NamespacedId::parse("minecraft:dirt").unwrap();
+        for member in [
+            "minecraft:dirt",
+            "minecraft:grass_block",
+            "minecraft:podzol",
+            "minecraft:coarse_dirt",
+            "minecraft:mycelium",
+            "minecraft:rooted_dirt",
+            "minecraft:moss_block",
+            "minecraft:mud",
+            "minecraft:muddy_mangrove_roots",
+        ] {
+            assert!(
+                registry
+                    .block_tag_contains(&dirt, &NamespacedId::parse(member).unwrap())
+                    .unwrap(),
+                "pinned dirt tag is missing {member}"
+            );
+        }
+        assert!(
+            !registry
+                .block_tag_contains(
+                    &dirt,
+                    &NamespacedId::parse("minecraft:granite").unwrap()
+                )
+                .unwrap()
+        );
+        assert!(
+            registry
+                .block_tag_contains(
+                    &NamespacedId::parse("minecraft:unknown_tag").unwrap(),
+                    &dirt
+                )
+                .is_err(),
+            "unknown block tags must fail closed"
+        );
+    }
+
+#[test]
     fn loader_rejects_capability_behavior_drift_from_catalogue_descriptor() {
         let (materials, assets) = project_context();
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
