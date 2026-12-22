@@ -1665,8 +1665,13 @@ mod tests {
                 .is_err(),
             "attached support must not be guessed without a source face input"
         );
+        let air_definition = BlockStateDefinition {
+            block_id: NamespacedId::parse("minecraft:air").unwrap(),
+            properties: BTreeMap::new(),
+            capabilities: super::super::BlockCapabilities::air(),
+        };
         assert!(!BlockSupportRule::AnyBlockBelow
-            .is_satisfied_by(&BlockStateKey::air(), &BlockStateDefinition::air())
+            .is_satisfied_by(&BlockStateKey::air(), &air_definition)
             .unwrap());
     }
 
