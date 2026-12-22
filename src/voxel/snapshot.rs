@@ -497,7 +497,7 @@ mod tests {
         BlockStateDefinition, DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelChunk,
     };
 
-    fn BlockStateRegistry::new() -> BlockStateRegistry {
+    fn registry_with_stone() -> BlockStateRegistry {
         let mut registry = BlockStateRegistry::new();
         registry
             .register(BlockStateDefinition::full_cube("minecraft:stone").unwrap())
