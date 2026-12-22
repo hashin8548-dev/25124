@@ -1655,11 +1655,20 @@ mod tests {
         .unwrap());
 
         let dirt_tag = NamespacedId::parse("minecraft:dirt").unwrap();
+        let grass_state = state("minecraft:grass_block");
+        let grass_definition = BlockStateDefinition::full_cube("minecraft:grass_block").unwrap();
+        registry.register(grass_definition.clone()).unwrap();
         assert!(
             BlockSupportRule::BlockTag { tag: dirt_tag.clone() }
+                .is_satisfied_by(&grass_state, &grass_definition, &registry)
+                .unwrap(),
+            "members of a known tag must satisfy the tag rule"
+        );
+        assert!(
+            !BlockSupportRule::BlockTag { tag: dirt_tag.clone() }
                 .is_satisfied_by(&stone_state, &stone_definition, &registry)
-                .unwrap() == false,
-            "a known tag must resolve to its pinned membership"
+                .unwrap(),
+            "non-members of a known tag must not satisfy the tag rule"
         );
         assert!(
             BlockSupportRule::BlockTag {
