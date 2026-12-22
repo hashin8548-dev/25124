@@ -279,7 +279,7 @@ fn validate_placement_support(
                 support_state.block_id, support_position
             )
         })?;
-    let satisfied = support_rule.is_satisfied_by(&support_state, support_definition)?;
+    let satisfied = support_rule.is_satisfied_by(&support_state, support_definition, epoch.registry())?;
     if !satisfied {
         return Err(format!(
             "block {} at {:?} requires {:?} below, but found {} at {:?}",
