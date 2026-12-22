@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "target": {
+    "minecraft_version": "1.19.2",
+    "client_jar_sha1": "055b30d860ead928cba3849ba920c88b6950b654"
+  },
+  "tags": [
+    {
+      "tag_id": "minecraft:dirt",
+      "members": [
+        "minecraft:dirt",
+        "minecraft:grass_block",
+        "minecraft:podzol",
+        "minecraft:coarse_dirt",
+        "minecraft:mycelium",
+        "minecraft:rooted_dirt",
+        "minecraft:moss_block",
+        "minecraft:mud",
+        "minecraft:muddy_mangrove_roots"
+      ],
+      "source": {
+        "repository": "InventivetalentDev/minecraft-assets",
+        "ref": "1.19.2",
+        "path": "data/minecraft/tags/blocks/dirt.json",
+        "git_blob_sha1": "a75db4a093fb1a08e190c879218a74a451707851"
+      }
+    }
+  ]
+}
