@@ -12,8 +12,7 @@ use crate::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorRegistry,
         BlockLightProperties, BlockMiningProperties, BlockStateDefinition, BlockStateRegistry,
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps, ModelGeometry,
-        NamespacedId,
-        RenderClass, StatePropertyDefinition,
+        NamespacedId, RenderClass, StatePropertyDefinition,
     },
 };
 
@@ -1545,6 +1544,8 @@ fn validate_exact_paths(
             block_id, handle
         ));
     }
+    // Missing authored albedo is permitted only when the project material explicitly
+    // declares a procedural alpha silhouette; named auxiliary maps remain mandatory.
     for (map_name, path) in [
         ("albedo", Some(albedo)),
         ("normal", normal),
