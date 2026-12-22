@@ -27,10 +27,13 @@ use crate::{
     grid::GridSpec,
     liquid::{CollisionSnapshotGpuConsumer, CollisionSnapshotOwner},
     voxel::{
+        evaluate_block_behavior, derive_neighbor_update_requests_from_snapshots,
+        BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorOwnerScope, BlockBehaviorTrigger,
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
-        CollisionShape, CollisionShapeTable, FaceTextureMaps, SOURCE_CHUNK_EDGE,
-        SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox, VoxelChunkEventFeed,
-        VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner, block_chunk_address, raycast_blocks,
+        BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
+        SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox,
+        VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
+        block_chunk_address, raycast_blocks,
     },
     world::{WorldOrigin, WorldSpawnCoordinator},
 };
@@ -1537,6 +1540,7 @@ impl Plugin for TerrainPlugin {
                     stream_terrain_chunks,
                     sync_voxel_chunk_read_views,
                     rebuild_voxel_region_snapshots,
+                    process_voxel_block_behaviors,
                     update_voxel_interaction_target,
                     handle_voxel_interaction_input,
                     sync_voxel_hotbar_hud,
@@ -1548,6 +1552,245 @@ impl Plugin for TerrainPlugin {
                     .after(crate::blocks::BlockUpdateSet)
                     .in_set(TerrainStreamingUpdateSet),
             );
+    }
+}
+
+/// Advance owner-scoped neighbor behavior using only coherent canonical owner snapshots.
+///
+/// The owner epoch sequence is used as a causal ordering token for immediate neighbor updates,
+/// not as a simulated game tick. Random/scheduled ticks remain disabled until the runtime has an
+/// authoritative source clock and source-defined RNG inputs.
+fn process_voxel_block_behaviors(
+    config: Res<RuntimeConfig>,
+    catalogue_runtime: Res<VoxelCatalogueRuntime>,
+    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
+    mut scheduler: ResMut<crate::voxel::BlockBehaviorScheduler>,
+    mut owner_event_cursor: ResMut<crate::voxel::BlockBehaviorOwnerEventCursor>,
+    mut ledger: ResMut<VoxelEditLedger>,
+) {
+    let Some(catalogue) = catalogue_runtime.catalogue.as_ref() else {
+        return;
+    };
+    let behavior_registry = &catalogue.behavior_registry;
+    let world_id = config.world.id.as_str();
+    let region_origins = owner_runtime.by_region.keys().copied().collect::<Vec<_>>();
+
+    for region_origin in region_origins {
+        let scope = match BlockBehaviorOwnerScope::new(world_id, region_origin) {
+            Ok(scope) => scope,
+            Err(error) => {
+                error!("Invalid voxel behavior owner scope {region_origin:?}: {error}");
+                continue;
+            }
+        };
+        let (source_epoch, neighborhood) =
+            match owner_runtime.capture_behavior_neighborhood_snapshot_set(&ledger, &scope) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    // A missing/stale cardinal owner is unavailable data, not air. Leave the
+                    // history cursor and pending work untouched so the next frame can retry.
+                    warn!(
+                        "Voxel behavior owner {:?} is waiting for a coherent source/cardinal snapshot: {error}",
+                        region_origin
+                    );
+                    continue;
+                }
+            };
+        let causal_tick = source_epoch.owner_epoch_sequence();
+        let derived = owner_event_cursor.ingest_owner_epoch(
+            &mut scheduler,
+            &scope,
+            &source_epoch,
+            causal_tick,
+            |events, current_tick| {
+                derive_neighbor_update_requests_from_snapshots(
+                    &scope,
+                    events,
+                    current_tick,
+                    behavior_registry,
+                    &source_epoch,
+                    &neighborhood,
+                )
+            },
+        );
+        if let Err(error) = derived {
+            // In particular, event-history eviction and unavailable cross-region samples are
+            // not silently skipped. The cursor remains at its last successfully ingested epoch.
+            warn!(
+                "Voxel behavior event ingestion for owner {:?} was deferred: {error}",
+                region_origin
+            );
+            continue;
+        }
+
+        // One event per owner per frame keeps every write-set tied to the same immutable epoch.
+        // Owner publication may invalidate the other queued events, which are revalidated on the
+        // next frame before they can mutate canonical state.
+        let due = match scheduler.due_batch(&scope, causal_tick, 1) {
+            Ok(events) => events,
+            Err(error) => {
+                warn!("Could not read due voxel behavior events for {:?}: {error}", region_origin);
+                continue;
+            }
+        };
+        let Some(event) = due.first() else {
+            continue;
+        };
+        if event.trigger != BlockBehaviorTrigger::NeighborUpdate {
+            // This system intentionally owns only immediate neighbor updates. Random and
+            // scheduled ticks need a separate authoritative clock/RNG and are not acknowledged.
+            continue;
+        }
+
+        let state = match neighborhood.sample_neighborhood(event.position) {
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(state)) => state,
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension) => {
+                if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
+                    warn!("Could not retire out-of-dimension behavior event: {error}");
+                }
+                continue;
+            }
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable) => {
+                continue;
+            }
+            Err(error) => {
+                warn!("Could not revalidate behavior event at {:?}: {error}", event.position);
+                continue;
+            }
+        };
+        if state != event.expected_state {
+            if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
+                warn!("Could not retire stale behavior event {}: {error}", event.sequence);
+            }
+            continue;
+        }
+
+        let Some(definition) = behavior_registry.registerable_definition(&state.block_id) else {
+            if let Err(error) = scheduler.acknowledge_noop(&scope, causal_tick, &due) {
+                warn!("Could not retire non-registerable behavior event {}: {error}", event.sequence);
+            }
+            continue;
+        };
+        let support_rule = match &definition.handler {
+            BlockBehaviorHandler::PlantSupport { support } => support,
+            BlockBehaviorHandler::Composite { handlers } if handlers.len() == 1 => {
+                match &handlers[0] {
+                    BlockBehaviorHandler::PlantSupport { support } => support,
+                    _ => {
+                        warn!(
+                            "Voxel behavior event {} uses an unsupported composite neighbor handler; retaining it",
+                            event.sequence
+                        );
+                        continue;
+                    }
+                }
+            }
+            _ => {
+                // Leaf-distance and other neighbor handlers require their own source-exact
+                // neighborhood reducers. Do not run them with fabricated/default input values.
+                warn!(
+                    "Voxel behavior event {} uses an unimplemented neighbor reducer; retaining it",
+                    event.sequence
+                );
+                continue;
+            }
+        };
+
+        let support_position = match event.position.y.checked_sub(1) {
+            Some(y) => BlockPosition { y, ..event.position },
+            None => {
+                let mut input = BlockBehaviorInput::new(
+                    event.trigger,
+                    event.position,
+                    state.clone(),
+                );
+                input.support_satisfied = Some(false);
+                let writes = match evaluate_block_behavior(&definition.handler, &input) {
+                    Ok(writes) => writes,
+                    Err(error) => {
+                        warn!("Voxel plant-support behavior {} failed: {error}", event.sequence);
+                        continue;
+                    }
+                };
+                if let Err(error) = scheduler.commit_evaluated_batch(
+                    &scope,
+                    causal_tick,
+                    &due,
+                    &writes,
+                    owner_runtime.by_region[&region_origin].as_ref(),
+                    world_id,
+                    source_epoch.world_revision(),
+                    source_epoch.owner_epoch_sequence(),
+                    &mut ledger,
+                ) {
+                    warn!("Voxel plant-support behavior {} did not commit: {error}", event.sequence);
+                }
+                continue;
+            }
+        };
+
+        let support_satisfied = match neighborhood.sample_neighborhood(support_position) {
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension) => false,
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(support_state)) => {
+                let Some(support_definition) =
+                    source_epoch.registry().definition(&support_state.block_id)
+                else {
+                    warn!(
+                        "Voxel plant-support behavior {} has no registered support definition for {}",
+                        event.sequence, support_state.block_id
+                    );
+                    continue;
+                };
+                match support_rule.is_satisfied_by(&support_state, support_definition) {
+                    Ok(satisfied) => satisfied,
+                    Err(error) => {
+                        warn!(
+                            "Voxel plant-support behavior {} cannot resolve its source support rule: {error}",
+                            event.sequence
+                        );
+                        continue;
+                    }
+                }
+            }
+            Ok(crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable) => continue,
+            Err(error) => {
+                warn!(
+                    "Could not sample support cell {:?} for behavior {}: {error}",
+                    support_position, event.sequence
+                );
+                continue;
+            }
+        };
+
+        let mut input = BlockBehaviorInput::new(event.trigger, event.position, state);
+        input.support_satisfied = Some(support_satisfied);
+        let writes = match evaluate_block_behavior(&definition.handler, &input) {
+            Ok(writes) => writes,
+            Err(error) => {
+                warn!("Voxel plant-support behavior {} failed: {error}", event.sequence);
+                continue;
+            }
+        };
+        let owner = match owner_runtime.by_region.get(&region_origin) {
+            Some(owner) => owner.as_ref(),
+            None => continue,
+        };
+        if let Err(error) = scheduler.commit_evaluated_batch(
+            &scope,
+            causal_tick,
+            &due,
+            &writes,
+            owner,
+            world_id,
+            source_epoch.world_revision(),
+            source_epoch.owner_epoch_sequence(),
+            &mut ledger,
+        ) {
+            warn!(
+                "Voxel plant-support behavior {} did not commit: {error}",
+                event.sequence
+            );
+        }
     }
 }
 
