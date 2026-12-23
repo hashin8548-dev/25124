@@ -2250,8 +2250,8 @@ mod tests {
             .expect("unresolved Dandelion descriptor must validate in the test registry");
 
         let dimension = DimensionBounds::new(-64, 320).unwrap();
-        let dirt_position = position(0, 0, 0);
-        let flower_position = position(0, 1, 0);
+        let dirt_position = position(8, 0, 8);
+        let flower_position = position(8, 1, 8);
         let mut chunks = (0..8)
             .flat_map(|z| {
                 (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap())
@@ -2276,7 +2276,7 @@ mod tests {
             registry,
             shape_table,
             BTreeSet::new(),
-            position(0, 0, 0),
+            position(8, 0, 8),
         )
         .unwrap();
         let initial_epoch = owner.read_epoch().unwrap();
@@ -2294,7 +2294,7 @@ mod tests {
             state: state("minecraft:dirt"),
             face: Some(BlockFace::Up),
             distance: 1.0,
-            point: [0.5, 0.0, 0.5],
+            point: [8.5, 0.0, 8.5],
             breakable: true,
             placeable: true,
         };
