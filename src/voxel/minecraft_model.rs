@@ -6,7 +6,10 @@
 //! Parent inheritance is resolved over already-loaded documents; file loading and renderer
 //! material binding remain separate stages.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use serde::Deserialize;
 
@@ -158,11 +161,6 @@ impl MinecraftModelElement {
                 ));
             }
         }
-        if self.faces.is_empty() {
-            return Err(format!(
-                "Minecraft model element {element_index} must contain at least one face"
-            ));
-        }
         if let Some(rotation) = &self.rotation {
             rotation.validate(element_index)?;
         }
@@ -268,6 +266,10 @@ pub enum TextureReferenceFailure {
 
 /// Maximum number of model documents accepted in one parent chain.
 pub const MAX_MINECRAFT_MODEL_PARENT_DEPTH: usize = 64;
+/// Maximum ordered resource roots accepted from a caller.
+pub const MAX_MINECRAFT_RESOURCE_ROOTS: usize = 32;
+/// Maximum UTF-8 JSON size accepted for an individual model document.
+pub const MAX_MINECRAFT_MODEL_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A model after its parent chain has been resolved.
 ///
@@ -289,6 +291,26 @@ impl ResolvedMinecraftBlockModel {
     ) -> TextureReferenceResolution {
         resolve_texture_reference_in_map(&self.texture_variables, reference)
     }
+
+    /// Resolve a face texture reference to a canonical resource identifier.
+    ///
+    /// Unresolved variables and malformed resource identifiers are returned as errors; no
+    /// neighboring block texture or procedural fallback is guessed.
+    pub fn resolve_texture_id(&self, reference: &str) -> Result<NamespacedId, String> {
+        match self.resolve_texture_reference(reference) {
+            TextureReferenceResolution::Resolved { texture_path, .. } => {
+                parse_minecraft_resource_identifier(&texture_path)
+            }
+            TextureReferenceResolution::Unresolved {
+                original_reference,
+                variable_chain,
+                reason,
+            } => Err(format!(
+                "texture reference '{original_reference}' is unresolved after variables [{}]: {reason:?}",
+                variable_chain.join(" -> ")
+            )),
+        }
+    }
 }
 
 /// A bounded collection of parsed model documents keyed by canonical resource identifier.
@@ -298,6 +320,166 @@ impl ResolvedMinecraftBlockModel {
 #[derive(Clone, Debug, Default)]
 pub struct MinecraftModelSet {
     models: BTreeMap<NamespacedId, MinecraftBlockModel>,
+}
+
+/// Ordered Minecraft resource-pack roots.
+///
+/// Each root is the directory containing namespace directories, for example
+/// `<pack>/assets`; model files are read from `<root>/<namespace>/models/<path>.json`.
+/// Earlier roots have higher priority. Canonical paths are retained so symlink escapes
+/// can be rejected before any resource is returned.
+#[derive(Clone, Debug)]
+pub struct MinecraftResourcePackStack {
+    roots: Vec<PathBuf>,
+}
+
+impl MinecraftResourcePackStack {
+    pub fn new(
+        roots: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Self, String> {
+        let mut canonical_roots = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for root in roots {
+            if canonical_roots.len() >= MAX_MINECRAFT_RESOURCE_ROOTS {
+                return Err(format!(
+                    "Minecraft resource-pack stack exceeds the {MAX_MINECRAFT_RESOURCE_ROOTS}-root limit"
+                ));
+            }
+            let canonical = std::fs::canonicalize(&root).map_err(|error| {
+                format!(
+                    "could not canonicalize Minecraft resource root '{}': {error}",
+                    root.display()
+                )
+            })?;
+            if !canonical.is_dir() {
+                return Err(format!(
+                    "Minecraft resource root '{}' is not a directory",
+                    canonical.display()
+                ));
+            }
+            if seen.insert(canonical.clone()) {
+                canonical_roots.push(canonical);
+            }
+        }
+
+        if canonical_roots.is_empty() {
+            return Err("Minecraft resource-pack stack must contain at least one root".to_owned());
+        }
+
+        Ok(Self { roots: canonical_roots })
+    }
+
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Resolve and read a model JSON document using the configured pack priority.
+    ///
+    /// A present but invalid, unreadable, oversized or symlink-escaping file is an error;
+    /// the resolver never silently falls through to a lower-priority pack in those cases.
+    pub fn read_model_json(
+        &self,
+        id: &NamespacedId,
+    ) -> Result<Option<String>, String> {
+        let Some(path) = self.resolve_resource_file(id, "models", "json", Some(MAX_MINECRAFT_MODEL_JSON_BYTES))? else {
+            return Ok(None);
+        };
+        let source = std::fs::read_to_string(&path).map_err(|error| {
+            format!(
+                "could not read Minecraft model resource '{}' from '{}': {error}",
+                id,
+                path.display()
+            )
+        })?;
+        Ok(Some(source))
+    }
+
+    /// Resolve a texture resource to its existing canonical PNG file path.
+    ///
+    /// This only locates the file. Image decoding, color-space selection, GPU handle creation
+    /// and material ownership remain in the renderer/asset-loading layer.
+    pub fn resolve_texture_file(
+        &self,
+        id: &NamespacedId,
+    ) -> Result<Option<PathBuf>, String> {
+        self.resolve_resource_file(id, "textures", "png", None)
+    }
+
+    /// Load the requested model and every parent document through this ordered pack stack.
+    pub fn load_model_set(
+        &self,
+        root_id: &NamespacedId,
+    ) -> Result<MinecraftModelSet, String> {
+        MinecraftModelSet::load_with(root_id, |id| self.read_model_json(id))
+    }
+
+    fn resolve_resource_file(
+        &self,
+        id: &NamespacedId,
+        directory: &str,
+        extension: &str,
+        maximum_bytes: Option<u64>,
+    ) -> Result<Option<PathBuf>, String> {
+        let relative = PathBuf::from(id.namespace())
+            .join(directory)
+            .join(format!("{}.{}", id.path(), extension));
+
+        for root in &self.roots {
+            let candidate = root.join(&relative);
+            match std::fs::symlink_metadata(&candidate) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "could not inspect Minecraft resource '{}': {error}",
+                        candidate.display()
+                    ));
+                }
+            }
+
+            let canonical = std::fs::canonicalize(&candidate).map_err(|error| {
+                format!(
+                    "could not canonicalize Minecraft resource '{}': {error}",
+                    candidate.display()
+                )
+            })?;
+            if !canonical.starts_with(root) {
+                return Err(format!(
+                    "Minecraft resource '{}' resolves outside configured resource root '{}'",
+                    candidate.display(),
+                    root.display()
+                ));
+            }
+
+            let metadata = std::fs::metadata(&canonical).map_err(|error| {
+                format!(
+                    "could not inspect canonical Minecraft resource '{}': {error}",
+                    canonical.display()
+                )
+            })?;
+            if !metadata.is_file() {
+                return Err(format!(
+                    "Minecraft resource '{}' is not a regular file",
+                    canonical.display()
+                ));
+            }
+            if let Some(maximum_bytes) = maximum_bytes
+                && metadata.len() > maximum_bytes
+            {
+                return Err(format!(
+                    "Minecraft model resource '{}' is {} bytes; the limit is {} bytes",
+                    canonical.display(),
+                    metadata.len(),
+                    maximum_bytes
+                ));
+            }
+
+            return Ok(Some(canonical));
+        }
+
+        Ok(None)
+    }
 }
 
 impl MinecraftModelSet {
@@ -451,6 +633,12 @@ impl MinecraftModelSet {
 }
 
 fn parse_minecraft_model_identifier(value: &str) -> Result<NamespacedId, String> {
+    parse_minecraft_resource_identifier(value)
+}
+
+/// Parse a Minecraft model/texture resource location, defaulting an omitted namespace to
+/// `minecraft`. The validated NamespacedId prevents traversal and malformed resource paths.
+pub fn parse_minecraft_resource_identifier(value: &str) -> Result<NamespacedId, String> {
     if value.contains(':') {
         NamespacedId::parse(value)
     } else {
@@ -521,11 +709,42 @@ mod tests {
         MinecraftBlockModel, MinecraftElementRotationAxis, MinecraftModelFace,
         MinecraftModelElement, MinecraftModelFaceData, MinecraftModelSet,
         ResolvedMinecraftBlockModel, TextureReferenceFailure, TextureReferenceResolution,
+        MinecraftResourcePackStack, parse_minecraft_resource_identifier,
+        MAX_MINECRAFT_MODEL_JSON_BYTES, MAX_MINECRAFT_RESOURCE_ROOTS,
     };
     use crate::voxel::NamespacedId;
 
     fn model_id(value: &str) -> NamespacedId {
         NamespacedId::parse(value).unwrap()
+    }
+
+    struct TestResourceRoot(std::path::PathBuf);
+
+    impl TestResourceRoot {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "25124-minecraft-model-{label}-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, relative: &str, contents: &str) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+    }
+
+    impl Drop for TestResourceRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn simple_element(texture: &str) -> MinecraftModelElement {
@@ -675,6 +894,154 @@ mod tests {
 
         assert!(inherited.elements.is_none());
         assert_eq!(explicitly_empty.elements, Some(Vec::new()));
+    }
+
+    #[test]
+    fn resource_pack_stack_uses_first_matching_model_by_configured_priority() {
+        let high = TestResourceRoot::new("high-priority");
+        let low = TestResourceRoot::new("low-priority");
+        high.write(
+            "minecraft/models/block/flower.json",
+            r#"{"elements":[],"textures":{"layer":"minecraft:block/high"}}"#,
+        );
+        low.write(
+            "minecraft/models/block/flower.json",
+            r#"{"elements":[],"textures":{"layer":"minecraft:block/low"}}"#,
+        );
+
+        let stack = MinecraftResourcePackStack::new([high.0.clone(), low.0.clone()]).unwrap();
+        let source = stack.read_model_json(&model_id("minecraft:block/flower")).unwrap().unwrap();
+        let model = MinecraftBlockModel::parse(&source).unwrap();
+        assert_eq!(
+            model.textures.get("layer").map(String::as_str),
+            Some("minecraft:block/high")
+        );
+    }
+
+    #[test]
+    fn resource_pack_stack_loads_parent_models_through_the_same_priority_rules() {
+        let root = TestResourceRoot::new("parent-chain");
+        root.write(
+            "owner/models/block/flower.json",
+            r##"{"parent":"base:block/cross","textures":{"petal":"owner:block/petal"}}"##,
+        );
+        root.write(
+            "base/models/block/cross.json",
+            r##"{"elements":[{"from":[0,0,8],"to":[16,16,8],"faces":{"north":{"texture":"#petal"}}}],"textures":{"petal":"base:block/default_petal"}}"##,
+        );
+        let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+        let models = stack.load_model_set(&model_id("owner:block/flower")).unwrap();
+        let resolved = models.resolve(&model_id("owner:block/flower")).unwrap();
+
+        assert_eq!(resolved.elements.len(), 1);
+        assert_eq!(
+            resolved.resolve_texture_id("#petal").unwrap(),
+            model_id("owner:block/petal")
+        );
+        assert_eq!(
+            stack.resolve_texture_file(&model_id("owner:block/petal")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn resource_pack_stack_resolves_texture_png_under_namespace_texture_directory() {
+        let root = TestResourceRoot::new("texture-file");
+        root.write(
+            "owner/textures/block/petal.png",
+            "not decoded here; path lookup only",
+        );
+        let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+        let resolved = stack
+            .resolve_texture_file(&model_id("owner:block/petal"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(root.0.join("owner/textures/block/petal.png")).unwrap()
+        );
+    }
+
+    #[test]
+    fn resource_pack_stack_returns_none_for_a_missing_resource() {
+        let root = TestResourceRoot::new("missing");
+        let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+        assert!(
+            stack
+                .read_model_json(&model_id("minecraft:block/not_present"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn resource_pack_stack_rejects_symlink_escape_from_a_root() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let root = TestResourceRoot::new("symlink-root");
+            let outside = TestResourceRoot::new("symlink-outside");
+            outside.write("escape.json", r#"{"elements":[]}"#);
+            let candidate = root.0.join("minecraft/models/block/escape.json");
+            std::fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+            symlink(outside.0.join("escape.json"), &candidate).unwrap();
+
+            let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+            let error = stack
+                .read_model_json(&model_id("minecraft:block/escape"))
+                .unwrap_err();
+            assert!(error.contains("resolves outside configured resource root"));
+        }
+    }
+
+    #[test]
+    fn resource_pack_stack_rejects_oversized_model_documents() {
+        let root = TestResourceRoot::new("oversized");
+        let candidate = root.0.join("minecraft/models/block/large.json");
+        std::fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+        let oversized = vec![b' '; (MAX_MINECRAFT_MODEL_JSON_BYTES + 1) as usize];
+        std::fs::write(candidate, oversized).unwrap();
+
+        let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+        let error = stack
+            .read_model_json(&model_id("minecraft:block/large"))
+            .unwrap_err();
+        assert!(error.contains("the limit is"));
+    }
+
+    #[test]
+    fn resource_pack_stack_enforces_the_root_count_limit() {
+        let roots = (0..=MAX_MINECRAFT_RESOURCE_ROOTS)
+            .map(|index| TestResourceRoot::new(&format!("root-{index}")))
+            .collect::<Vec<_>>();
+        let paths = roots
+            .iter()
+            .map(|root| root.0.clone())
+            .collect::<Vec<_>>();
+        let error = MinecraftResourcePackStack::new(paths).unwrap_err();
+        assert!(error.contains("root limit"));
+        drop(roots);
+    }
+
+    #[test]
+    fn texture_resource_ids_default_namespace_and_reject_traversal() {
+        assert_eq!(
+            parse_minecraft_resource_identifier("block/poppy").unwrap(),
+            model_id("minecraft:block/poppy")
+        );
+        assert_eq!(
+            parse_minecraft_resource_identifier("owner:block/poppy").unwrap(),
+            model_id("owner:block/poppy")
+        );
+        assert!(parse_minecraft_resource_identifier("../poppy").is_err());
+        let model = ResolvedMinecraftBlockModel {
+            root_id: model_id("owner:block/poppy"),
+            parent_chain: vec![model_id("owner:block/poppy")],
+            elements: Vec::new(),
+            texture_variables: BTreeMap::new(),
+        };
+        assert!(model.resolve_texture_id("#missing").unwrap_err().contains("unresolved"));
     }
 
     #[test]
@@ -1017,6 +1384,15 @@ mod tests {
     }
 
     #[test]
+    fn allows_elements_with_no_visible_faces_without_inventing_geometry() {
+        let model = MinecraftBlockModel::parse(
+            r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(model.elements.unwrap().len(), 1);
+    }
+
+    #[test]
     fn rejects_non_finite_or_inverted_model_geometry() {
         let inverted = r##"{
             "elements":[{
@@ -1040,18 +1416,6 @@ mod tests {
             MinecraftBlockModel::parse(outside_vanilla_bounds)
                 .unwrap_err()
                 .contains("outside the allowed [-16, 32] range")
-        );
-
-        let empty_faces = r##"{
-            "elements":[{
-                "from":[0,0,0],"to":[16,16,16],
-                "faces":{}
-            }]
-        }"##;
-        assert!(
-            MinecraftBlockModel::parse(empty_faces)
-                .unwrap_err()
-                .contains("must contain at least one face")
         );
 
         let non_finite_uv = r##"{

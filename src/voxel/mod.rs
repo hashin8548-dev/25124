@@ -85,7 +85,9 @@ pub use minecraft_model::{
     MinecraftBlockModel, MinecraftElementRotation, MinecraftElementRotationAxis,
     MinecraftModelElement, MinecraftModelFace, MinecraftModelFaceData, MinecraftModelSet,
     ResolvedMinecraftBlockModel, TextureReferenceFailure, TextureReferenceResolution,
-    MAX_MINECRAFT_MODEL_PARENT_DEPTH,
+    MinecraftResourcePackStack, parse_minecraft_resource_identifier,
+    MAX_MINECRAFT_MODEL_PARENT_DEPTH, MAX_MINECRAFT_MODEL_JSON_BYTES,
+    MAX_MINECRAFT_RESOURCE_ROOTS,
 };
 pub use minecraft_model_geometry::{MinecraftModelQuad, MinecraftModelVertex};
 pub use interface::{
