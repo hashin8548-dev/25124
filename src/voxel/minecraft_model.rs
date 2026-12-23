@@ -356,7 +356,7 @@ impl MinecraftResourcePackStack {
     pub fn new_with_namespace_roots(
         roots: impl IntoIterator<Item = (String, PathBuf)>,
     ) -> Result<Self, String> {
-        Self::from_roots(roots.into_iter().map(|(namespace, path)| (Some(namespace, path))))
+        Self::from_roots(roots.into_iter().map(|(namespace, path)| (Some(namespace), path)))
     }
 
     fn from_roots(

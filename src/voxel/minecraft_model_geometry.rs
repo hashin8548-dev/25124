@@ -7,9 +7,10 @@
 use std::f32::consts::PI;
 
 use super::minecraft_model::{
-    MinecraftElementRotation, MinecraftElementRotationAxis, MinecraftModelFace,
-    ResolvedMinecraftBlockModel, TextureReferenceResolution,
+    parse_minecraft_resource_identifier, MinecraftElementRotation, MinecraftElementRotationAxis,
+    MinecraftModelFace, ResolvedMinecraftBlockModel, TextureReferenceResolution,
 };
+use super::NamespacedId;
 
 const MODEL_UNITS: f32 = 16.0;
 const DEGENERATE_NORMAL_EPSILON_SQUARED: f32 = 1.0e-20;
@@ -41,7 +42,63 @@ pub struct MinecraftModelQuad {
     pub texture: TextureReferenceResolution,
 }
 
+/// CPU-side material grouping for all model faces that resolve to the same albedo resource.
+///
+/// Batches are returned in namespaced-resource sort order; quad order within a batch preserves
+/// source element/face traversal. No image handle or material parameters are inferred here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinecraftModelMaterialBatch {
+    pub albedo_texture: NamespacedId,
+    pub quads: Vec<MinecraftModelQuad>,
+}
+
 impl ResolvedMinecraftBlockModel {
+    /// Expand faces and group them by their resolved albedo resource identifier.
+    ///
+    /// A model containing any unresolved face texture is rejected as a whole; this avoids
+    /// returning a partial model that would make missing source bindings visually disappear.
+    pub fn emit_material_batches(&self) -> Result<Vec<MinecraftModelMaterialBatch>, String> {
+        let mut grouped = std::collections::BTreeMap::<
+            NamespacedId,
+            Vec<MinecraftModelQuad>,
+        >::new();
+
+        for quad in self.emit_quads()? {
+            let texture_id = match &quad.texture {
+                TextureReferenceResolution::Resolved { texture_path, .. } => {
+                    parse_minecraft_resource_identifier(texture_path).map_err(|error| {
+                        format!(
+                            "Minecraft model element {} {:?} face has invalid texture resource '{}': {error}",
+                            quad.element_index, quad.face, texture_path
+                        )
+                    })?
+                }
+                TextureReferenceResolution::Unresolved {
+                    original_reference,
+                    variable_chain,
+                    reason,
+                } => {
+                    return Err(format!(
+                        "Minecraft model element {} {:?} face texture '{}' is unresolved after [{}]: {reason:?}",
+                        quad.element_index,
+                        quad.face,
+                        original_reference,
+                        variable_chain.join(" -> ")
+                    ));
+                }
+            };
+            grouped.entry(texture_id).or_default().push(quad);
+        }
+
+        Ok(grouped
+            .into_iter()
+            .map(|(albedo_texture, quads)| MinecraftModelMaterialBatch {
+                albedo_texture,
+                quads,
+            })
+            .collect())
+    }
+
     /// Expand all declared element faces without loading textures or applying block-state
     /// orientation. Degenerate faces remain represented rather than being discarded.
     pub fn emit_quads(&self) -> Result<Vec<MinecraftModelQuad>, String> {
@@ -494,6 +551,64 @@ mod tests {
         let quads = resolved(vec![element], BTreeMap::new()).emit_quads().unwrap();
         assert!(quads.iter().flat_map(|quad| quad.vertices).any(|v| v.position[0] < 0.0));
         assert!(quads.iter().flat_map(|quad| quad.vertices).any(|v| v.position[0] > 1.0));
+    }
+
+    #[test]
+    fn material_batches_group_same_albedo_and_keep_deterministic_resource_order() {
+        let mut element = cube_element();
+        element.faces.get_mut(&MinecraftModelFace::North).unwrap().texture =
+            "owner:block/petal".to_owned();
+        element.faces.get_mut(&MinecraftModelFace::East).unwrap().texture =
+            "owner:block/petal".to_owned();
+        element.faces.get_mut(&MinecraftModelFace::South).unwrap().texture =
+            "base:block/stem".to_owned();
+
+        let batches = resolved(vec![element], BTreeMap::new())
+            .emit_material_batches()
+            .unwrap();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].albedo_texture, NamespacedId::parse("base:block/stem").unwrap());
+        assert_eq!(batches[0].quads.len(), 1);
+        assert_eq!(batches[1].albedo_texture, NamespacedId::parse("owner:block/petal").unwrap());
+        assert_eq!(batches[1].quads.len(), 2);
+        assert_eq!(
+            batches[1].quads.iter().map(|quad| quad.face).collect::<Vec<_>>(),
+            vec![MinecraftModelFace::North, MinecraftModelFace::East]
+        );
+    }
+
+    #[test]
+    fn material_batching_fails_closed_for_unresolved_face_textures() {
+        let element = MinecraftModelElement {
+            from: [0.0, 0.0, 8.0],
+            to: [16.0, 16.0, 8.0],
+            rotation: None,
+            shade: true,
+            faces: [(MinecraftModelFace::North, face("#missing"))]
+                .into_iter()
+                .collect(),
+        };
+        let error = resolved(vec![element], BTreeMap::new())
+            .emit_material_batches()
+            .unwrap_err();
+        assert!(error.contains("element 0 North face texture '#missing' is unresolved"));
+    }
+
+    #[test]
+    fn material_batching_rejects_invalid_resolved_resource_identifiers() {
+        let element = MinecraftModelElement {
+            from: [0.0, 0.0, 8.0],
+            to: [16.0, 16.0, 8.0],
+            rotation: None,
+            shade: true,
+            faces: [(MinecraftModelFace::North, face("../private/petal"))]
+                .into_iter()
+                .collect(),
+        };
+        let error = resolved(vec![element], BTreeMap::new())
+            .emit_material_batches()
+            .unwrap_err();
+        assert!(error.contains("invalid texture resource '../private/petal'"));
     }
 
     #[test]

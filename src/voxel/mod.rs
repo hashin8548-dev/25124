@@ -89,7 +89,9 @@ pub use minecraft_model::{
     MAX_MINECRAFT_MODEL_PARENT_DEPTH, MAX_MINECRAFT_MODEL_JSON_BYTES,
     MAX_MINECRAFT_RESOURCE_ROOTS,
 };
-pub use minecraft_model_geometry::{MinecraftModelQuad, MinecraftModelVertex};
+pub use minecraft_model_geometry::{
+    MinecraftModelMaterialBatch, MinecraftModelQuad, MinecraftModelVertex,
+};
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
     VoxelChunkLifecycleKind, VoxelChunkLifecycleNotice, VoxelChunkNoticeBatch, VoxelChunkReadStore,
