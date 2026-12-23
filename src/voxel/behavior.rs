@@ -264,10 +264,51 @@ pub enum BlockSupportRule {
 }
 
 impl BlockSupportRule {
+    /// Maximum number of nested AnyOf nodes in one support predicate.
+    pub const MAX_ANY_OF_DEPTH: usize = 8;
+    /// Maximum alternatives allowed in any one AnyOf node.
+    pub const MAX_ANY_OF_BRANCHES: usize = 16;
+
     pub fn validate(
         &self,
-        _properties: &BTreeMap<String, StatePropertyDefinition>,
+        properties: &BTreeMap<String, StatePropertyDefinition>,
     ) -> Result<(), String> {
+        self.validate_at_depth(properties, 0)
+    }
+
+    fn validate_at_depth(
+        &self,
+        properties: &BTreeMap<String, StatePropertyDefinition>,
+        any_of_depth: usize,
+    ) -> Result<(), String> {
+        if let Self::AnyOf { rules } = self {
+            if any_of_depth >= Self::MAX_ANY_OF_DEPTH {
+                return Err(format!(
+                    "block support any-of nesting exceeds maximum depth {}",
+                    Self::MAX_ANY_OF_DEPTH
+                ));
+            }
+            if rules.is_empty() {
+                return Err("block support any-of rule must contain at least one rule".to_owned());
+            }
+            if rules.len() > Self::MAX_ANY_OF_BRANCHES {
+                return Err(format!(
+                    "block support any-of rule has {} branches; maximum is {}",
+                    rules.len(),
+                    Self::MAX_ANY_OF_BRANCHES
+                ));
+            }
+            for rule in rules {
+                if rule.is_none() {
+                    return Err(
+                        "block support any-of rule cannot contain the 'none' sentinel".to_owned(),
+                    );
+                }
+                rule.validate_at_depth(properties, any_of_depth + 1)?;
+            }
+            return Ok(());
+        }
+
         match self {
             Self::BlockIds { ids } => {
                 if ids.is_empty() {
@@ -287,19 +328,12 @@ impl BlockSupportRule {
                     return Err(format!("support block tag '{tag}' is non-canonical"));
                 }
             }
-            Self::AnyOf { rules } => {
-                if rules.is_empty() {
-                    return Err("block support any-of rule must contain at least one rule".to_owned());
-                }
-                for rule in rules {
-                    rule.validate(_properties)?;
-                }
-            }
             Self::None
             | Self::AnyBlockBelow
             | Self::FullCubeBelow
             | Self::SolidFaceBelow
             | Self::AttachedFace => {}
+            Self::AnyOf { .. } => unreachable!("AnyOf is handled before leaf validation"),
         }
         Ok(())
     }
@@ -315,6 +349,16 @@ impl BlockSupportRule {
         support_state: &BlockStateKey,
         support_definition: &BlockStateDefinition,
         registry: &BlockStateRegistry,
+    ) -> Result<bool, String> {
+        self.is_satisfied_by_at_depth(support_state, support_definition, registry, 0)
+    }
+
+    fn is_satisfied_by_at_depth(
+        &self,
+        support_state: &BlockStateKey,
+        support_definition: &BlockStateDefinition,
+        registry: &BlockStateRegistry,
+        any_of_depth: usize,
     ) -> Result<bool, String> {
         if support_state.block_id != support_definition.block_id {
             return Err(format!(
@@ -340,12 +384,37 @@ impl BlockSupportRule {
                 registry.block_tag_contains(tag, &support_state.block_id)
             },
             Self::AnyOf { rules } => {
+                if any_of_depth >= Self::MAX_ANY_OF_DEPTH {
+                    return Err(format!(
+                        "block support any-of nesting exceeds maximum depth {}",
+                        Self::MAX_ANY_OF_DEPTH
+                    ));
+                }
                 if rules.is_empty() {
                     return Err("block support any-of rule must contain at least one rule".to_owned());
                 }
+                if rules.len() > Self::MAX_ANY_OF_BRANCHES {
+                    return Err(format!(
+                        "block support any-of rule has {} branches; maximum is {}",
+                        rules.len(),
+                        Self::MAX_ANY_OF_BRANCHES
+                    ));
+                }
                 let mut satisfied = false;
                 for rule in rules {
-                    satisfied |= rule.is_satisfied_by(support_state, support_definition, registry)?;
+                    if rule.is_none() {
+                        return Err(
+                            "block support any-of rule cannot contain the 'none' sentinel".to_owned(),
+                        );
+                    }
+                    // Deliberately evaluate every branch so malformed or unknown predicates
+                    // cannot be hidden by an earlier successful alternative.
+                    satisfied |= rule.is_satisfied_by_at_depth(
+                        support_state,
+                        support_definition,
+                        registry,
+                        any_of_depth + 1,
+                    )?;
                 }
                 Ok(satisfied)
             }
@@ -356,7 +425,6 @@ impl BlockSupportRule {
         }
     }
 }
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockPersistenceProperties {
@@ -1761,6 +1829,71 @@ mod tests {
             .is_satisfied_by(&stone_state, &stone_definition, &registry)
             .is_err(),
             "a matching branch must not conceal an unknown tag in another branch"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![
+                    BlockSupportRule::None,
+                    BlockSupportRule::BlockTag {
+                        tag: dirt_tag.clone(),
+                    },
+                ],
+            }
+            .validate(&BTreeMap::new())
+            .is_err(),
+            "the 'none' sentinel must not make a disjunction unconditionally true"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![BlockSupportRule::None],
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .is_err(),
+            "runtime resolution must reject unvalidated 'none' branches too"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![BlockSupportRule::AnyBlockBelow; BlockSupportRule::MAX_ANY_OF_BRANCHES + 1],
+            }
+            .validate(&BTreeMap::new())
+            .is_err(),
+            "oversized disjunctions must be rejected"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![BlockSupportRule::AnyBlockBelow; BlockSupportRule::MAX_ANY_OF_BRANCHES + 1],
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .is_err(),
+            "runtime resolution must enforce the branch limit too"
+        );
+
+        let within_depth = (0..BlockSupportRule::MAX_ANY_OF_DEPTH)
+            .fold(BlockSupportRule::AnyBlockBelow, |rule, _| {
+                BlockSupportRule::AnyOf { rules: vec![rule] }
+            });
+        assert!(
+            within_depth.validate(&BTreeMap::new()).is_ok(),
+            "the documented maximum nesting depth must remain valid"
+        );
+        assert!(
+            within_depth
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap(),
+            "nested alternatives within the maximum depth must resolve"
+        );
+        let beyond_depth = BlockSupportRule::AnyOf {
+            rules: vec![within_depth.clone()],
+        };
+        assert!(
+            beyond_depth.validate(&BTreeMap::new()).is_err(),
+            "excessive nesting must be rejected before recursive traversal"
+        );
+        assert!(
+            beyond_depth
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .is_err(),
+            "runtime resolution must enforce the recursion limit too"
         );
 
         let air_definition = BlockStateDefinition {
