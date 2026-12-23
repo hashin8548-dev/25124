@@ -1163,7 +1163,7 @@ fn evaluate_leaf_distance(
                 .min()
                 .unwrap_or(maximum_distance)
                 .min(maximum_distance);
-            if target < distance {
+            if target != distance {
                 let next = with_property(&input.state, distance_property, target.to_string())?;
                 Ok(vec![BlockBehaviorWrite::new(
                     input.position,
@@ -1684,6 +1684,22 @@ mod tests {
         input.leaf_neighbor_distances = vec![Some(2)];
         let writes = evaluate_block_behavior(&handler, &input).unwrap();
         assert_eq!(writes[0].next_state.property("distance"), Some("3"));
+
+        input.state = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_leaves").unwrap(),
+            [
+                ("distance".to_owned(), "2".to_owned()),
+                ("persistent".to_owned(), "false".to_owned()),
+            ],
+        )
+        .unwrap();
+        input.leaf_neighbor_distances = vec![None; 6];
+        let writes = evaluate_block_behavior(&handler, &input).unwrap();
+        assert_eq!(
+            writes[0].next_state.property("distance"),
+            Some("7"),
+            "distance must increase again when the last supported neighbor disappears"
+        );
     }
 
     #[test]
