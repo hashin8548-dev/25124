@@ -234,3 +234,26 @@ test("source archive fingerprint mismatch is rejected before import", () => {
     cleanup(value);
   }
 });
+
+test("force replacement uses the validated plan and preserves the new destination bytes", () => {
+  const value = fixture();
+  try {
+    const destination = path.join(value.projectRoot, "assets/textures/block/poppy.png");
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, Buffer.from("old private map"));
+    const plan = buildVegetationAssetPlan({
+      archivePath: value.archivePath,
+      sourceTextureRoot: value.sourceTextureRoot,
+      projectRoot: value.projectRoot,
+      expectedArchiveSha256: value.expectedArchiveSha256,
+      force: true,
+    });
+    const poppy = plan.files.find(file => file.destination_path.endsWith("/poppy.png"));
+    assert.equal(poppy.status, "replace");
+    applyVegetationAssetPlan(plan, value.projectRoot);
+    assert.deepEqual(fs.readFileSync(destination), value.archiveMembers["assets/minecraft/textures/block/poppy.png"]);
+    assert.equal(fs.readdirSync(path.dirname(destination)).some(name => name.includes(".backup-")), false);
+  } finally {
+    cleanup(value);
+  }
+});
