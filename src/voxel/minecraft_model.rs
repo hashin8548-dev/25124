@@ -324,27 +324,57 @@ pub struct MinecraftModelSet {
 
 /// Ordered Minecraft resource-pack roots.
 ///
-/// Each root is the directory containing namespace directories, for example
-/// `<pack>/assets`; model files are read from `<root>/<namespace>/models/<path>.json`.
-/// Earlier roots have higher priority. Canonical paths are retained so symlink escapes
-/// can be rejected before any resource is returned.
+/// Each standard root is a directory containing namespace directories, such as
+/// `<pack>/assets`; explicit namespace roots can instead point directly at `models/`
+/// and `textures/`. Earlier matching roots have higher priority. Canonical paths are
+/// retained so symlink escapes can be rejected before any resource is returned.
+#[derive(Clone, Debug)]
+struct MinecraftResourceRoot {
+    /// None means the configured path is a pack's assets directory containing namespaces.
+    /// Some(namespace) means the path is already the content root for that namespace.
+    namespace: Option<String>,
+    path: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct MinecraftResourcePackStack {
-    roots: Vec<PathBuf>,
+    roots: Vec<MinecraftResourceRoot>,
 }
 
 impl MinecraftResourcePackStack {
+    /// Configure standard resource-pack roots, each containing namespace directories
+    /// such as `<root>/minecraft/models` and `<root>/minecraft/textures`.
     pub fn new(
         roots: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Self, String> {
+        Self::from_roots(roots.into_iter().map(|path| (None, path)))
+    }
+
+    /// Configure roots that already point at a namespace content directory containing
+    /// `models/` and `textures/`. This supports legacy/project-local layouts without
+    /// silently assuming that a directory is a standard pack's `assets/` root.
+    pub fn new_with_namespace_roots(
+        roots: impl IntoIterator<Item = (String, PathBuf)>,
+    ) -> Result<Self, String> {
+        Self::from_roots(roots.into_iter().map(|(namespace, path)| (Some(namespace, path))))
+    }
+
+    fn from_roots(
+        roots: impl IntoIterator<Item = (Option<String>, PathBuf)>,
     ) -> Result<Self, String> {
         let mut canonical_roots = Vec::new();
         let mut seen = BTreeSet::new();
 
-        for root in roots {
+        for (namespace, root) in roots {
             if canonical_roots.len() >= MAX_MINECRAFT_RESOURCE_ROOTS {
                 return Err(format!(
                     "Minecraft resource-pack stack exceeds the {MAX_MINECRAFT_RESOURCE_ROOTS}-root limit"
                 ));
+            }
+            if let Some(namespace) = &namespace {
+                // Reuse NamespacedId validation rather than accepting a second grammar.
+                NamespacedId::new(namespace, "resource_root")
+                    .map_err(|error| format!("invalid Minecraft resource namespace '{namespace}': {error}"))?;
             }
             let canonical = std::fs::canonicalize(&root).map_err(|error| {
                 format!(
@@ -358,8 +388,12 @@ impl MinecraftResourcePackStack {
                     canonical.display()
                 ));
             }
-            if seen.insert(canonical.clone()) {
-                canonical_roots.push(canonical);
+            let key = (namespace.clone(), canonical.clone());
+            if seen.insert(key) {
+                canonical_roots.push(MinecraftResourceRoot {
+                    namespace,
+                    path: canonical,
+                });
             }
         }
 
@@ -370,8 +404,8 @@ impl MinecraftResourcePackStack {
         Ok(Self { roots: canonical_roots })
     }
 
-    pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
+    pub fn root_count(&self) -> usize {
+        self.roots.len()
     }
 
     /// Resolve and read a model JSON document using the configured pack priority.
@@ -421,12 +455,54 @@ impl MinecraftResourcePackStack {
         extension: &str,
         maximum_bytes: Option<u64>,
     ) -> Result<Option<PathBuf>, String> {
-        let relative = PathBuf::from(id.namespace())
-            .join(directory)
+        let resource_suffix = PathBuf::from(directory)
             .join(format!("{}.{}", id.path(), extension));
 
         for root in &self.roots {
-            let candidate = root.join(&relative);
+            let namespace_root = match root.namespace.as_deref() {
+                Some(namespace) if namespace == id.namespace() => root.path.clone(),
+                Some(_) => continue,
+                None => {
+                    let namespace_path = root.path.join(id.namespace());
+                    match std::fs::symlink_metadata(&namespace_path) {
+                        Ok(metadata) if metadata.file_type().is_symlink() => {
+                            return Err(format!(
+                                "Minecraft namespace directory '{}' must not be a symlink",
+                                namespace_path.display()
+                            ));
+                        }
+                        Ok(metadata) if !metadata.is_dir() => {
+                            return Err(format!(
+                                "Minecraft namespace root '{}' is not a directory",
+                                namespace_path.display()
+                            ));
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => {
+                            return Err(format!(
+                                "could not inspect Minecraft namespace root '{}': {error}",
+                                namespace_path.display()
+                            ));
+                        }
+                    }
+                    let canonical_namespace = std::fs::canonicalize(&namespace_path).map_err(|error| {
+                        format!(
+                            "could not canonicalize Minecraft namespace root '{}': {error}",
+                            namespace_path.display()
+                        )
+                    })?;
+                    if !canonical_namespace.starts_with(&root.path) {
+                        return Err(format!(
+                            "Minecraft namespace root '{}' resolves outside configured resource root '{}'",
+                            namespace_path.display(),
+                            root.path.display()
+                        ));
+                    }
+                    canonical_namespace
+                }
+            };
+            let candidate = namespace_root.join(&resource_suffix);
             match std::fs::symlink_metadata(&candidate) {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -444,11 +520,11 @@ impl MinecraftResourcePackStack {
                     candidate.display()
                 )
             })?;
-            if !canonical.starts_with(root) {
+            if !canonical.starts_with(&namespace_root) {
                 return Err(format!(
-                    "Minecraft resource '{}' resolves outside configured resource root '{}'",
+                    "Minecraft resource '{}' resolves outside configured namespace root '{}'",
                     candidate.display(),
-                    root.display()
+                    namespace_root.display()
                 ));
             }
 
@@ -945,6 +1021,57 @@ mod tests {
     }
 
     #[test]
+    fn namespace_root_stack_supports_direct_models_and_textures_layout() {
+        let root = TestResourceRoot::new("direct-namespace-root");
+        root.write(
+            "models/block/flower.json",
+            r#"{"elements":[],"textures":{"petal":"block/petal"}}"#,
+        );
+        root.write("textures/block/petal.png", "opaque test fixture bytes");
+        let stack = MinecraftResourcePackStack::new_with_namespace_roots([
+            ("minecraft".to_owned(), root.0.clone()),
+        ])
+        .unwrap();
+
+        let model = stack
+            .load_model_set(&model_id("minecraft:block/flower"))
+            .unwrap()
+            .resolve(&model_id("minecraft:block/flower"))
+            .unwrap();
+        assert_eq!(
+            model.resolve_texture_id("#petal").unwrap(),
+            model_id("minecraft:block/petal")
+        );
+        assert!(
+            stack
+                .resolve_texture_file(&model_id("minecraft:block/petal"))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(stack.root_count(), 1);
+    }
+
+    #[test]
+    fn namespace_root_stack_does_not_match_other_namespaces() {
+        let root = TestResourceRoot::new("namespace-isolation");
+        root.write(
+            "models/block/flower.json",
+            r#"{"elements":[]}"#,
+        );
+        let stack = MinecraftResourcePackStack::new_with_namespace_roots([
+            ("owner".to_owned(), root.0.clone()),
+        ])
+        .unwrap();
+
+        assert!(
+            stack
+                .read_model_json(&model_id("minecraft:block/flower"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn resource_pack_stack_resolves_texture_png_under_namespace_texture_directory() {
         let root = TestResourceRoot::new("texture-file");
         root.write(
@@ -960,6 +1087,25 @@ mod tests {
             resolved,
             std::fs::canonicalize(root.0.join("owner/textures/block/petal.png")).unwrap()
         );
+    }
+
+    #[test]
+    fn invalid_high_priority_model_does_not_fall_back_to_a_lower_priority_copy() {
+        let high = TestResourceRoot::new("invalid-high-priority");
+        let low = TestResourceRoot::new("valid-low-priority");
+        high.write(
+            "minecraft/models/block/flower.json",
+            r#"{"elements": invalid}"#,
+        );
+        low.write(
+            "minecraft/models/block/flower.json",
+            r#"{"elements":[]}"#,
+        );
+        let stack = MinecraftResourcePackStack::new([high.0.clone(), low.0.clone()]).unwrap();
+        let error = stack
+            .load_model_set(&model_id("minecraft:block/flower"))
+            .unwrap_err();
+        assert!(error.contains("invalid Minecraft model 'minecraft:block/flower'"));
     }
 
     #[test]
@@ -991,7 +1137,7 @@ mod tests {
             let error = stack
                 .read_model_json(&model_id("minecraft:block/escape"))
                 .unwrap_err();
-            assert!(error.contains("resolves outside configured resource root"));
+            assert!(error.contains("resolves outside configured namespace root"));
         }
     }
 
