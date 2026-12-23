@@ -2260,13 +2260,6 @@ mod tests {
         chunks[0]
             .set_block_state_registered(dirt_position, state("minecraft:dirt"), &registry)
             .unwrap();
-        chunks[0]
-            .set_block_state_registered(
-                flower_position,
-                state("minecraft:dandelion"),
-                &registry,
-            )
-            .unwrap();
         let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
         let owner = VoxelWorldOwner::new(
@@ -2306,8 +2299,9 @@ mod tests {
         let source_chunk = initial_epoch
             .region()
             .source_chunk([0, 0])
-            .expect("Dirt and Dandelion must belong to the same source chunk");
-        let break_hit = BlockRayHit {
+            .expect("Dirt must belong to the source chunk");
+
+        let dirt_hit = BlockRayHit {
             world_id: initial_epoch.world_id().to_owned(),
             world_revision: initial_epoch.world_revision(),
             owner_epoch_sequence: initial_epoch.owner_epoch_sequence(),
@@ -2322,15 +2316,52 @@ mod tests {
             placeable: true,
         };
         let mut ledger = VoxelEditLedger::default();
+        let flower_placement = owner
+            .place_target_with_ledger(
+                &dirt_hit,
+                state("minecraft:dandelion"),
+                &mut ledger,
+                |position, _| position == flower_position,
+            )
+            .expect("canonical Dirt-tag membership must allow real Dandelion placement");
+        assert_eq!(flower_placement.position, flower_position);
+        assert_eq!(flower_placement.previous_state, BlockStateKey::air());
+        assert_eq!(flower_placement.state, state("minecraft:dandelion"));
+        assert_eq!(flower_placement.edit_ledger_revision, 1);
+
+        let placed_epoch = flower_placement.epoch;
+        assert_eq!(
+            placed_epoch.region().get_block_state(flower_position).unwrap(),
+            Some(state("minecraft:dandelion")),
+            "the owner transaction must publish the placed unresolved flower state"
+        );
+        let placed_source_chunk = placed_epoch
+            .region()
+            .source_chunk([0, 0])
+            .expect("the placed flower must remain in the Dirt source chunk");
+        let break_hit = BlockRayHit {
+            world_id: placed_epoch.world_id().to_owned(),
+            world_revision: placed_epoch.world_revision(),
+            owner_epoch_sequence: placed_epoch.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: placed_source_chunk.chunk_revision(),
+            position: dirt_position,
+            state: state("minecraft:dirt"),
+            face: Some(BlockFace::Up),
+            distance: 1.0,
+            point: [8.5, 0.0, 8.5],
+            breakable: true,
+            placeable: true,
+        };
         let dirt_break = owner
             .break_target_with_ledger(&break_hit, &mut ledger)
             .expect("canonical Dirt break must commit through owner and edit ledger");
         assert_eq!(dirt_break.state, BlockStateKey::air());
-        assert_eq!(dirt_break.edit_ledger_revision, 1);
+        assert_eq!(dirt_break.edit_ledger_revision, 2);
 
         let post_break_epoch = dirt_break.epoch;
         let owner_events = post_break_epoch
-            .events_after(initial_epoch.owner_epoch_sequence())
+            .events_after(placed_epoch.owner_epoch_sequence())
             .expect("Dirt break must remain in owner event history");
         assert_eq!(owner_events.len(), 1);
         assert_eq!(owner_events[0].edited_cells.len(), 1);
@@ -2414,7 +2445,7 @@ mod tests {
         let committed = committed.expect("the negative support sample must produce one owner write");
         assert_eq!(committed.writes.len(), 1);
         assert_eq!(scheduler.pending_count(), 0);
-        assert_eq!(ledger.revision_for_world("canonical-dirt-flower-test"), 2);
+        assert_eq!(ledger.revision_for_world("canonical-dirt-flower-test"), 3);
         let final_epoch = owner.read_epoch().unwrap();
         assert_eq!(
             final_epoch.region().get_block_state(flower_position).unwrap(),
