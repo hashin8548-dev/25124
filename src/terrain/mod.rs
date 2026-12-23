@@ -5043,6 +5043,16 @@ fn draw_voxel_interaction_highlight(
     let Some(definition) = epoch.registry().definition(&hit.state.block_id) else {
         return;
     };
+    let position_offset = match definition.capabilities.position_offset.resolve(hit.position) {
+        Ok(offset) => offset,
+        Err(error) => {
+            warn!(
+                "Could not resolve voxel selection position offset for {:?}: {error}",
+                hit.position
+            );
+            return;
+        }
+    };
 
     match &definition.capabilities.selection {
         SelectionShape::None => {}
@@ -5052,11 +5062,18 @@ fn draw_voxel_interaction_highlight(
                 hit.position,
                 &FULL_BLOCK_SELECTION_BOX,
                 origin.0,
+                position_offset,
             );
         }
         SelectionShape::Boxes { boxes } => {
             for shape in boxes {
-                draw_voxel_selection_box(&mut gizmos, hit.position, shape, origin.0);
+                draw_voxel_selection_box(
+                    &mut gizmos,
+                    hit.position,
+                    shape,
+                    origin.0,
+                    position_offset,
+                );
             }
         }
         SelectionShape::SameAsCollision => match &definition.capabilities.collision {
@@ -5067,11 +5084,18 @@ fn draw_voxel_interaction_highlight(
                     hit.position,
                     &FULL_BLOCK_SELECTION_BOX,
                     origin.0,
+                    position_offset,
                 );
             }
             CollisionShape::Boxes { boxes } => {
                 for shape in boxes {
-                    draw_voxel_selection_box(&mut gizmos, hit.position, shape, origin.0);
+                    draw_voxel_selection_box(
+                    &mut gizmos,
+                    hit.position,
+                    shape,
+                    origin.0,
+                    position_offset,
+                );
                 }
             }
         },
@@ -5088,6 +5112,7 @@ fn draw_voxel_selection_box(
     position: BlockPosition,
     shape: &UnitBox,
     absolute_origin: DVec3,
+    position_offset: [f32; 2],
 ) {
     const EDGES: [(usize, usize); 12] = [
         (0, 1),
@@ -5104,12 +5129,12 @@ fn draw_voxel_selection_box(
         (3, 7),
     ];
 
-    let min_x = position.x as f64 + f64::from(shape.min[0]);
+    let min_x = position.x as f64 + f64::from(position_offset[0]) + f64::from(shape.min[0]);
     let min_y = f64::from(position.y) + f64::from(shape.min[1]);
-    let min_z = position.z as f64 + f64::from(shape.min[2]);
-    let max_x = position.x as f64 + f64::from(shape.max[0]);
+    let min_z = position.z as f64 + f64::from(position_offset[1]) + f64::from(shape.min[2]);
+    let max_x = position.x as f64 + f64::from(position_offset[0]) + f64::from(shape.max[0]);
     let max_y = f64::from(position.y) + f64::from(shape.max[1]);
-    let max_z = position.z as f64 + f64::from(shape.max[2]);
+    let max_z = position.z as f64 + f64::from(position_offset[1]) + f64::from(shape.max[2]);
     let corners = [
         DVec3::new(min_x, min_y, min_z),
         DVec3::new(max_x, min_y, min_z),
