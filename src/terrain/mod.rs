@@ -6205,25 +6205,55 @@ mod voxel_rebuild_identity_tests {
             placeable: true,
         };
 
-        let mut ledger = VoxelEditLedger::default();
-        let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
-        assert_eq!(broken.edit_ledger_revision, 1);
-
         let mut behavior_registry = crate::voxel::BlockBehaviorRegistry::default();
         behavior_registry
             .register(
                 crate::voxel::NamespacedId::parse("test:leaves").unwrap(),
                 crate::voxel::BlockBehaviorDefinition {
                     disposition: crate::voxel::BehaviorDisposition::Implemented,
-                    handler: leaf_handler,
+                    handler: leaf_handler.clone(),
                     blockers: Vec::new(),
                 },
             )
             .unwrap();
-
         let mut owner_runtime = TerrainVoxelOwnerRuntime::default();
         owner_runtime.by_region.insert([0, 0], owner.clone());
         let scope = BlockBehaviorOwnerScope::new(world_id, [0, 0]).unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let (pre_break_epoch, pre_break_neighborhood) = owner_runtime
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &scope)
+            .unwrap();
+        let logs_tag = crate::voxel::NamespacedId::parse("minecraft:logs").unwrap();
+        assert_eq!(
+            sample_leaf_neighbor_distance(
+                log_position,
+                7,
+                &pre_break_neighborhood,
+                pre_break_epoch.registry(),
+                &behavior_registry,
+                &logs_tag,
+            )
+            .unwrap(),
+            Some(0),
+            "a source-tagged log must contribute distance zero"
+        );
+        assert_eq!(
+            sample_leaf_neighbor_distance(
+                near_leaf_position,
+                7,
+                &pre_break_neighborhood,
+                pre_break_epoch.registry(),
+                &behavior_registry,
+                &logs_tag,
+            )
+            .unwrap(),
+            Some(1),
+            "a neighboring leaf must contribute its stored distance"
+        );
+
+        let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
+        assert_eq!(broken.edit_ledger_revision, 1);
+
         let mut scheduler = crate::voxel::BlockBehaviorScheduler::default();
         let mut cursor = crate::voxel::BlockBehaviorOwnerEventCursor::default();
 
