@@ -94,6 +94,9 @@ jobs:
       - name: Test axis-oriented placement fail-closed behavior
         run: cargo test --locked --profile ci --jobs 2 axis_oriented_placement_fails_closed_for_restricted_or_ambiguous_rules
 
+      - name: Test axis-oriented state commit through voxel owner
+        run: cargo test --locked --profile ci --jobs 2 axis_oriented_placement_commits_face_resolved_state_atomically
+
       - name: Test leaf-distance propagation through owner events
         run: cargo test --locked --profile ci --jobs 2 owner_event_runner_recalculates_leaf_distance_after_log_removal
 
