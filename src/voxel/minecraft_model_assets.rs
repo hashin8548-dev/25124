@@ -256,6 +256,26 @@ fn load_one_model(
     let model_set = resource_stack.load_model_set(model_id)?;
     let resolved = model_set.resolve(model_id)?;
     let batches = resolved.emit_material_batches()?;
+    if let Some(quad) = batches
+        .iter()
+        .flat_map(|batch| batch.quads.iter())
+        .find(|quad| quad.tint_index.is_some())
+    {
+        return Err(format!(
+            "Minecraft custom model '{model_id}' uses unsupported tint index {:?} at element {} {:?}; block-colour resolution is not available",
+            quad.tint_index, quad.element_index, quad.face
+        ));
+    }
+    if let Some(quad) = batches
+        .iter()
+        .flat_map(|batch| batch.quads.iter())
+        .find(|quad| !quad.shade)
+    {
+        return Err(format!(
+            "Minecraft custom model '{model_id}' has shade=false at element {} {:?}; per-face unshaded rendering is not available",
+            quad.element_index, quad.face
+        ));
+    }
     if batches.is_empty() {
         return Err(format!(
             "Minecraft custom model '{model_id}' contains no renderable faces"
@@ -493,6 +513,65 @@ mod tests {
                 .error(&id)
                 .expect("unresolved texture failure must be retained")
                 .contains("unresolved")
+        );
+    }
+
+    #[test]
+    fn faces_with_tint_indices_fail_closed_without_block_colour_resolution() {
+        let directory = TestDirectory::new();
+        let tinted = r##"{
+            "textures": {"all": "minecraft:block/leaf"},
+            "elements": [{
+                "from": [0, 0, 0],
+                "to": [16, 16, 16],
+                "faces": {"up": {"texture": "#all", "tintindex": 0}}
+            }]
+        }"##;
+        write_fixture(directory.path(), tinted, &["leaf"], ".");
+        let registry = fixture_registry("minecraft:block/test");
+        let catalog = MinecraftModelAssetCatalog::load(
+            &directory.path().join("data"),
+            &directory.path().join("assets"),
+            &registry,
+        )
+        .unwrap();
+        let id = NamespacedId::parse("minecraft:block/test").unwrap();
+        assert!(catalog.model(&id).is_none());
+        assert!(
+            catalog
+                .error(&id)
+                .expect("tinted model failure must be retained")
+                .contains("unsupported tint index")
+        );
+    }
+
+    #[test]
+    fn unshaded_elements_fail_closed_until_face_shading_is_supported() {
+        let directory = TestDirectory::new();
+        let unshaded = r##"{
+            "textures": {"all": "minecraft:block/leaf"},
+            "elements": [{
+                "from": [0, 0, 0],
+                "to": [16, 16, 16],
+                "shade": false,
+                "faces": {"up": {"texture": "#all"}}
+            }]
+        }"##;
+        write_fixture(directory.path(), unshaded, &["leaf"], ".");
+        let registry = fixture_registry("minecraft:block/test");
+        let catalog = MinecraftModelAssetCatalog::load(
+            &directory.path().join("data"),
+            &directory.path().join("assets"),
+            &registry,
+        )
+        .unwrap();
+        let id = NamespacedId::parse("minecraft:block/test").unwrap();
+        assert!(catalog.model(&id).is_none());
+        assert!(
+            catalog
+                .error(&id)
+                .expect("unshaded model failure must be retained")
+                .contains("shade=false")
         );
     }
 

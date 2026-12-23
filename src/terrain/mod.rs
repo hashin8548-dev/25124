@@ -2244,12 +2244,17 @@ fn complete_minecraft_model_material_loads(
             runtime.errors.insert(key, error);
             continue;
         }
-        if image_assets.get(&pending.image).is_none() {
+        let Some(image) = image_assets.get_mut(&pending.image) else {
             let error = "AssetServer reported a loaded custom-model texture without an Image asset".to_owned();
             warn!("Voxel custom-model material '{key}' rejected: {error}");
             block_materials.failures.insert(key.clone(), error.clone());
             runtime.errors.insert(key, error);
             continue;
+        };
+        if !crate::blocks::prepare_terrain_albedo_image(image) {
+            warn!(
+                "Voxel custom-model texture '{key}' uses an unsupported pixel layout for generated sRGB mipmaps; retaining it with the terrain sampler and base level"
+            );
         }
 
         let alpha_mode = match (pending.render_class, pending.alpha_cutoff) {

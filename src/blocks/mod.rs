@@ -1695,6 +1695,21 @@ fn ensure_rgba8_mip_chain(
     true
 }
 
+/// Prepare an externally loaded voxel albedo image with the exact sampler and mip-chain
+/// contract used by configured block source textures. Unsupported pixel layouts remain usable
+/// with the terrain sampler, but are reported to the caller so it can record degraded filtering.
+pub(crate) fn prepare_terrain_albedo_image(image: &mut Image) -> bool {
+    let prepared = ensure_rgba8_mip_chain(
+        image,
+        MipSemantic::SrgbColor,
+        TextureFormat::Rgba8UnormSrgb,
+    );
+    if !prepared {
+        image.sampler = terrain_texture_sampler();
+    }
+    prepared
+}
+
 fn image_with_rgba8_mip_chain(
     extent: Extent3d,
     base_level: Vec<u8>,
