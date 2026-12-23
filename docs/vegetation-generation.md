@@ -5,11 +5,17 @@
 
 Historical status at the time this design was written: vegetation generation and chunk rendering were integrated in the earlier NaturalTerrain path. The nine material definitions are now registered, but authored source-texture installation and in-game visual acceptance remain pending; this path is not wired into current VoxelTerrain. The existing project-owned source directory is referenced by the compiled terrain texture manifests. Private vegetation source import is a separate explicit local operation.
 
-## Private Minecraft model parser foundation (2026-12-23)
+## Private Minecraft model parser and parent graph foundation (2026-12-23)
 
-The active branch now contains `src/voxel/minecraft_model.rs`, a standalone typed parser for Minecraft block-model JSON. It retains model-space bounds (including out-of-range and zero-thickness geometry), element rotations/origins/rescale and shade, per-face texture tokens/UV/rotation/cullface/tint index, and the parent reference. Texture-variable resolution is recursive and reports missing variables and cycles explicitly instead of replacing or dropping those bindings. Focused synthetic tests are part of the renderer workflow.
+The active branch now contains `src/voxel/minecraft_model.rs`, a typed Minecraft block-model parser and filesystem-independent model graph resolver. It preserves model-space element bounds (including out-of-range and zero-thickness geometry), element rotations/origins/rescale and shade, per-face texture tokens/UV/rotation/cullface/tint metadata, and raw parent references.
 
-This is an ingestion foundation only. It does not resolve parent-model inheritance, convert elements to production VoxelTerrain meshes, load per-face texture handles, or admit Dandelion/Poppy. The owner's model files remain uninspected until the ACER workstation reconnects; source-art integration and visual acceptance remain gated.
+The parser distinguishes an omitted `elements` field from an explicit empty list. `MinecraftModelSet` resolves a parent chain up to 64 documents, applies the nearest explicitly supplied element list, merges texture variables from parent to child with child entries overriding, records the chain and rejects missing parents, cycles and excessive depth. Parent IDs with no namespace default to `minecraft`. Unresolved texture variables remain explicit errors; missing Poppy references are never aliased to a fallback or dropped.
+
+The model format's parent/child inheritance and element override behavior are described in the [Minecraft block model specification](https://minecraft.wiki/w/Block_model); the target version's [Yarn 1.19.2 `JsonUnbakedModel` API](https://maven.fabricmc.net/docs/yarn-1.19.2%2Bbuild.11/net/minecraft/client/render/model/json/JsonUnbakedModel.html) exposes parent links, element access and model/texture dependency traversal.
+
+Exact parent-resolver code/test head [87bf637d](https://github.com/hashin8548-dev/25124/commit/87bf637d15dc8f533756af25bd147fe9ba7371df) passed [Actions run 51338191217](https://github.com/hashin8548-dev/25124/actions/runs/51338191217), including test-target compilation, all focused parser/graph tests, the existing renderer/support/owner-event suite, and Dirt/flower software-Vulkan readbacks. The WGPU adapter is Mesa Lavapipe/llvmpipe; this is not discrete-GPU or source-art acceptance.
+
+This remains an ingestion/graph layer only. It does not load model files from resource packs, resolve source asset roots, expand elements into VoxelTerrain meshes, calculate face vertex/UV buffers, load per-face texture handles, or admit Dandelion/Poppy. The owner's source files remain uninspected because ACER is offline.
 
 ## Current VoxelTerrain support and tag infrastructure (2026-12-23)
 
