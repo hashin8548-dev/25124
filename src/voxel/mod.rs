@@ -42,7 +42,7 @@ pub use behavior_scheduler::{
 };
 pub use block::{
     BlockCapabilities, BlockFace, BlockInteractions, BlockModel, BlockModelSelection,
-    BlockModelTransform, BlockModelVariant, BlockStateDefinition, BlockStateRegistry,
+    BlockModelTransform, BlockModelVariant, BlockPositionOffset, BlockStateDefinition, BlockStateRegistry,
     BlockSupportFaces, CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps,
     FaceUvTransform,
     FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, PhysicalProperties,
