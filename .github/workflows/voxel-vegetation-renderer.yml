@@ -47,10 +47,19 @@ jobs:
             libegl1-mesa-dev libgl1-mesa-dev \
             libvulkan1 mesa-vulkan-drivers vulkan-tools
 
-      - name: Verify headless Mesa Vulkan adapter
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      - name: Discover Mesa Lavapipe Vulkan ICD
         run: |
+          echo "Installed Vulkan ICD manifests:"
+          find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -type f -name '*.json' -print 2>/dev/null || true
+          echo "Mesa Vulkan driver package files:"
+          dpkg -L mesa-vulkan-drivers | grep -E '/(icd\\.d/.*\\.json|libvulkan_lvp\\.so)$' || true
+          ICD="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -type f -iname '*lvp*.json' -print -quit 2>/dev/null || true)"
+          if [ -z "$ICD" ]; then
+            echo "No Lavapipe ICD manifest was installed."
+            exit 1
+          fi
+          echo "Selected Lavapipe ICD: $ICD"
+          echo "VK_ICD_FILENAMES=$ICD" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/xdg-runtime"
           chmod 700 "$RUNNER_TEMP/xdg-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
@@ -140,7 +149,6 @@ jobs:
       - name: Render unresolved flowers through production WGPU cutout pipeline
         env:
           WGPU_BACKEND: vulkan
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg-runtime
         run: cargo test --locked --profile ci --jobs 2 unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr -- --nocapture
 
