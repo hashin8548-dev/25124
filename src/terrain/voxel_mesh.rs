@@ -5934,12 +5934,12 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .clone()
             .expect("candidate PBR render adapter metadata must be captured before shutdown");
         let adapter = crate::voxel::VoxelRenderAcceptanceAdapter {
-            name: adapter_info.name,
+            name: adapter_info.name.clone(),
             vendor: adapter_info.vendor,
             device: adapter_info.device,
             device_type: format!("{:?}", adapter_info.device_type),
-            driver: adapter_info.driver,
-            driver_info: adapter_info.driver_info,
+            driver: adapter_info.driver.clone(),
+            driver_info: adapter_info.driver_info.clone(),
             backend: format!("{:?}", adapter_info.backend),
         };
 
