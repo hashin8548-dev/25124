@@ -24,6 +24,95 @@
         "path": "data/minecraft/tags/blocks/dirt.json",
         "git_blob_sha1": "a75db4a093fb1a08e190c879218a74a451707851"
       }
+    },
+    {
+      "tag_id": "minecraft:logs",
+      "members": [
+        "minecraft:acacia_log",
+        "minecraft:acacia_wood",
+        "minecraft:birch_log",
+        "minecraft:birch_wood",
+        "minecraft:crimson_hyphae",
+        "minecraft:crimson_stem",
+        "minecraft:dark_oak_log",
+        "minecraft:dark_oak_wood",
+        "minecraft:jungle_log",
+        "minecraft:jungle_wood",
+        "minecraft:mangrove_log",
+        "minecraft:mangrove_wood",
+        "minecraft:oak_log",
+        "minecraft:oak_wood",
+        "minecraft:spruce_log",
+        "minecraft:spruce_wood",
+        "minecraft:stripped_acacia_log",
+        "minecraft:stripped_acacia_wood",
+        "minecraft:stripped_birch_log",
+        "minecraft:stripped_birch_wood",
+        "minecraft:stripped_crimson_hyphae",
+        "minecraft:stripped_crimson_stem",
+        "minecraft:stripped_dark_oak_log",
+        "minecraft:stripped_dark_oak_wood",
+        "minecraft:stripped_jungle_log",
+        "minecraft:stripped_jungle_wood",
+        "minecraft:stripped_mangrove_log",
+        "minecraft:stripped_mangrove_wood",
+        "minecraft:stripped_oak_log",
+        "minecraft:stripped_oak_wood",
+        "minecraft:stripped_spruce_log",
+        "minecraft:stripped_spruce_wood",
+        "minecraft:stripped_warped_hyphae",
+        "minecraft:stripped_warped_stem",
+        "minecraft:warped_hyphae",
+        "minecraft:warped_stem"
+      ],
+      "source": {
+        "repository": "InventivetalentDev/minecraft-assets",
+        "ref": "1.19.2",
+        "path": "data/minecraft/tags/blocks/logs.json",
+        "git_blob_sha1": "234e4fee28b2496da8ee9349881a5899718d32ae",
+        "dependencies": [
+          {
+            "path": "data/minecraft/tags/blocks/acacia_logs.json",
+            "git_blob_sha1": "84a0bc4c69e81e1a6ae4a09e4d959e396845823f"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/birch_logs.json",
+            "git_blob_sha1": "9203a57bff1f1fe511ef28463f2db3b961907ffc"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/crimson_stems.json",
+            "git_blob_sha1": "f78c7a3ca2cf29999c039bd9287773c32b41c056"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/dark_oak_logs.json",
+            "git_blob_sha1": "f7f5a28e2df107d0819598c4a604a698c9f8cc43"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/jungle_logs.json",
+            "git_blob_sha1": "437efbffa0f570603cd191c1c73aca0a64f0a930"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/logs_that_burn.json",
+            "git_blob_sha1": "61d21004239f87049795b4b119685f2e326dea79"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/mangrove_logs.json",
+            "git_blob_sha1": "d69fadff577943b3cb09659de27aae8dd8fa3a93"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/oak_logs.json",
+            "git_blob_sha1": "d4bae2a20a7b5fef147bc50c8cfe843be5c10e36"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/spruce_logs.json",
+            "git_blob_sha1": "a800842078ed82d0c9451be4266b3810dbec5599"
+          },
+          {
+            "path": "data/minecraft/tags/blocks/warped_stems.json",
+            "git_blob_sha1": "4da638696c9f3f0085328c693dd321f3332f025a"
+          }
+        ]
+      }
     }
   ]
 }
