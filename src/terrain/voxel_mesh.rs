@@ -5204,7 +5204,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             let definition = config.blocks.blocks.get(block_id).unwrap();
             assert_eq!(
                 definition.textures.procedural_alpha_shape,
-                Some(crate::config::ProceduralAlphaShape::Flower),
+                Some(crate::config::schema::ProceduralAlphaShape::Flower),
                 "{block_id} must use the declared procedural flower silhouette"
             );
             assert_eq!(
