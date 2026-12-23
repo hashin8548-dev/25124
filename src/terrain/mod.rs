@@ -6034,6 +6034,106 @@ mod voxel_rebuild_identity_tests {
     }
 
     #[test]
+    fn axis_oriented_placement_commits_face_resolved_state_atomically() {
+        let world_id = "phase-a-axis-oriented-placement";
+        let target_position = BlockPosition { x: 8, y: 0, z: 8 };
+        let stone_state = BlockStateKey::simple("minecraft:stone").unwrap();
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:stone").unwrap())
+            .unwrap();
+        let mut pillar = crate::voxel::BlockStateDefinition::full_cube("test:pillar").unwrap();
+        pillar.properties.insert(
+            "axis".to_owned(),
+            crate::voxel::StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        pillar.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        registry.register(pillar).unwrap();
+
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
+        source_chunk
+            .set_block_state_registered(target_position, stone_state.clone(), &registry)
+            .unwrap();
+        region = region.with_replaced_source_chunk(source_chunk).unwrap();
+
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = VoxelWorldOwner::new(
+            world_id,
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            BlockPosition { x: 0, y: 0, z: 0 },
+        )
+        .unwrap();
+        let epoch = owner.read_epoch().unwrap();
+        let source_chunk = epoch.region().source_chunk([0, 0]).unwrap();
+        let hit = BlockRayHit {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            owner_epoch_sequence: epoch.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source_chunk.chunk_revision(),
+            position: target_position,
+            state: stone_state,
+            face: Some(BlockFace::West),
+            distance: 1.0,
+            point: [8.0, 0.5, 8.5],
+            breakable: true,
+            placeable: true,
+        };
+
+        let selected_state = BlockStateKey::simple("test:pillar").unwrap();
+        let resolved = crate::voxel::resolve_block_placement_state(
+            &selected_state,
+            hit.face.unwrap(),
+            epoch.registry(),
+        )
+        .unwrap();
+        assert_eq!(resolved.property("axis"), Some("x"));
+        let destination = hit.placement_position().unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let commit = owner
+            .place_target_with_ledger(&hit, resolved, &mut ledger, |_, _| true)
+            .unwrap();
+
+        assert_eq!(commit.position, destination);
+        assert_eq!(commit.state.property("axis"), Some("x"));
+        assert_eq!(commit.edit_ledger_revision, 1);
+        let committed_epoch = owner.read_epoch().unwrap();
+        assert_eq!(
+            committed_epoch
+                .region()
+                .get_block_state(destination)
+                .unwrap()
+                .unwrap()
+                .property("axis"),
+            Some("x"),
+            "the oriented state must be the canonical owner state after the ledger commit"
+        );
+        assert_eq!(ledger.revision_for_world(world_id), 1);
+    }
+
+    #[test]
     fn owner_event_runner_removes_plant_after_its_support_is_broken() {
         let world_id = "phase-a-plant-support-runtime";
         let support_position = BlockPosition { x: 8, y: 0, z: 8 };
