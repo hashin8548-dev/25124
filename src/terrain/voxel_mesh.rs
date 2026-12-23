@@ -3554,6 +3554,20 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 record_voxel_opaque_pipeline_state(batch_set_key.pipeline, &pipelines, &mut frame);
             }
         }
+        // Alpha-masked foliage is queued in Bevy's separate AlphaMask3d phase, not
+        // Opaque3d. Count its render pipelines explicitly so cutout acceptance cannot
+        // accidentally pass/fail based only on opaque-world pipelines.
+        for phase in alpha_mask_phases.values() {
+            for batch_set_key in phase.multidrawable_meshes.keys() {
+                record_voxel_opaque_pipeline_state(batch_set_key.pipeline, &pipelines, &mut frame);
+            }
+            for (batch_set_key, _) in phase.batchable_meshes.keys() {
+                record_voxel_opaque_pipeline_state(batch_set_key.pipeline, &pipelines, &mut frame);
+            }
+            for (batch_set_key, _) in phase.unbatchable_meshes.keys() {
+                record_voxel_opaque_pipeline_state(batch_set_key.pipeline, &pipelines, &mut frame);
+            }
+        }
         diagnostics
             .0
             .lock()
