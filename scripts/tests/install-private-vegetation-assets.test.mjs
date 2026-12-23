@@ -279,3 +279,25 @@ test("force replacement uses the validated plan and preserves the new destinatio
     cleanup(value);
   }
 });
+
+test("source model structure drift is rejected before any asset import", () => {
+  const value = fixture();
+  try {
+    const mismatchedMembers = {
+      ...value.archiveMembers,
+      [SOURCE_MODEL_PATHS[0]]: fixtureModel("dandelion", 0, 46),
+    };
+    const bytes = storedZip(mismatchedMembers);
+    fs.writeFileSync(value.archivePath, bytes);
+    const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    assert.throws(() => buildVegetationAssetPlan({
+      archivePath: value.archivePath,
+      sourceTextureRoot: value.sourceTextureRoot,
+      projectRoot: value.projectRoot,
+      expectedArchiveSha256: digest,
+    }), /element_count differs from the audited source model structure/);
+    assert.equal(fs.existsSync(path.join(value.projectRoot, "assets")), false);
+  } finally {
+    cleanup(value);
+  }
+});
