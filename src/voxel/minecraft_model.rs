@@ -43,7 +43,7 @@ pub struct MinecraftElementRotation {
 }
 
 impl MinecraftElementRotation {
-    fn validate(&self, element_index: usize) -> Result<(), String> {
+    pub(super) fn validate(&self, element_index: usize) -> Result<(), String> {
         if self.origin.iter().any(|value| !value.is_finite()) {
             return Err(format!(
                 "Minecraft model element {element_index} rotation origin must contain only finite coordinates"
@@ -138,12 +138,29 @@ impl MinecraftModelElement {
             ));
         }
         for axis in 0..3 {
+            if self.from[axis] < -16.0 || self.from[axis] > 32.0 {
+                return Err(format!(
+                    "Minecraft model element {element_index} 'from' coordinate on axis {axis} is outside the allowed [-16, 32] range: {}",
+                    self.from[axis]
+                ));
+            }
+            if self.to[axis] < -16.0 || self.to[axis] > 32.0 {
+                return Err(format!(
+                    "Minecraft model element {element_index} 'to' coordinate on axis {axis} is outside the allowed [-16, 32] range: {}",
+                    self.to[axis]
+                ));
+            }
             if self.from[axis] > self.to[axis] {
                 return Err(format!(
                     "Minecraft model element {element_index} has inverted bounds on axis {axis}: {} > {}",
                     self.from[axis], self.to[axis]
                 ));
             }
+        }
+        if self.faces.is_empty() {
+            return Err(format!(
+                "Minecraft model element {element_index} must contain at least one face"
+            ));
         }
         if let Some(rotation) = &self.rotation {
             rotation.validate(element_index)?;

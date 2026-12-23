@@ -91,7 +91,7 @@ jobs:
         run: cargo check --locked --tests --profile ci --jobs 2
 
       - name: Test source-faithful Minecraft model parsing and texture-variable resolution
-        run: cargo test --locked --profile ci --jobs 2 minecraft_model::tests
+        run: cargo test --locked --profile ci --jobs 2 minecraft_model
 
       - name: Test crossed-plane geometry and source-chunk ownership
         run: cargo test --locked --profile ci --jobs 2 crossed_plane_foliage_builds_two_chunk_owned_double_sided_surfaces

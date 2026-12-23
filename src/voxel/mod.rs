@@ -16,6 +16,7 @@ mod item;
 mod loot;
 mod mining;
 mod minecraft_model;
+mod minecraft_model_geometry;
 mod overlap;
 mod owner_epoch;
 mod projection;
@@ -86,6 +87,7 @@ pub use minecraft_model::{
     ResolvedMinecraftBlockModel, TextureReferenceFailure, TextureReferenceResolution,
     MAX_MINECRAFT_MODEL_PARENT_DEPTH,
 };
+pub use minecraft_model_geometry::{MinecraftModelQuad, MinecraftModelVertex};
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
     VoxelChunkLifecycleKind, VoxelChunkLifecycleNotice, VoxelChunkNoticeBatch, VoxelChunkReadStore,
