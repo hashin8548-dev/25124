@@ -4957,7 +4957,57 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("test full-cube template must exist")
             .capabilities
             .clone();
+        let catalogue_source = std::fs::read(project_root.join("data/voxel_block_catalogue.json"))
+            .expect("pinned block catalogue must be readable for canonical Dirt rendering");
+        let catalogue: serde_json::Value = serde_json::from_slice(&catalogue_source)
+            .expect("pinned block catalogue must remain valid JSON");
         for block_id in CANDIDATES {
+            if block_id == "dirt" {
+                let entry = catalogue["entries"]
+                    .as_array()
+                    .expect("canonical block catalogue must contain entries")
+                    .iter()
+                    .find(|entry| entry["block_id"] == "minecraft:dirt")
+                    .expect("canonical Dirt identity must exist");
+                assert_eq!(
+                    entry["status"], "unresolved",
+                    "Dirt remains unresolved until candidate-specific review and admission"
+                );
+                let definition: BlockStateDefinition =
+                    serde_json::from_value(entry["definition"].clone())
+                        .expect("canonical Dirt descriptor must deserialize");
+                assert_eq!(definition.block_id.to_string(), "minecraft:dirt");
+                assert_eq!(
+                    definition.capabilities.model.geometry,
+                    ModelGeometry::FullCube
+                );
+                assert_eq!(
+                    definition.capabilities.model_variants.len(),
+                    4,
+                    "the pinned Dirt blockstate has four model applications"
+                );
+                assert_eq!(
+                    definition.capabilities.collision,
+                    CollisionShape::FullCube
+                );
+                assert_eq!(
+                    definition.capabilities.selection,
+                    crate::voxel::SelectionShape::SameAsCollision
+                );
+                assert_eq!(
+                    definition.capabilities.occlusion.full_faces.len(),
+                    6
+                );
+                assert_eq!(
+                    definition.capabilities.mining.drop_item_numeric_ids,
+                    vec![15]
+                );
+                registry
+                    .register(definition)
+                    .expect("canonical unresolved Dirt descriptor must satisfy runtime schema");
+                continue;
+            }
+
             let definition = config.blocks.blocks.get(block_id).unwrap();
             let mut capabilities = template.clone();
             let project_maps = FaceTextureMaps {
@@ -5803,6 +5853,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
 
         let block_xs = [2.5_f32, 6.5, 10.5, 14.5];
         let mut granite_view_metrics = Vec::with_capacity(2);
+        let mut dirt_view_metrics = Vec::with_capacity(2);
         for (camera_name, capture) in [("oblique", oblique), ("grazing", grazing)] {
             for (block_id, world_x) in ["dirt", "coarse_dirt", "granite", "bedrock"]
                 .into_iter()
@@ -5825,8 +5876,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 eprintln!(
                     "[P1-05A CANDIDATE PBR] camera={camera_name} block={block_id} covered_pixels={covered_pixels} unique_colors={unique_colors}"
                 );
-                if block_id == "granite" {
-                    granite_view_metrics.push((
+                if block_id == "granite" || block_id == "dirt" {
+                    let metrics = (
                         camera_name,
                         [
                             (center_x - 12) as u32,
@@ -5836,7 +5887,12 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                         ],
                         covered_pixels as u64,
                         unique_colors as u64,
-                    ));
+                    );
+                    if block_id == "granite" {
+                        granite_view_metrics.push(metrics);
+                    } else {
+                        dirt_view_metrics.push(metrics);
+                    }
                 }
             }
         }
