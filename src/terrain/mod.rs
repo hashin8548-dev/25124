@@ -2244,7 +2244,7 @@ fn complete_minecraft_model_material_loads(
             runtime.errors.insert(key, error);
             continue;
         }
-        let Some(image) = image_assets.get_mut(&pending.image) else {
+        let Some(mut image) = image_assets.get_mut(&pending.image) else {
             let error = "AssetServer reported a loaded custom-model texture without an Image asset".to_owned();
             warn!("Voxel custom-model material '{key}' rejected: {error}");
             block_materials.failures.insert(key.clone(), error.clone());
