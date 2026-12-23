@@ -33,6 +33,21 @@ export const SOURCE_FLOWER_TEXTURES = Object.freeze([
   "poppyleave.png",
 ]);
 
+export const EXPECTED_SOURCE_MODEL_STRUCTURE = Object.freeze({
+  "assets/models/block/dandelion.json": Object.freeze({
+    element_count: 47,
+    face_count: 282,
+    zero_thickness_element_count: 47,
+    unresolved_local_texture_face_count: 0,
+  }),
+  "assets/models/block/poppy.json": Object.freeze({
+    element_count: 26,
+    face_count: 156,
+    zero_thickness_element_count: 26,
+    unresolved_local_texture_face_count: 16,
+  }),
+});
+
 const MANIFEST_RELATIVE_PATH = "imported_assets/vegetation/source-asset-manifest.json";
 const DESTINATION_BY_SOURCE = new Map([
   ...SOURCE_MODEL_PATHS.map(source => [source, source]),
@@ -105,6 +120,7 @@ function inspectModel(data, archivePath) {
   let degenerateFaceCount = 0;
   let degenerateUvFaceCount = 0;
   let zeroThicknessElementCount = 0;
+  let unresolvedLocalTextureFaceCount = 0;
   const rotations = [];
   const elements = [];
   const faceReferences = [];
@@ -169,8 +185,10 @@ function inspectModel(data, archivePath) {
       }
       faceCount++;
       const token = face.texture;
-      if (token.startsWith("#") && !Object.hasOwn(declaredTextures, token.slice(1))) {
+      const unresolvedLocalTexture = token.startsWith("#") && !Object.hasOwn(declaredTextures, token.slice(1));
+      if (unresolvedLocalTexture) {
         unresolvedLocalTextureVariables.add(token);
+        unresolvedLocalTextureFaceCount++;
       }
       if (face.rotation !== undefined &&
           ![0, 90, 180, 270].includes(Number(face.rotation))) {
@@ -226,6 +244,7 @@ function inspectModel(data, archivePath) {
     face_count: faceCount,
     degenerate_face_count: degenerateFaceCount,
     degenerate_uv_face_count: degenerateUvFaceCount,
+    unresolved_local_texture_face_count: unresolvedLocalTextureFaceCount,
     parent: typeof model.parent === "string" ? model.parent : null,
     declared_texture_variables: Object.keys(declaredTextures).sort(),
     unresolved_local_texture_variables: [...unresolvedLocalTextureVariables].sort(),
@@ -323,7 +342,14 @@ export function buildVegetationAssetPlan({
       const entry = entries.get(sourcePath);
       if (!entry || entry.isDirectory) throw new Error("Required source model is missing: " + sourcePath);
       const data = readZipEntry(zip, entry);
-      modelSummaries[sourcePath] = inspectModel(data, sourcePath);
+      const summary = inspectModel(data, sourcePath);
+      const expected = EXPECTED_SOURCE_MODEL_STRUCTURE[sourcePath];
+      for (const [field, expectedValue] of Object.entries(expected)) {
+        if (summary[field] !== expectedValue) {
+          throw new Error(sourcePath + ": " + field + " differs from the audited source model structure; expected " + expectedValue + ", observed " + summary[field]);
+        }
+      }
+      modelSummaries[sourcePath] = summary;
       contents.set(sourcePath, { data, source_kind: "read_only_source_archive" });
     }
 
