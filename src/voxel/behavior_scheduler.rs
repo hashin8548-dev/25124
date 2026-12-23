@@ -2112,6 +2112,278 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_flower_owner_event_uses_canonical_dirt_tag_without_runtime_admission() {
+        use std::{
+            collections::BTreeSet,
+            fs,
+            path::PathBuf,
+            sync::Arc,
+        };
+
+        use crate::{
+            config::RuntimeConfig,
+            voxel::{
+                BlockBehaviorHandler, BlockBehaviorInput, BlockFace, BlockRayHit,
+                BlockStateDefinition, BlockSupportRule, CollisionShapeTable, DimensionBounds,
+                MappingStatus, VoxelChunk, VoxelChunkRegion, evaluate_block_behavior,
+                load_block_catalogue,
+            },
+        };
+
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let data_root = project_root.join("data");
+        let assets_root = project_root.join("assets");
+        let runtime = RuntimeConfig::load(
+            data_root.clone(),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project material catalogue must load for the canonical support lifecycle test");
+        let catalogue_source = fs::read_to_string(data_root.join("voxel_block_catalogue.json"))
+            .expect("canonical voxel catalogue must be readable");
+        let loaded = load_block_catalogue(
+            &catalogue_source,
+            super::super::CatalogueLoadContext {
+                project_root: project_root.clone(),
+                data_root,
+                project_materials: &runtime.blocks,
+                assets_root: &assets_root,
+            },
+        )
+        .expect("the strict canonical catalogue and pinned tag manifest must load");
+
+        let dirt_id = NamespacedId::parse("minecraft:dirt").unwrap();
+        let flower_id = NamespacedId::parse("minecraft:dandelion").unwrap();
+        let dirt_entry = loaded
+            .ordered_entries
+            .iter()
+            .find(|entry| entry.block_id == dirt_id)
+            .expect("canonical Dirt catalogue entry must exist");
+        let flower_entry = loaded
+            .ordered_entries
+            .iter()
+            .find(|entry| entry.block_id == flower_id)
+            .expect("Dandelion supplement descriptor must exist");
+        assert_eq!(dirt_entry.status, MappingStatus::Unresolved);
+        assert_eq!(flower_entry.status, MappingStatus::Unresolved);
+        assert!(
+            loaded.registry.definition(&dirt_id).is_none()
+                && loaded.registry.definition(&flower_id).is_none(),
+            "the production catalogue loader must not register either unresolved candidate"
+        );
+        assert!(
+            loaded.registry
+                .block_tag_contains(&dirt_id, &dirt_id)
+                .expect("the pinned dirt tag must be present"),
+            "the pinned Minecraft dirt tag must include canonical Dirt even while Dirt is unresolved"
+        );
+
+        let dirt_definition: BlockStateDefinition = dirt_entry
+            .definition
+            .clone()
+            .expect("canonical Dirt must retain its unresolved descriptor");
+        let flower_definition: BlockStateDefinition = flower_entry
+            .definition
+            .clone()
+            .expect("Dandelion must retain its unresolved descriptor");
+        assert_eq!(
+            flower_definition.capabilities.support,
+            BlockSupportRule::AnyOf {
+                rules: vec![
+                    BlockSupportRule::BlockTag { tag: dirt_id.clone() },
+                    BlockSupportRule::BlockIds {
+                        ids: vec![NamespacedId::parse("minecraft:farmland").unwrap()],
+                    },
+                ],
+            },
+            "the candidate support predicate must retain pinned dirt-tag OR farmland semantics"
+        );
+
+        let behavior = loaded
+            .behavior_registry
+            .registerable_definition(&flower_id)
+            .expect("the unresolved flower's independently admitted PlantSupport behavior must be available to the test");
+        let support_rule = match &behavior.handler {
+            BlockBehaviorHandler::PlantSupport { support } => support,
+            other => panic!("Dandelion must use the typed PlantSupport handler, got {other:?}"),
+        };
+        assert_eq!(support_rule, &flower_definition.capabilities.support);
+
+        // This registry is an isolated test fixture. It extends the production loaded registry
+        // only long enough to execute the exact unresolved Dirt/Dandelion definitions through
+        // an owner; the loaded catalogue and runtime admission set remain unchanged.
+        let mut registry = loaded.registry.clone();
+        registry
+            .register(dirt_definition)
+            .expect("canonical unresolved Dirt definition must validate in the isolated test registry");
+        registry
+            .register(flower_definition)
+            .expect("unresolved Dandelion definition must validate in the isolated test registry");
+        let dimension = DimensionBounds::new(-64, 320).unwrap();
+        let dirt_position = position(0, 0, 0);
+        let flower_position = position(0, 1, 0);
+        let mut chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap())
+            })
+            .collect::<Vec<_>>();
+        chunks[0]
+            .set_block_state_registered(
+                dirt_position,
+                state("minecraft:dirt"),
+                &registry,
+            )
+            .unwrap();
+        chunks[0]
+            .set_block_state_registered(
+                flower_position,
+                state("minecraft:dandelion"),
+                &registry,
+            )
+            .unwrap();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = VoxelWorldOwner::new(
+            "canonical-dirt-flower-test",
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            position(0, 0, 0),
+        )
+        .unwrap();
+        let initial_epoch = owner.read_epoch().unwrap();
+        let source_chunk = initial_epoch
+            .region()
+            .source_chunk([0, 0])
+            .expect("Dirt and Dandelion must belong to the same source chunk");
+        let break_hit = BlockRayHit {
+            world_id: initial_epoch.world_id().to_owned(),
+            world_revision: initial_epoch.world_revision(),
+            owner_epoch_sequence: initial_epoch.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source_chunk.chunk_revision(),
+            position: dirt_position,
+            state: state("minecraft:dirt"),
+            face: Some(BlockFace::Up),
+            distance: 1.0,
+            point: [0.5, 0.0, 0.5],
+            breakable: true,
+            placeable: true,
+        };
+        let mut ledger = VoxelEditLedger::default();
+        let dirt_break = owner
+            .break_target_with_ledger(&break_hit, &mut ledger)
+            .expect("breaking canonical Dirt must commit through the owner and edit ledger");
+        assert_eq!(dirt_break.state, BlockStateKey::air());
+        assert_eq!(dirt_break.edit_ledger_revision, 1);
+
+        let post_break_epoch = dirt_break.epoch;
+        let owner_events = post_break_epoch
+            .events_after(initial_epoch.owner_epoch_sequence())
+            .expect("Dirt break must remain in owner event history");
+        assert_eq!(owner_events.len(), 1);
+        assert_eq!(owner_events[0].edited_cells.len(), 1);
+        assert_eq!(owner_events[0].edited_cells[0].previous_state, state("minecraft:dirt"));
+        assert_eq!(owner_events[0].edited_cells[0].state, BlockStateKey::air());
+
+        let scope = owner_scope("canonical-dirt-flower-test", [0, 0]);
+        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
+            scope.clone(),
+            Arc::clone(&post_break_epoch),
+            [],
+        )
+        .unwrap();
+        let requests = derive_neighbor_update_requests_from_snapshots(
+            &scope,
+            &owner_events,
+            17,
+            &loaded.behavior_registry,
+            &post_break_epoch,
+            &snapshots,
+        )
+        .expect("the loaded owner snapshot must derive flower neighbor work after Dirt is removed");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].position, flower_position);
+        assert_eq!(requests[0].expected_state, state("minecraft:dandelion"));
+        assert_eq!(requests[0].trigger, BlockBehaviorTrigger::NeighborUpdate);
+
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler
+            .schedule_batch(&requests)
+            .expect("the flower neighbor event must enqueue as one bounded batch");
+        let due = scheduler
+            .due_batch(&scope, 17, MAX_BLOCK_BEHAVIOR_EVENTS_PER_STEP)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+
+        let current_support = post_break_epoch
+            .region()
+            .get_block_state(dirt_position)
+            .expect("current Dirt support cell must be readable")
+            .unwrap_or_else(BlockStateKey::air);
+        let current_support = post_break_epoch
+            .registry()
+            .canonicalize(&current_support)
+            .unwrap();
+        let support_definition = post_break_epoch
+            .registry()
+            .definition(&current_support.block_id)
+            .expect("canonical air/Dirt support sample must have a registered definition");
+        let support_satisfied = support_rule
+            .is_satisfied_by(&current_support, support_definition, post_break_epoch.registry())
+            .expect("pinned Dirt-tag OR farmland predicate must resolve on the current sample");
+        assert!(!support_satisfied, "air must not satisfy flower support");
+
+        let mut input = BlockBehaviorInput::new(
+            due[0].trigger,
+            due[0].position,
+            due[0].expected_state.clone(),
+        );
+        input.support_satisfied = Some(support_satisfied);
+        let writes = evaluate_block_behavior(&behavior.handler, &input)
+            .expect("the exact unresolved Dandelion PlantSupport handler must evaluate");
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].position, flower_position);
+        assert_eq!(writes[0].expected_state, state("minecraft:dandelion"));
+        assert_eq!(writes[0].next_state, BlockStateKey::air());
+
+        let committed = scheduler
+            .commit_evaluated_batch(
+                &scope,
+                17,
+                &due,
+                &writes,
+                &owner,
+                post_break_epoch.world_id(),
+                post_break_epoch.world_revision(),
+                post_break_epoch.owner_epoch_sequence(),
+                &mut ledger,
+            )
+            .expect("the flower removal must commit with the owner and ledger");
+        let committed = committed.expect("the negative support sample must produce one owner write");
+        assert_eq!(committed.writes.len(), 1);
+        assert_eq!(scheduler.pending_count(), 0);
+        assert_eq!(ledger.revision_for_world("canonical-dirt-flower-test"), 2);
+        let final_epoch = owner.read_epoch().unwrap();
+        assert_eq!(
+            final_epoch.region().get_block_state(flower_position).unwrap(),
+            Some(BlockStateKey::air()),
+            "the unresolved flower fixture must be removed by the real owner-event path"
+        );
+
+        assert!(
+            loaded.registry.definition(&dirt_id).is_none()
+                && loaded.registry.definition(&flower_id).is_none(),
+            "the temporary test registry must not promote unresolved candidates into the loaded production registry"
+        );
+    }
+
+    #[test]
     fn snapshot_derivation_rejects_a_replaced_source_owner_epoch() {
         let bounds = super::super::DimensionBounds::new(-64, 320).unwrap();
         let owner = snapshot_owner(
