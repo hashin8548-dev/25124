@@ -1753,7 +1753,7 @@ fn sample_leaf_neighbor_distance(
         return Ok(None);
     };
     let Some((distance_property, _, neighbor_maximum)) =
-        leaf_distance_parameters(&neighbor_behavior.handler)
+        leaf_distance_parameters(&neighbor_behavior.handler)?
     else {
         return Ok(None);
     };
