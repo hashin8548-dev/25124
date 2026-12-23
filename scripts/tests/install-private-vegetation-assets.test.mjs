@@ -149,6 +149,10 @@ test("private vegetation source plan is dry-run safe and prefers matching local 
     assert.equal(plan.files.find(file => file.source_path.endsWith("/dandelion.png")).source_kind,
       "local_source_texture_root");
     assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].element_count, 1);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_count, 2);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].zero_thickness_element_count, 1);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_references[0].uv_area, 256);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_references[0].uv_rotation_degrees, 90);
     assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].unresolved_local_texture_variables.includes("#missing"), true);
     assert.equal(fs.existsSync(path.join(value.projectRoot, "assets")), false);
     assert.equal(fs.existsSync(path.join(value.projectRoot, "imported_assets")), false);
