@@ -30,6 +30,7 @@ pub use behavior::{
     BlockLightProperties, BlockMiningProperties, BlockPersistenceProperties,
     BlockRandomTickPolicy, BlockScheduledTickPolicy,
     BlockSupportRule, GrassSpreadTarget, evaluate_block_behavior,
+    resolve_block_placement_state,
 };
 pub use behavior_scheduler::{
     derive_neighbor_update_requests, derive_neighbor_update_requests_from_snapshots,
