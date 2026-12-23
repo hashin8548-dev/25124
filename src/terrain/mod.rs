@@ -5090,12 +5090,12 @@ fn draw_voxel_interaction_highlight(
             CollisionShape::Boxes { boxes } => {
                 for shape in boxes {
                     draw_voxel_selection_box(
-                    &mut gizmos,
-                    hit.position,
-                    shape,
-                    origin.0,
-                    position_offset,
-                );
+                        &mut gizmos,
+                        hit.position,
+                        shape,
+                        origin.0,
+                        position_offset,
+                    );
                 }
             }
         },
