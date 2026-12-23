@@ -44,7 +44,18 @@ jobs:
             libasound2-dev libudev-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
-            libegl1-mesa-dev libgl1-mesa-dev
+            libegl1-mesa-dev libgl1-mesa-dev \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools
+
+      - name: Verify headless Mesa Vulkan adapter
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/xdg-runtime"
+          chmod 700 "$RUNNER_TEMP/xdg-runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
+          vulkaninfo --summary | tee "$RUNNER_TEMP/vulkan-summary.txt"
+          grep -Eiq 'llvmpipe|lavapipe' "$RUNNER_TEMP/vulkan-summary.txt"
 
       - name: Compile all test targets
         run: cargo check --locked --tests --profile ci --jobs 2
@@ -125,6 +136,23 @@ jobs:
 
       - name: Test registry fingerprint includes position-offset capability
         run: cargo test --locked --profile ci --jobs 2 registry_fingerprint_includes_position_offset_capability
+
+      - name: Render unresolved flowers through production WGPU cutout pipeline
+        env:
+          WGPU_BACKEND: vulkan
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg-runtime
+        run: cargo test --locked --profile ci --jobs 2 unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr -- --nocapture
+
+      - name: Upload pending-review flower GPU readbacks
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flower-candidate-gpu-review-${{ github.sha }}
+          path: target/voxel-render-acceptance/flower-candidates/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Test deterministic procedural plant silhouettes
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_shapes_produce_nonempty_and_transparent_plant_silhouettes
