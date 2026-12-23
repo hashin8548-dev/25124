@@ -89,19 +89,30 @@ function pngWithAlpha(width = 4, height = 4) {
   return data;
 }
 
-function fixtureModel(texture, unresolved = false) {
-  return Buffer.from(JSON.stringify({
-    parent: "block/block",
-    textures: { "0": "block/" + texture },
-    elements: [{
+function fixtureModel(texture, unresolvedFaceCount, elementCount) {
+  const elements = Array.from({ length: elementCount }, (_, elementIndex) => {
+    const missing = elementIndex < unresolvedFaceCount;
+    return {
       from: [0, 0, 8],
       to: [16, 16, 8],
       rotation: { origin: [8, 8, 8], axis: "y", angle: 22.5, rescale: true },
       faces: {
+        down: {
+          texture: missing ? "#missing" : "#0",
+          uv: missing ? [0, 0, 0, 0] : [0, 0, 16, 16],
+        },
+        up: { texture: "#0", uv: [0, 0, 16, 16] },
         north: { texture: "#0", uv: [0, 0, 16, 16], rotation: 90 },
-        south: { texture: unresolved ? "#missing" : "#0", uv: [0, 0, 16, 16] },
+        south: { texture: "#0", uv: [0, 0, 16, 16] },
+        west: { texture: "#0", uv: [0, 0, 16, 16] },
+        east: { texture: "#0", uv: [0, 0, 16, 16] },
       },
-    }],
+    };
+  });
+  return Buffer.from(JSON.stringify({
+    parent: "block/block",
+    textures: { "0": "block/" + texture },
+    elements,
   }));
 }
 
@@ -117,8 +128,8 @@ function fixture() {
   ]));
   const archiveMembers = {
     ...textures,
-    [SOURCE_MODEL_PATHS[0]]: fixtureModel("dandelion"),
-    [SOURCE_MODEL_PATHS[1]]: fixtureModel("poppy", true),
+    [SOURCE_MODEL_PATHS[0]]: fixtureModel("dandelion", 0, 47),
+    [SOURCE_MODEL_PATHS[1]]: fixtureModel("poppy", 16, 26),
   };
   const archiveBytes = storedZip(archiveMembers);
   const archivePath = path.join(root, "source-assets.zip");
@@ -148,11 +159,18 @@ test("private vegetation source plan is dry-run safe and prefers matching local 
     assert.equal(plan.files.length, 10);
     assert.equal(plan.files.find(file => file.source_path.endsWith("/dandelion.png")).source_kind,
       "local_source_texture_root");
-    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].element_count, 1);
-    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_count, 2);
-    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].zero_thickness_element_count, 1);
-    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_references[0].uv_area, 256);
-    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_references[0].uv_rotation_degrees, 90);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].element_count, 47);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].face_count, 282);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].zero_thickness_element_count, 47);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[0]].unresolved_local_texture_face_count, 0);
+    const dandelionNorthFace = plan.models[SOURCE_MODEL_PATHS[0]].face_references.find(face => face.face === "north");
+    assert.equal(dandelionNorthFace.uv_area, 256);
+    assert.equal(dandelionNorthFace.uv_rotation_degrees, 90);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].element_count, 26);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].face_count, 156);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].zero_thickness_element_count, 26);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].unresolved_local_texture_face_count, 16);
+    assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].degenerate_uv_face_count, 16);
     assert.equal(plan.models[SOURCE_MODEL_PATHS[1]].unresolved_local_texture_variables.includes("#missing"), true);
     assert.equal(fs.existsSync(path.join(value.projectRoot, "assets")), false);
     assert.equal(fs.existsSync(path.join(value.projectRoot, "imported_assets")), false);
