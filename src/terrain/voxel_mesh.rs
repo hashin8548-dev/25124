@@ -68,22 +68,28 @@ fn append_crossed_planes(
         [1.0, 0.0],
         [0.0, 0.0],
     ];
+    // Mirrors Minecraft 1.19.2 assets/minecraft/models/block/cross.json:
+    // from/to [0.8, 0, 8]..[15.2, 16, 8] and its perpendicular counterpart,
+    // rotated 45 degrees around [8, 8, 8] with rescale=true. After conversion
+    // to normalized block coordinates, both diagonal planes are inset by 0.05.
+    const EDGE_INSET: f32 = 0.05;
+    let far = 1.0 - EDGE_INSET;
     let planes = [
         (
             [
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [0.0, 1.0, 0.0],
+                [EDGE_INSET, 0.0, EDGE_INSET],
+                [far, 0.0, far],
+                [far, 1.0, far],
+                [EDGE_INSET, 1.0, EDGE_INSET],
             ],
             [-DIAGONAL, 0.0, DIAGONAL],
         ),
         (
             [
-                [1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0],
-                [0.0, 1.0, 1.0],
-                [1.0, 1.0, 0.0],
+                [far, 0.0, EDGE_INSET],
+                [EDGE_INSET, 0.0, far],
+                [EDGE_INSET, 1.0, far],
+                [far, 1.0, EDGE_INSET],
             ],
             [-DIAGONAL, 0.0, -DIAGONAL],
         ),
@@ -1776,12 +1782,12 @@ mod tests {
         };
         let shift = position_offset.resolve(position).unwrap();
         for vertex in vertices {
-            assert!(vertex[0] >= 1.0 + shift[0] - 1.0e-6);
-            assert!(vertex[0] <= 2.0 + shift[0] + 1.0e-6);
+            assert!(vertex[0] >= 1.05 + shift[0] - 1.0e-6);
+            assert!(vertex[0] <= 1.95 + shift[0] + 1.0e-6);
             assert!(vertex[1] >= 1.0 - 1.0e-6);
             assert!(vertex[1] <= 2.0 + 1.0e-6);
-            assert!(vertex[2] >= 1.0 + shift[1] - 1.0e-6);
-            assert!(vertex[2] <= 2.0 + shift[1] + 1.0e-6);
+            assert!(vertex[2] >= 1.05 + shift[1] - 1.0e-6);
+            assert!(vertex[2] <= 1.95 + shift[1] + 1.0e-6);
         }
     }
 
