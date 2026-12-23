@@ -64,8 +64,8 @@ jobs:
       - name: Test unresolved FlowerBlock candidate supplement stays unregistered
         run: cargo test --locked --profile ci --jobs 2 unresolved_flower_supplement_loads_source_backed_descriptors_without_registration
 
-      - name: Test plant support maps to the correct lifecycle family
-        run: cargo test --locked --profile ci --jobs 2 plant_support_handler_maps_to_placement_support_not_attached_light_emitter
+      - name: Test plant support is not misclassified as a dynamic family
+        run: cargo test --locked --profile ci --jobs 2 plant_support_handler_does_not_claim_cross_cutting_dynamic_families
 
       - name: Test candidate supplement cannot promote unresolved flora
         run: cargo test --locked --profile ci --jobs 2 candidate_supplement_cannot_promote_an_unresolved_flora_identity
