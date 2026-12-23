@@ -4946,10 +4946,10 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             );
         }
 
+        let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         // Granite uses the pinned official vanilla blockstate/model graph resolved above.
-        // Dirt, Coarse Dirt and Bedrock remain test-only full-cube controls; none is promoted
-        // through the production catalogue. Every mesh still uses the production mesher,
-        // production material-key resolver and BlockMaterials handles created above.
+        // Dirt is loaded from its exact unresolved canonical descriptor; the other controls
+        // remain test-only full-cube mappings.
         let mut registry = fixture_registry();
         let stone_id = NamespacedId::parse("minecraft:stone").unwrap();
         let template = registry
