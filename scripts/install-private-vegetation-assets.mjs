@@ -325,14 +325,41 @@ export function buildVegetationAssetPlan({
   }
 }
 
-function writeFileAtomically(destination, data) {
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
+function writeFileAtomically(destination, data, replaceExisting = false) {
+  const parent = path.dirname(destination);
+  if (!fs.existsSync(parent)) {
+    throw new Error("Destination parent directory must be created and validated first: " + parent);
+  }
   const temporary = destination + ".import-" + crypto.randomUUID() + ".tmp";
+  const backup = destination + ".backup-" + crypto.randomUUID();
+  let backedUp = false;
   try {
     fs.writeFileSync(temporary, data, { flag: "wx" });
-    fs.renameSync(temporary, destination);
+    if (fs.existsSync(destination)) {
+      if (!replaceExisting) {
+        throw new Error("Destination appeared after planning; refusing to overwrite: " + destination);
+      }
+      fs.renameSync(destination, backup);
+      backedUp = true;
+    }
+    try {
+      fs.renameSync(temporary, destination);
+    } catch (error) {
+      if (backedUp && !fs.existsSync(destination)) {
+        fs.renameSync(backup, destination);
+        backedUp = false;
+      }
+      throw error;
+    }
+    if (backedUp) {
+      fs.rmSync(backup, { force: true });
+      backedUp = false;
+    }
   } finally {
     if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
+    if (backedUp && fs.existsSync(backup) && !fs.existsSync(destination)) {
+      fs.renameSync(backup, destination);
+    }
   }
 }
 
@@ -347,7 +374,7 @@ export function applyVegetationAssetPlan(plan, projectRoot) {
       installed.push({ ...file, content: undefined, status: "already_present" });
       continue;
     }
-    writeFileAtomically(destination, file.content);
+    writeFileAtomically(destination, file.content, file.status === "replace");
     installed.push({ ...file, content: undefined, status: file.status === "replace" ? "replaced" : "installed" });
   }
   const manifest = {
@@ -359,8 +386,10 @@ export function applyVegetationAssetPlan(plan, projectRoot) {
     files: installed.map(({ content, ...file }) => file),
     unresolved_notes: plan.unresolved_notes,
   };
+  const manifestDirectory = path.dirname(MANIFEST_RELATIVE_PATH);
+  ensureDirectory(project, manifestDirectory);
   const manifestPath = assertNoSymlinkPath(project, MANIFEST_RELATIVE_PATH);
-  writeFileAtomically(manifestPath, Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8"));
+  writeFileAtomically(manifestPath, Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8"), true);
   return { installed, manifest_path: MANIFEST_RELATIVE_PATH, manifest };
 }
 
