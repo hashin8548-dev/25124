@@ -458,9 +458,6 @@ fn build_voxel_region_internal(
                             model_id,
                             &batch.texture_id,
                         );
-                        let buffers = meshes
-                            .entry((chunk.chunk_coord, material))
-                            .or_default();
 
                         for quad in &batch.quads {
                             if model.culling != FaceCullingRule::Never
@@ -528,7 +525,10 @@ fn build_voxel_region_internal(
                                 selection.transform,
                                 rotation,
                             )?;
-                            buffers.push_quad(points, normal, uvs);
+                            meshes
+                                .entry((chunk.chunk_coord, material.clone()))
+                                .or_default()
+                                .push_quad(points, normal, uvs);
                             visible_face_count += 1;
                         }
                     }
