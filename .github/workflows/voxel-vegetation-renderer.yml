@@ -84,6 +84,8 @@ jobs:
 
       - name: Test flower dirt-tag OR-farmland support lifecycle
         run: cargo test --locked --profile ci --jobs 2 owner_event_runner_removes_flower_after_dirt_tag_support_is_broken
+      - name: Test flower farmland support lifecycle
+        run: cargo test --locked --profile ci --jobs 2 owner_event_runner_removes_flower_after_farmland_support_is_broken
 
       - name: Test neighbor behavior reducer ambiguity rejection
         run: cargo test --locked --profile ci --jobs 2 neighbor_behavior_discovery_rejects_ambiguous_composites
