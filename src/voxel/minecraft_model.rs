@@ -8,6 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Read,
     path::PathBuf,
 };
 
@@ -419,13 +420,21 @@ impl MinecraftResourcePackStack {
         let Some(path) = self.resolve_resource_file(id, "models", "json", Some(MAX_MINECRAFT_MODEL_JSON_BYTES))? else {
             return Ok(None);
         };
-        let source = std::fs::read_to_string(&path).map_err(|error| {
+        let file = std::fs::File::open(&path).map_err(|error| {
             format!(
-                "could not read Minecraft model resource '{}' from '{}': {error}",
+                "could not open Minecraft model resource '{}' from '{}': {error}",
                 id,
                 path.display()
             )
         })?;
+        let source = read_bounded_model_json(file, MAX_MINECRAFT_MODEL_JSON_BYTES)
+            .map_err(|error| {
+                format!(
+                    "could not read Minecraft model resource '{}' from '{}': {error}",
+                    id,
+                    path.display()
+                )
+            })?;
         Ok(Some(source))
     }
 
@@ -712,6 +721,24 @@ fn parse_minecraft_model_identifier(value: &str) -> Result<NamespacedId, String>
     parse_minecraft_resource_identifier(value)
 }
 
+/// Read at most `maximum_bytes + 1` bytes before deciding whether a model document
+/// exceeds its budget. The extra byte closes the metadata-check/read race and bounds memory
+/// use even if a file grows after its initial filesystem metadata check.
+fn read_bounded_model_json(mut reader: impl Read, maximum_bytes: u64) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(maximum_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("model JSON read failed: {error}"))?;
+    if bytes.len() as u64 > maximum_bytes {
+        return Err(format!(
+            "model JSON exceeds the {maximum_bytes}-byte read limit"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("model JSON is not valid UTF-8: {error}"))
+}
+
 /// Parse a Minecraft model/texture resource location, defaulting an omitted namespace to
 /// `minecraft`. The validated NamespacedId prevents traversal and malformed resource paths.
 pub fn parse_minecraft_resource_identifier(value: &str) -> Result<NamespacedId, String> {
@@ -970,6 +997,35 @@ mod tests {
 
         assert!(inherited.elements.is_none());
         assert_eq!(explicitly_empty.elements, Some(Vec::new()));
+    }
+
+    #[test]
+    fn bounded_model_reader_accepts_exact_limit_and_rejects_the_next_byte() {
+        let exact = vec![b'a'; MAX_MINECRAFT_MODEL_JSON_BYTES as usize];
+        assert_eq!(
+            super::read_bounded_model_json(std::io::Cursor::new(exact), MAX_MINECRAFT_MODEL_JSON_BYTES)
+                .unwrap()
+                .len() as u64,
+            MAX_MINECRAFT_MODEL_JSON_BYTES
+        );
+
+        let oversized = vec![b'a'; (MAX_MINECRAFT_MODEL_JSON_BYTES + 1) as usize];
+        let error = super::read_bounded_model_json(
+            std::io::Cursor::new(oversized),
+            MAX_MINECRAFT_MODEL_JSON_BYTES,
+        )
+        .unwrap_err();
+        assert!(error.contains("read limit"));
+    }
+
+    #[test]
+    fn bounded_model_reader_rejects_invalid_utf8() {
+        let error = super::read_bounded_model_json(
+            std::io::Cursor::new(vec![0xff, 0xfe]),
+            MAX_MINECRAFT_MODEL_JSON_BYTES,
+        )
+        .unwrap_err();
+        assert!(error.contains("not valid UTF-8"));
     }
 
     #[test]
