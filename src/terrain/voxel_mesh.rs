@@ -5141,7 +5141,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         {
             commands.spawn((
                 Camera3d::default(),
-                bevy::prelude::Exposure::SUNLIGHT,
+                bevy::camera::Exposure::SUNLIGHT,
                 Camera {
                     clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
                     ..default()
