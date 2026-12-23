@@ -26,6 +26,29 @@ struct MeshBuffers {
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    /// Custom Minecraft model textures are albedo-only. A stable geometric tangent basis avoids
+    /// rejecting valid zero-thickness source quads whose UV derivative is undefined.
+    tangents: Option<Vec<[f32; 4]>>,
+}
+
+fn stable_quad_tangent(
+    points: [[f32; 3]; 4],
+    normal: [f32; 3],
+) -> [f32; 4] {
+    let normal = Vec3::from_array(normal).normalize_or_zero();
+    let edge = Vec3::from_array(points[1]) - Vec3::from_array(points[0]);
+    let projected = edge - normal * edge.dot(normal);
+    let tangent = projected.try_normalize().unwrap_or_else(|| {
+        let reference = if normal.x.abs() < 0.8 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        (reference - normal * reference.dot(normal))
+            .try_normalize()
+            .unwrap_or(Vec3::Z)
+    });
+    [tangent.x, tangent.y, tangent.z, 1.0]
 }
 
 impl MeshBuffers {
@@ -36,6 +59,45 @@ impl MeshBuffers {
         self.uvs.extend(uvs);
         self.indices
             .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+        if let Some(tangents) = &mut self.tangents {
+            let tangent = stable_quad_tangent(points, normal);
+            tangents.extend([tangent; 4]);
+        }
+    }
+
+    fn push_custom_model_quad(
+        &mut self,
+        points: [[f32; 3]; 4],
+        normal: [f32; 3],
+        uvs: [[f32; 2]; 4],
+    ) {
+        if self.tangents.is_none() {
+            let existing = self
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(index, _)| stable_quad_tangent(
+                    [
+                        self.positions[index],
+                        self.positions[index],
+                        self.positions[index],
+                        self.positions[index],
+                    ],
+                    self.normals[index],
+                ))
+                .collect();
+            self.tangents = Some(existing);
+        }
+        let start = self.positions.len() as u32;
+        self.positions.extend(points);
+        self.normals.extend([normal; 4]);
+        self.uvs.extend(uvs);
+        self.indices
+            .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+        self.tangents
+            .as_mut()
+            .expect("custom model tangent buffer was initialized")
+            .extend([stable_quad_tangent(points, normal); 4]);
     }
 
     fn into_mesh(self) -> Result<Mesh, String> {
@@ -47,11 +109,16 @@ impl MeshBuffers {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
         mesh.insert_indices(Indices::U32(self.indices));
-        // Bevy StandardMaterial normal mapping requires the tangent frame as well as UVs and
-        // normals. Keep the production voxel mesh compatible with the real oldPBR normal maps.
-        mesh.with_generated_tangents().map_err(|error| {
-            format!("could not generate tangent frame for a voxel PBR mesh: {error:?}")
-        })
+        if let Some(tangents) = self.tangents {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+            Ok(mesh)
+        } else {
+            // Bevy StandardMaterial normal mapping requires the tangent frame as well as UVs
+            // and normals. Keep standard voxel materials compatible with oldPBR normal maps.
+            mesh.with_generated_tangents().map_err(|error| {
+                format!("could not generate tangent frame for a voxel PBR mesh: {error:?}")
+            })
+        }
     }
 }
 
@@ -528,7 +595,7 @@ fn build_voxel_region_internal(
                             meshes
                                 .entry((chunk.chunk_coord, material.clone()))
                                 .or_default()
-                                .push_quad(points, normal, uvs);
+                                .push_custom_model_quad(points, normal, uvs);
                             visible_face_count += 1;
                         }
                     }
