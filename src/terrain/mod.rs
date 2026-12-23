@@ -1636,7 +1636,7 @@ fn process_voxel_block_behaviors(
         let Some(owner) = owner_runtime.by_region.get(&region_origin) else {
             continue;
         };
-        if let Err(error) = execute_neighbor_plant_support_event(
+        if let Err(error) = execute_neighbor_block_behavior_event(
             &scope,
             &due,
             owner.as_ref(),
@@ -1654,11 +1654,101 @@ fn process_voxel_block_behaviors(
     }
 }
 
-/// Evaluates one state-pinned plant-support event from a coherent source/cardinal snapshot.
+/// Finds a single leaf-distance behavior within a data-driven handler tree.
+fn leaf_distance_parameters(
+    handler: &BlockBehaviorHandler,
+) -> Option<(&str, &str, u8)> {
+    match handler {
+        BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property,
+            persistent_property,
+            maximum_distance,
+        } => Some((distance_property, persistent_property, *maximum_distance)),
+        BlockBehaviorHandler::Composite { handlers } => {
+            handlers.iter().find_map(leaf_distance_parameters)
+        }
+        _ => None,
+    }
+}
+
+/// Finds a canonical support rule within a data-driven handler tree.
+fn plant_support_rule(handler: &BlockBehaviorHandler) -> Option<&BlockSupportRule> {
+    match handler {
+        BlockBehaviorHandler::PlantSupport { support } => Some(support),
+        BlockBehaviorHandler::Composite { handlers } => {
+            handlers.iter().find_map(plant_support_rule)
+        }
+        _ => None,
+    }
+}
+
+/// Samples one neighboring cell for the source-defined leaf-distance calculation.
 ///
-/// The scheduler's due batch is intentionally one event per owner. A successful commit advances
-/// the owner epoch, so the next event is revalidated against a fresh snapshot on the next frame.
-fn execute_neighbor_plant_support_event(
+/// Logs are distance zero. Other leaves contribute their stored distance. Non-leaf blocks and
+/// exterior cells contribute no distance. Missing owner data is an error, never implicit air.
+fn sample_leaf_neighbor_distance(
+    position: BlockPosition,
+    maximum_distance: u8,
+    neighborhood: &crate::voxel::BlockBehaviorNeighborhoodSnapshotSet,
+    registry: &BlockStateRegistry,
+    behavior_registry: &crate::voxel::BlockBehaviorRegistry,
+    logs_tag: &crate::voxel::NamespacedId,
+) -> Result<Option<u8>, String> {
+    let neighbor_state = match neighborhood.sample_neighborhood(position)? {
+        crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(state) => state,
+        crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => return Ok(None),
+        crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
+            return Err(format!(
+                "leaf-distance neighbor at {:?} is unavailable from loaded owner snapshots",
+                position
+            ));
+        }
+    };
+
+    if registry.block_tag_contains(logs_tag, &neighbor_state.block_id)? {
+        return Ok(Some(0));
+    }
+
+    let Some(neighbor_behavior) =
+        behavior_registry.registerable_definition(&neighbor_state.block_id)
+    else {
+        return Ok(None);
+    };
+    let Some((distance_property, _, neighbor_maximum)) =
+        leaf_distance_parameters(&neighbor_behavior.handler)
+    else {
+        return Ok(None);
+    };
+    let value = neighbor_state
+        .property(distance_property)
+        .ok_or_else(|| {
+            format!(
+                "leaf neighbor '{}' at {:?} is missing distance property '{}'",
+                neighbor_state.block_id, position, distance_property
+            )
+        })?
+        .parse::<u8>()
+        .map_err(|error| {
+            format!(
+                "leaf neighbor '{}' at {:?} has invalid distance: {error}",
+                neighbor_state.block_id, position
+            )
+        })?;
+    if value == 0 || value > neighbor_maximum || value > maximum_distance {
+        return Err(format!(
+            "leaf neighbor '{}' at {:?} has out-of-range distance {}",
+            neighbor_state.block_id, position, value
+        ));
+    }
+    Ok(Some(value))
+}
+
+/// Evaluates one state-pinned neighbor behavior from coherent source/cardinal snapshots.
+///
+/// A successful commit advances the owner epoch, so subsequent events are revalidated against a
+/// fresh snapshot on the next frame. Plant support and leaf-distance propagation each have their
+/// own explicit sample contracts; unknown behavior handlers remain deferred.
+fn execute_neighbor_block_behavior_event(
     scope: &BlockBehaviorOwnerScope,
     due: &[crate::voxel::BlockBehaviorScheduledEvent],
     owner: &VoxelWorldOwner,
@@ -1669,13 +1759,11 @@ fn execute_neighbor_plant_support_event(
     ledger: &mut VoxelEditLedger,
 ) -> Result<Option<crate::voxel::VoxelBehaviorCommitResult>, String> {
     if due.len() != 1 {
-        return Err("plant-support executor requires exactly one due event".to_owned());
+        return Err("neighbor behavior executor requires exactly one due event".to_owned());
     }
     let event = &due[0];
-    if event.owner_scope != *scope
-        || event.trigger != BlockBehaviorTrigger::NeighborUpdate
-    {
-        return Err("plant-support event has the wrong owner scope or lifecycle trigger".to_owned());
+    if event.owner_scope != *scope || event.trigger != BlockBehaviorTrigger::NeighborUpdate {
+        return Err("neighbor behavior event has the wrong owner scope or lifecycle trigger".to_owned());
     }
     let causal_tick = source_epoch.owner_epoch_sequence();
 
@@ -1687,7 +1775,7 @@ fn execute_neighbor_plant_support_event(
         }
         crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
             return Err(format!(
-                "plant-support state at {:?} is unavailable from loaded owner snapshots",
+                "neighbor behavior state at {:?} is unavailable from loaded owner snapshots",
                 event.position
             ));
         }
@@ -1700,51 +1788,85 @@ fn execute_neighbor_plant_support_event(
         scheduler.acknowledge_noop(scope, causal_tick, due)?;
         return Ok(None);
     };
-    let support_rule = match &definition.handler {
-        BlockBehaviorHandler::PlantSupport { support } => support,
-        BlockBehaviorHandler::Composite { handlers } if handlers.len() == 1 => {
-            match &handlers[0] {
-                BlockBehaviorHandler::PlantSupport { support } => support,
-                _ => return Err(format!(
-                    "neighbor handler for {} has no dedicated production reducer",
-                    state.block_id
-                )),
-            }
-        }
-        _ => return Err(format!(
+
+    let support_rule = plant_support_rule(&definition.handler);
+    let leaf_parameters = leaf_distance_parameters(&definition.handler);
+    if support_rule.is_none() && leaf_parameters.is_none() {
+        return Err(format!(
             "neighbor handler for {} has no dedicated production reducer",
             state.block_id
-        )),
-    };
-
-    let support_satisfied = match event.position.y.checked_sub(1) {
-        None => false,
-        Some(y) => {
-            let support_position = BlockPosition { y, ..event.position };
-            match neighborhood.sample_neighborhood(support_position)? {
-                crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => false,
-                crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
-                    return Err(format!(
-                        "plant-support cell {:?} is unavailable from loaded owner snapshots",
-                        support_position
-                    ));
-                }
-                crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(support_state) => {
-                    let support_definition = source_epoch
-                        .registry()
-                        .definition(&support_state.block_id)
-                        .ok_or_else(|| format!(
-                            "support block '{}' at {:?} has no registered definition",
-                            support_state.block_id, support_position
-                        ))?;
-                    support_rule.is_satisfied_by(&support_state, support_definition, source_epoch.registry())?
-                }
-            }
-        }
-    };
+        ));
+    }
 
     let mut input = BlockBehaviorInput::new(event.trigger, event.position, state);
-    input.support_satisfied = Some(support_satisfied);
+    if let Some(support_rule) = support_rule {
+        let support_satisfied = match event.position.y.checked_sub(1) {
+            None => false,
+            Some(y) => {
+                let support_position = BlockPosition { y, ..event.position };
+                match neighborhood.sample_neighborhood(support_position)? {
+                    crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => false,
+                    crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
+                        return Err(format!(
+                            "plant-support cell {:?} is unavailable from loaded owner snapshots",
+                            support_position
+                        ));
+                    }
+                    crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(support_state) => {
+                        let support_definition = source_epoch
+                            .registry()
+                            .definition(&support_state.block_id)
+                            .ok_or_else(|| format!(
+                                "support block '{}' at {:?} has no registered definition",
+                                support_state.block_id, support_position
+                            ))?;
+                        support_rule.is_satisfied_by(
+                            &support_state,
+                            support_definition,
+                            source_epoch.registry(),
+                        )?
+                    }
+                }
+            }
+        };
+        input.support_satisfied = Some(support_satisfied);
+    }
+
+    if let Some((_, _, maximum_distance)) = leaf_parameters {
+        let logs_tag = crate::voxel::NamespacedId::parse("minecraft:logs")?;
+        const NEIGHBOR_OFFSETS: [(i64, i64, i64); 6] = [
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (1, 0, 0),
+        ];
+        let mut distances = Vec::with_capacity(NEIGHBOR_OFFSETS.len());
+        for (dx, dy, dz) in NEIGHBOR_OFFSETS {
+            let position = BlockPosition {
+                x: event.position.x.checked_add(dx).ok_or_else(|| {
+                    format!("leaf-distance X neighbor overflows at {:?}", event.position)
+                })?,
+                y: event.position.y.checked_add(dy).ok_or_else(|| {
+                    format!("leaf-distance Y neighbor overflows at {:?}", event.position)
+                })?,
+                z: event.position.z.checked_add(dz).ok_or_else(|| {
+                    format!("leaf-distance Z neighbor overflows at {:?}", event.position)
+                })?,
+            };
+            distances.push(sample_leaf_neighbor_distance(
+                position,
+                maximum_distance,
+                neighborhood,
+                source_epoch.registry(),
+                behavior_registry,
+                &logs_tag,
+            )?);
+        }
+        input.leaf_neighbor_distances = distances;
+    }
+
     let writes = evaluate_block_behavior(&definition.handler, &input)?;
     scheduler.commit_evaluated_batch(
         scope,
@@ -5950,7 +6072,7 @@ mod voxel_rebuild_identity_tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].position, plant_position);
 
-        let committed = execute_neighbor_plant_support_event(
+        let committed = execute_neighbor_block_behavior_event(
             &scope,
             &due,
             owner.as_ref(),
