@@ -17,6 +17,7 @@ mod loot;
 mod mining;
 mod minecraft_model;
 mod minecraft_model_geometry;
+mod minecraft_model_assets;
 mod overlap;
 mod owner_epoch;
 mod projection;
@@ -91,6 +92,10 @@ pub use minecraft_model::{
 };
 pub use minecraft_model_geometry::{
     MinecraftModelMaterialBatch, MinecraftModelQuad, MinecraftModelVertex,
+};
+pub use minecraft_model_assets::{
+    CachedMinecraftModel, CachedMinecraftModelMaterialBatch, MinecraftModelAssetCatalog,
+    minecraft_model_material_key,
 };
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
