@@ -243,6 +243,7 @@ struct VoxelRegionBuildSnapshot {
     owner_epoch: Arc<crate::voxel::VoxelWorldEpoch>,
     build_region: crate::voxel::VoxelChunkRegion,
     registry: BlockStateRegistry,
+    model_assets: Option<Arc<MinecraftModelAssetCatalog>>,
 }
 
 #[derive(Clone)]
@@ -2758,6 +2759,7 @@ fn stream_terrain_chunks(
                 edit_ledger_revision,
             )?;
             let worker_owner_epoch = worker_owner.read_epoch()?;
+            let worker_model_assets = model_assets.catalog.clone();
 
             let voxel_build = build_voxel_region_output(
                 region,
@@ -2766,6 +2768,7 @@ fn stream_terrain_chunks(
                 &worker_owner_epoch,
                 absolute_region_origin,
                 None,
+                worker_model_assets.as_deref(),
             )?;
             if voxel_build.chunks.values().all(|chunk| chunk.spawn_columns.is_empty()) {
                 warn!(
@@ -3216,6 +3219,7 @@ fn make_voxel_region_build_snapshot(
     root_entity: Entity,
     owner: Arc<VoxelWorldOwner>,
     owner_runtime: &TerrainVoxelOwnerRuntime,
+    model_assets: Option<Arc<MinecraftModelAssetCatalog>>,
 ) -> Result<Arc<VoxelRegionBuildSnapshot>, String> {
     const REGION_SOURCE_CHUNKS: i64 = 8;
 
@@ -3296,6 +3300,7 @@ fn make_voxel_region_build_snapshot(
         owner_epoch,
         build_region,
         registry,
+        model_assets,
     }))
 }
 
@@ -3306,6 +3311,7 @@ fn build_voxel_region_output(
     owner_epoch: &crate::voxel::VoxelWorldEpoch,
     terrain_origin_absolute: DVec3,
     target_chunk: Option<[i64; 2]>,
+    model_assets: Option<&MinecraftModelAssetCatalog>,
 ) -> Result<VoxelBuildOutput, String> {
     let owner_revision = voxel_state_cache::voxel_product_owner_revision(
         owner_epoch,
@@ -3322,13 +3328,14 @@ fn build_voxel_region_output(
     });
 
     let meshing_started = Instant::now();
-    let render = voxel_mesh::build_voxel_region_products(
+    let render = voxel_mesh::build_voxel_region_products_with_models(
         region,
         registry,
         terrain_origin_absolute,
         target_chunk,
         false,
         &owner_revision,
+        model_assets,
         |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
     )?;
     let meshing_elapsed = meshing_started.elapsed();
@@ -3890,7 +3897,7 @@ fn sync_voxel_chunk_read_views(
             }
             continue;
         }
-        let Ok(snapshot) = make_voxel_region_build_snapshot(root_entity, owner.clone(), &owner_runtime) else {
+        let Ok(snapshot) = make_voxel_region_build_snapshot(root_entity, owner.clone(), &owner_runtime, model_assets.catalog.clone()) else {
             continue;
         };
         let terrain_origin_absolute =
@@ -4050,6 +4057,7 @@ fn rebuild_voxel_region_snapshots(
             request.snapshot.root_entity,
             current_owner.clone(),
             &owner_runtime,
+            model_assets.catalog.clone(),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -4214,6 +4222,7 @@ fn rebuild_voxel_region_snapshots(
             request.snapshot.root_entity,
             current_owner.clone(),
             &owner_runtime,
+            model_assets.catalog.clone(),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -4438,6 +4447,7 @@ fn rebuild_voxel_region_snapshots(
             root_entity,
             owner.clone(),
             &owner_runtime,
+            model_assets.catalog.clone(),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -4677,6 +4687,7 @@ fn rebuild_voxel_region_snapshots(
                 &worker_snapshot.owner_epoch,
                 terrain_origin_absolute,
                 Some(worker_target),
+                worker_snapshot.model_assets.as_deref(),
             )
         });
         let request = VoxelChunkBuildRequest {
