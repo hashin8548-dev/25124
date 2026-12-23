@@ -6292,6 +6292,169 @@ mod voxel_rebuild_identity_tests {
         assert_eq!(scheduler.pending_count(), 0);
     }
 
+
+    #[test]
+    fn owner_event_runner_removes_flower_after_farmland_support_is_broken() {
+        let world_id = "phase-a-flower-farmland-support-runtime";
+        let support_position = BlockPosition { x: 8, y: 0, z: 8 };
+        let plant_position = BlockPosition { x: 8, y: 1, z: 8 };
+        let farmland_state = BlockStateKey::simple("minecraft:farmland").unwrap();
+        let plant_state = BlockStateKey::simple("test:flower").unwrap();
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(
+                crate::voxel::BlockStateDefinition::full_cube("minecraft:farmland").unwrap(),
+            )
+            .unwrap();
+        registry
+            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:farmland").unwrap())
+            .unwrap();
+        registry
+            .register_block_tag(
+                crate::voxel::NamespacedId::parse("minecraft:dirt").unwrap(),
+                [crate::voxel::NamespacedId::parse("minecraft:grass_block").unwrap()],
+            )
+            .unwrap();
+        let support_rule = BlockSupportRule::AnyOf {
+            rules: vec![
+                BlockSupportRule::BlockTag {
+                    tag: crate::voxel::NamespacedId::parse("minecraft:dirt").unwrap(),
+                },
+                BlockSupportRule::BlockIds {
+                    ids: vec![crate::voxel::NamespacedId::parse("minecraft:farmland").unwrap()],
+                },
+            ],
+        };
+        let mut plant = crate::voxel::BlockStateDefinition::full_cube("test:flower").unwrap();
+        plant.capabilities.support = support_rule.clone();
+        plant.capabilities.behavior = BlockBehaviorHandler::PlantSupport {
+            support: support_rule.clone(),
+        };
+        registry.register(plant).unwrap();
+
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
+        source_chunk
+            .set_block_state_registered(support_position, farmland_state.clone(), &registry)
+            .unwrap();
+        source_chunk
+            .set_block_state_registered(plant_position, plant_state.clone(), &registry)
+            .unwrap();
+        region = region.with_replaced_source_chunk(source_chunk).unwrap();
+
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = Arc::new(
+            VoxelWorldOwner::new(
+                world_id,
+                1,
+                region,
+                registry,
+                shape_table,
+                BTreeSet::new(),
+                BlockPosition { x: 0, y: 0, z: 0 },
+            )
+            .unwrap(),
+        );
+        let initial = owner.read_epoch().unwrap();
+        let source = initial.region().source_chunk([0, 0]).unwrap();
+        let hit = BlockRayHit {
+            world_id: initial.world_id().to_owned(),
+            world_revision: initial.world_revision(),
+            owner_epoch_sequence: initial.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source.chunk_revision(),
+            position: support_position,
+            state: farmland_state,
+            face: Some(BlockFace::Up),
+            distance: 1.0,
+            point: [8.5, 1.0, 8.5],
+            breakable: true,
+            placeable: true,
+        };
+
+        let mut ledger = VoxelEditLedger::default();
+        let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
+        assert_eq!(broken.edit_ledger_revision, 1);
+        assert_eq!(
+            broken.epoch.region().get_block_state(plant_position).unwrap(),
+            Some(plant_state.clone())
+        );
+
+        let mut behavior_registry = crate::voxel::BlockBehaviorRegistry::default();
+        behavior_registry
+            .register(
+                crate::voxel::NamespacedId::parse("test:flower").unwrap(),
+                crate::voxel::BlockBehaviorDefinition {
+                    disposition: crate::voxel::BehaviorDisposition::Implemented,
+                    handler: BlockBehaviorHandler::PlantSupport {
+                        support: support_rule,
+                    },
+                    blockers: Vec::new(),
+                },
+            )
+            .unwrap();
+
+        let mut owner_runtime = TerrainVoxelOwnerRuntime::default();
+        owner_runtime.by_region.insert([0, 0], owner.clone());
+        let scope = BlockBehaviorOwnerScope::new(world_id, [0, 0]).unwrap();
+        let (source_epoch, neighborhood) = owner_runtime
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &scope)
+            .unwrap();
+        let mut scheduler = crate::voxel::BlockBehaviorScheduler::default();
+        let mut cursor = crate::voxel::BlockBehaviorOwnerEventCursor::default();
+        let causal_tick = source_epoch.owner_epoch_sequence();
+        let ingested = cursor
+            .ingest_owner_epoch(
+                &mut scheduler,
+                &scope,
+                &source_epoch,
+                causal_tick,
+                |events, current_tick| {
+                    derive_neighbor_update_requests_from_snapshots(
+                        &scope,
+                        events,
+                        current_tick,
+                        &behavior_registry,
+                        &source_epoch,
+                        &neighborhood,
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(ingested, 1);
+        let due = scheduler.due_batch(&scope, causal_tick, 1).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].position, plant_position);
+
+        let committed = execute_neighbor_block_behavior_event(
+            &scope,
+            &due,
+            owner.as_ref(),
+            &source_epoch,
+            &neighborhood,
+            &behavior_registry,
+            &mut scheduler,
+            &mut ledger,
+        )
+        .unwrap()
+        .expect("lost farmland support must publish one canonical flower removal");
+        assert_eq!(committed.writes.len(), 1);
+        assert_eq!(committed.writes[0].previous_state, plant_state);
+        assert!(committed.writes[0].state.is_air());
+        assert_eq!(committed.edit_ledger_revision, 2);
+        assert_eq!(ledger.revision_for_world(world_id), 2);
+        assert_eq!(
+            owner.read_epoch().unwrap().region().get_block_state(plant_position).unwrap(),
+            Some(BlockStateKey::air())
+        );
+        assert_eq!(scheduler.pending_count(), 0);
+    }
+
     #[test]
     fn neighbor_behavior_discovery_rejects_ambiguous_composites() {
         let support = BlockSupportRule::SolidFaceBelow;
