@@ -1654,31 +1654,69 @@ fn process_voxel_block_behaviors(
     }
 }
 
-/// Finds a single leaf-distance behavior within a data-driven handler tree.
-fn leaf_distance_parameters(
-    handler: &BlockBehaviorHandler,
-) -> Option<(&str, &str, u8)> {
+/// Collects leaf-distance handlers through a data-driven handler tree.
+fn collect_leaf_distance_parameters<'a>(
+    handler: &'a BlockBehaviorHandler,
+    output: &mut Vec<(&'a str, &'a str, u8)>,
+) {
     match handler {
         BlockBehaviorHandler::LeafDistanceDecay {
             distance_property,
             persistent_property,
             maximum_distance,
-        } => Some((distance_property, persistent_property, *maximum_distance)),
+        } => output.push((distance_property, persistent_property, *maximum_distance)),
         BlockBehaviorHandler::Composite { handlers } => {
-            handlers.iter().find_map(leaf_distance_parameters)
+            for child in handlers {
+                collect_leaf_distance_parameters(child, output);
+            }
         }
-        _ => None,
+        _ => {}
     }
 }
 
-/// Finds a canonical support rule within a data-driven handler tree.
-fn plant_support_rule(handler: &BlockBehaviorHandler) -> Option<&BlockSupportRule> {
+/// Returns one leaf-distance behavior or an error for ambiguous composite definitions.
+fn leaf_distance_parameters(
+    handler: &BlockBehaviorHandler,
+) -> Result<Option<(&str, &str, u8)>, String> {
+    let mut matches = Vec::new();
+    collect_leaf_distance_parameters(handler, &mut matches);
+    match matches.as_slice() {
+        [] => Ok(None),
+        [parameters] => Ok(Some(*parameters)),
+        _ => Err(format!(
+            "neighbor handler contains {} leaf-distance reducers; exactly one is supported",
+            matches.len()
+        )),
+    }
+}
+
+/// Collects plant-support rules through a data-driven handler tree.
+fn collect_plant_support_rules<'a>(
+    handler: &'a BlockBehaviorHandler,
+    output: &mut Vec<&'a BlockSupportRule>,
+) {
     match handler {
-        BlockBehaviorHandler::PlantSupport { support } => Some(support),
+        BlockBehaviorHandler::PlantSupport { support } => output.push(support),
         BlockBehaviorHandler::Composite { handlers } => {
-            handlers.iter().find_map(plant_support_rule)
+            for child in handlers {
+                collect_plant_support_rules(child, output);
+            }
         }
-        _ => None,
+        _ => {}
+    }
+}
+
+/// Returns one plant-support rule or an error for ambiguous composite definitions.
+fn plant_support_rule(handler: &BlockBehaviorHandler) -> Result<Option<&BlockSupportRule>, String> {
+    let mut matches = Vec::new();
+    collect_plant_support_rules(handler, &mut matches);
+    match matches.as_slice() {
+        [] => Ok(None),
+        [support] => Ok(Some(*support)),
+        _ => Err(format!(
+            "neighbor handler contains {} plant-support reducers; exactly one is supported",
+            matches.len()
+        )),
     }
 }
 
@@ -1789,8 +1827,8 @@ fn execute_neighbor_block_behavior_event(
         return Ok(None);
     };
 
-    let support_rule = plant_support_rule(&definition.handler);
-    let leaf_parameters = leaf_distance_parameters(&definition.handler);
+    let support_rule = plant_support_rule(&definition.handler)?;
+    let leaf_parameters = leaf_distance_parameters(&definition.handler)?;
     if support_rule.is_none() && leaf_parameters.is_none() {
         return Err(format!(
             "neighbor handler for {} has no dedicated production reducer",
@@ -6094,6 +6132,42 @@ mod voxel_rebuild_identity_tests {
             Some(BlockStateKey::air())
         );
         assert_eq!(scheduler.pending_count(), 0);
+    }
+
+    #[test]
+    fn neighbor_behavior_discovery_rejects_ambiguous_composites() {
+        let support = BlockSupportRule::SolidFaceBelow;
+        let support_handler = BlockBehaviorHandler::PlantSupport {
+            support: support.clone(),
+        };
+        assert_eq!(
+            plant_support_rule(&support_handler).unwrap(),
+            Some(&support)
+        );
+        assert!(
+            plant_support_rule(&BlockBehaviorHandler::Composite {
+                handlers: vec![support_handler.clone(), support_handler],
+            })
+            .is_err(),
+            "the executor must not silently ignore a second support reducer"
+        );
+
+        let leaf_handler = BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property: "distance".to_owned(),
+            persistent_property: "persistent".to_owned(),
+            maximum_distance: 7,
+        };
+        assert_eq!(
+            leaf_distance_parameters(&leaf_handler).unwrap(),
+            Some(("distance", "persistent", 7))
+        );
+        assert!(
+            leaf_distance_parameters(&BlockBehaviorHandler::Composite {
+                handlers: vec![leaf_handler.clone(), leaf_handler],
+            })
+            .is_err(),
+            "the executor must not silently choose one of multiple leaf reducers"
+        );
     }
 
     #[test]
