@@ -579,9 +579,9 @@ fn build_voxel_region_internal(
                             } else {
                                 rotate_model_points(local_points, block_model_origin, rotation)
                             };
-                            let source_normal = quad
-                                .normal
-                                .unwrap_or_else(|| face_normal(block_face_from_minecraft(quad.face)));
+                            let source_normal = quad.normal.unwrap_or_else(|| {
+                                face_normal(block_face_from_minecraft(quad.face)).to_array()
+                            });
                             let normal = if identity_rotation {
                                 source_normal
                             } else {
@@ -6794,21 +6794,27 @@ fn build_official_granite_fixture_model(
 
 #[cfg(test)]
 mod official_granite_fixture_tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use bevy::{math::DVec3, mesh::Mesh};
 
     use super::{
         build_official_granite_fixture_model, build_voxel_partial_collision_products,
-        build_voxel_region_products,
+        build_voxel_region_products, build_voxel_region_products_with_models,
     };
     use crate::{
         config::RuntimeConfig,
         terrain::voxel_collision::build_voxel_collision_products,
         voxel::{
             BlockFace, BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry,
-            CollisionShapeTable, DimensionBounds, NamespacedId, VoxelChunk, VoxelChunkRegion,
-            VoxelWorldOwner,
+            CollisionShapeTable, DimensionBounds, FaceCullingRule, MinecraftModelAssetCatalog,
+            ModelGeometry, NamespacedId, VoxelChunk, VoxelChunkRegion, VoxelWorldOwner,
         },
     };
 

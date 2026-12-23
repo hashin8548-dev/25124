@@ -3479,6 +3479,7 @@ fn sync_voxel_chunk_read_views(
     mut store: ResMut<VoxelChunkReadStore>,
     mut events: ResMut<VoxelChunkEventFeed>,
     mut owner_runtime: ResMut<TerrainVoxelOwnerRuntime>,
+    model_assets: Res<MinecraftModelAssetRuntime>,
     mut behavior_scheduler: ResMut<crate::voxel::BlockBehaviorScheduler>,
     mut behavior_owner_event_cursor: ResMut<crate::voxel::BlockBehaviorOwnerEventCursor>,
     mut products: ResMut<VoxelChunkProductRegistry>,
