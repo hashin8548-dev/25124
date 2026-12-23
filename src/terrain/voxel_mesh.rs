@@ -5141,6 +5141,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         {
             commands.spawn((
                 Camera3d::default(),
+                bevy::prelude::Exposure::SUNLIGHT,
                 Camera {
                     clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
                     ..default()
@@ -5151,7 +5152,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                     ..OrthographicProjection::default_3d()
                 }),
                 Msaa::Off,
-                bevy::core_pipeline::tonemapping::Tonemapping::Linear,
+                bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
                 bevy::core_pipeline::tonemapping::DebandDither::Disabled,
                 transform,
             ));
@@ -6001,7 +6002,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 "target_height": TARGET_EDGE,
                 "pixel_format": "Rgba8UnormSrgb",
                 "sample_count": 1,
-                "tonemapping": "Linear",
+                "exposure_ev100": 15.0,
+                "tonemapping": "KhronosPbrNeutral",
                 "deband_dither": "Disabled"
             },
             "adapter": {
