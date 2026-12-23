@@ -435,7 +435,12 @@ pub struct BlockFaceTextureDefinition {
 #[serde(rename_all = "snake_case")]
 pub enum ProceduralAlphaShape {
     LeafCluster,
+    /// Generic five-petal flower fallback retained for existing project materials.
     Flower,
+    /// Species-specific silhouette used only when the authored Dandelion albedo is absent.
+    Dandelion,
+    /// Species-specific silhouette used only when the authored Poppy albedo is absent.
+    Poppy,
     Mushroom,
     Sapling,
 }
