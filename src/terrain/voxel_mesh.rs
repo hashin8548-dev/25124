@@ -89,8 +89,17 @@ fn append_crossed_planes(
         ),
     ];
     for (points, normal) in planes {
+        // Plane vertices are stored in [0, 1] block-local coordinates. Translate them
+        // to the absolute streamed block origin before rotating around the block centre.
+        let translated = points.map(|point| {
+            [
+                point[0] + block_origin[0],
+                point[1] + block_origin[1],
+                point[2] + block_origin[2],
+            ]
+        });
         buffers.push_quad(
-            rotate_model_points(points, block_origin, rotation),
+            rotate_model_points(translated, block_origin, rotation),
             (rotation * Vec3::from_array(normal)).to_array(),
             UVS,
         );
@@ -301,6 +310,18 @@ fn build_voxel_region_internal(
                         position
                     ));
                 }
+                let position_offset = capabilities.position_offset.resolve(position)?;
+                let block_model_origin = [
+                    block_local[0] + position_offset[0],
+                    block_local[1],
+                    block_local[2] + position_offset[1],
+                ];
+                if block_model_origin.iter().any(|value| !value.is_finite()) {
+                    return Err(format!(
+                        "voxel block {:?} position offset cannot be represented in its streamed terrain origin",
+                        position
+                    ));
+                }
 
                 if include_collision_shapes {
                     append_collision_shapes(
@@ -357,7 +378,7 @@ fn build_voxel_region_internal(
                     };
                     append_crossed_planes(
                         meshes.entry((chunk.chunk_coord, material)).or_default(),
-                        block_local,
+                        block_model_origin,
                         rotation,
                     );
                     visible_face_count += 2;
@@ -416,7 +437,9 @@ fn build_voxel_region_internal(
                         } else {
                             rotate_model_face(face, rotation)
                         };
-                        if shape_touches_block_boundary(&shape, face) {
+                        if shape_touches_block_boundary(&shape, face)
+                            && model.culling != FaceCullingRule::Never
+                        {
                             let neighbor_state = face_neighbor_state_at_index(
                                 region,
                                 chunk,
@@ -462,11 +485,12 @@ fn build_voxel_region_internal(
                                 material
                             }
                         };
-                        let (local_points, local_normal) = face_quad(block_local, shape, face);
+                        let (local_points, local_normal) =
+                            face_quad(block_model_origin, shape, face);
                         let points = if identity_rotation {
                             local_points
                         } else {
-                            rotate_model_points(local_points, block_local, rotation)
+                            rotate_model_points(local_points, block_model_origin, rotation)
                         };
                         let normal = if identity_rotation {
                             local_normal
@@ -1671,9 +1695,11 @@ mod tests {
 
     #[test]
     fn crossed_plane_foliage_builds_two_chunk_owned_double_sided_surfaces() {
+        use bevy::mesh::VertexAttributeValues;
+
         use crate::voxel::{
-            BlockCapabilities, BlockStateDefinition, CollisionShape, FaceOcclusion,
-            ModelGeometry, RenderClass, SelectionShape,
+            BlockCapabilities, BlockPositionOffset, BlockStateDefinition, CollisionShape,
+            FaceCullingRule, FaceOcclusion, ModelGeometry, RenderClass, SelectionShape,
         };
 
         let block_id = NamespacedId::parse("test:foliage").unwrap();
@@ -1687,6 +1713,12 @@ mod tests {
         capabilities.collision = CollisionShape::None;
         capabilities.selection = SelectionShape::None;
         capabilities.occlusion = FaceOcclusion::default();
+        capabilities.support_faces = crate::voxel::BlockSupportFaces::default();
+        capabilities.model.culling = FaceCullingRule::Never;
+        capabilities.position_offset = BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: 0.25,
+        };
+        let position_offset = capabilities.position_offset;
 
         let mut registry = BlockStateRegistry::new();
         registry
@@ -1738,6 +1770,19 @@ mod tests {
             .attribute(Mesh::ATTRIBUTE_NORMAL)
             .expect("crossed planes must include normals");
         assert_eq!(normals.len(), 8);
+
+        let VertexAttributeValues::Float32x3(vertices) = positions else {
+            panic!("crossed-plane positions must be float3 values");
+        };
+        let shift = position_offset.resolve(position).unwrap();
+        for vertex in vertices {
+            assert!(vertex[0] >= 1.0 + shift[0] - 1.0e-6);
+            assert!(vertex[0] <= 2.0 + shift[0] + 1.0e-6);
+            assert!(vertex[1] >= 1.0 - 1.0e-6);
+            assert!(vertex[1] <= 2.0 + 1.0e-6);
+            assert!(vertex[2] >= 1.0 + shift[1] - 1.0e-6);
+            assert!(vertex[2] <= 2.0 + shift[1] + 1.0e-6);
+        }
     }
 
     #[test]
