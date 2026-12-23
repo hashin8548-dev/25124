@@ -9,7 +9,8 @@ use bevy::{
 
 use crate::voxel::{
     BlockFace, BlockModelTransform, BlockPosition, BlockStateKey, BlockStateRegistry,
-    CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, ModelGeometry, RenderClass,
+    CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
+    MinecraftModelFace, ModelGeometry, RenderClass, minecraft_model_material_key,
     SECTION_EDGE, SECTION_VOLUME, UnitBox, VoxelChunkRegion,
 };
 
@@ -137,6 +138,7 @@ pub(super) fn build_voxel_region(
         registry,
         terrain_origin_absolute,
         material_key,
+        None,
         true,
         None,
         None,
@@ -154,6 +156,7 @@ pub(super) fn build_voxel_region_render_only(
         registry,
         terrain_origin_absolute,
         material_key,
+        None,
         false,
         None,
         None,
@@ -172,6 +175,7 @@ pub(super) fn build_voxel_source_chunk_render_only(
         registry,
         terrain_origin_absolute,
         material_key,
+        None,
         false,
         Some(target_chunk),
         None,
@@ -203,11 +207,50 @@ pub(super) fn build_voxel_region_products(
         registry,
         terrain_origin_absolute,
     )?;
+    build_voxel_region_products_with_models(
+        region,
+        registry,
+        terrain_origin_absolute,
+        target_chunk,
+        include_collision_shapes,
+        owner_revision,
+        None,
+        material_key,
+    )
+}
+
+/// Revision-aware production entry point with an immutable resolved model catalog.
+pub(super) fn build_voxel_region_products_with_models(
+    region: &VoxelChunkRegion,
+    registry: &BlockStateRegistry,
+    terrain_origin_absolute: DVec3,
+    target_chunk: Option<[i64; 2]>,
+    include_collision_shapes: bool,
+    owner_revision: &VoxelProductOwnerRevision,
+    model_assets: Option<&MinecraftModelAssetCatalog>,
+    material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
+) -> Result<VoxelRenderOutput, String> {
+    if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
+        return Err("requested voxel render source chunk is unloaded in the captured owner epoch".to_owned());
+    }
+    if include_collision_shapes {
+        return Err(
+            "revision-aware render products require embedded collision shapes to be disabled; use the independent full-cube and partial-collider builders"
+                .to_owned(),
+        );
+    }
+    validate_voxel_product_owner_revision(
+        owner_revision,
+        region,
+        registry,
+        terrain_origin_absolute,
+    )?;
     build_voxel_region_internal(
         region,
         registry,
         terrain_origin_absolute,
         material_key,
+        model_assets,
         false,
         target_chunk,
         Some(owner_revision),
@@ -219,6 +262,7 @@ fn build_voxel_region_internal(
     registry: &BlockStateRegistry,
     terrain_origin_absolute: DVec3,
     material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
+    model_assets: Option<&MinecraftModelAssetCatalog>,
     include_collision_shapes: bool,
     target_chunk: Option<[i64; 2]>,
     owner_revision: Option<&VoxelProductOwnerRevision>,
@@ -391,6 +435,106 @@ fn build_voxel_region_internal(
                     continue;
                 }
 
+                if let ModelGeometry::Custom { model_id } = &model.geometry {
+                    let model_catalog = model_assets.ok_or_else(|| {
+                        format!(
+                            "voxel custom model '{}' for {} has no captured immutable model asset catalog",
+                            model_id, canonical.block_id
+                        )
+                    })?;
+                    let cached_model = model_catalog.model(model_id).ok_or_else(|| {
+                        let cause = model_catalog.error(model_id).unwrap_or(
+                            "model is not present in the captured custom-model asset catalog",
+                        );
+                        format!(
+                            "voxel custom model '{}' for {} is unavailable: {cause}",
+                            model_id, canonical.block_id
+                        )
+                    })?;
+
+                    for batch in &cached_model.material_batches {
+                        let material = minecraft_model_material_key(
+                            &canonical.block_id,
+                            model_id,
+                            &batch.texture_id,
+                        );
+                        let buffers = meshes
+                            .entry((chunk.chunk_coord, material))
+                            .or_default();
+
+                        for quad in &batch.quads {
+                            if model.culling != FaceCullingRule::Never
+                                && let Some(cullface) = quad.cullface
+                                && minecraft_quad_touches_cullface_boundary(quad, cullface)
+                            {
+                                let local_cullface = block_face_from_minecraft(cullface);
+                                let world_cullface = if identity_rotation {
+                                    local_cullface
+                                } else {
+                                    rotate_model_face(local_cullface, rotation)
+                                };
+                                let neighbor_state = face_neighbor_state_at_index(
+                                    region,
+                                    chunk,
+                                    section,
+                                    section_y,
+                                    position,
+                                    index,
+                                    world_cullface,
+                                    owner_revision.map(|owner| owner.unloaded_chunk_coords.as_ref()),
+                                )?;
+                                let cached_neighbor = match neighbor_state {
+                                    Some(neighbor) if std::ptr::eq(neighbor, state) => cached_state,
+                                    Some(neighbor) => state_cache.get(neighbor).ok_or_else(|| {
+                                        format!(
+                                            "voxel neighbor state '{}' is missing from the region palette cache",
+                                            neighbor.block_id
+                                        )
+                                    })?,
+                                    None => cached_air,
+                                };
+                                if !should_render_selected_face(
+                                    cached_state,
+                                    cached_neighbor,
+                                    world_cullface,
+                                    model.culling,
+                                ) {
+                                    continue;
+                                }
+                            }
+
+                            let local_points = quad.vertices.map(|vertex| {
+                                [
+                                    vertex.position[0] + block_model_origin[0],
+                                    vertex.position[1] + block_model_origin[1],
+                                    vertex.position[2] + block_model_origin[2],
+                                ]
+                            });
+                            let points = if identity_rotation {
+                                local_points
+                            } else {
+                                rotate_model_points(local_points, block_model_origin, rotation)
+                            };
+                            let source_normal = quad
+                                .normal
+                                .unwrap_or_else(|| face_normal(block_face_from_minecraft(quad.face)));
+                            let normal = if identity_rotation {
+                                source_normal
+                            } else {
+                                (rotation * Vec3::from_array(source_normal)).to_array()
+                            };
+                            let uvs = resolve_minecraft_model_quad_uvs(
+                                quad,
+                                selection.transform,
+                                rotation,
+                            )?;
+                            buffers.push_quad(points, normal, uvs);
+                            visible_face_count += 1;
+                        }
+                    }
+                    continue;
+                }
+
                 let full_cube_box = UnitBox {
                     min: [0.0; 3],
                     max: [1.0; 3],
@@ -535,6 +679,63 @@ fn build_voxel_region_internal(
         block_count,
         visible_face_count,
     })
+}
+
+fn block_face_from_minecraft(face: MinecraftModelFace) -> BlockFace {
+    match face {
+        MinecraftModelFace::Down => BlockFace::Down,
+        MinecraftModelFace::Up => BlockFace::Up,
+        MinecraftModelFace::North => BlockFace::North,
+        MinecraftModelFace::South => BlockFace::South,
+        MinecraftModelFace::West => BlockFace::West,
+        MinecraftModelFace::East => BlockFace::East,
+    }
+}
+
+fn minecraft_quad_touches_cullface_boundary(
+    quad: &crate::voxel::MinecraftModelQuad,
+    face: MinecraftModelFace,
+) -> bool {
+    let (axis, boundary) = match face {
+        MinecraftModelFace::Down => (1, 0.0),
+        MinecraftModelFace::Up => (1, 1.0),
+        MinecraftModelFace::North => (2, 0.0),
+        MinecraftModelFace::South => (2, 1.0),
+        MinecraftModelFace::West => (0, 0.0),
+        MinecraftModelFace::East => (0, 1.0),
+    };
+    quad.vertices
+        .iter()
+        .all(|vertex| (vertex.position[axis] - boundary).abs() <= 1.0e-5)
+}
+
+fn resolve_minecraft_model_quad_uvs(
+    quad: &crate::voxel::MinecraftModelQuad,
+    transform: BlockModelTransform,
+    rotation: Quat,
+) -> Result<[[f32; 2]; 4], String> {
+    let mut uvs = quad.vertices.map(|vertex| vertex.uv);
+    if transform.mirror_u {
+        for uv in &mut uvs {
+            uv[0] = 1.0 - uv[0];
+        }
+    }
+    if transform.uv_lock {
+        let face = block_face_from_minecraft(quad.face);
+        let turns = uv_lock_quarter_turns(face, rotation)?;
+        let correction = FaceUvTransform {
+            quarter_turns_clockwise: turns,
+            mirror_u: false,
+            mirror_v: false,
+        };
+        for uv in &mut uvs {
+            *uv = transform_uv(*uv, correction);
+        }
+    }
+    if uvs.iter().flatten().any(|coordinate| !coordinate.is_finite()) {
+        return Err("custom Minecraft model produced a non-finite transformed UV".to_owned());
+    }
+    Ok(uvs)
 }
 
 fn block_model_rotation(transform: BlockModelTransform) -> Quat {
