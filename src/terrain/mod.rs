@@ -6134,21 +6134,39 @@ mod voxel_rebuild_identity_tests {
     }
 
     #[test]
-    fn owner_event_runner_removes_plant_after_its_support_is_broken() {
-        let world_id = "phase-a-plant-support-runtime";
+    fn owner_event_runner_removes_flower_after_dirt_tag_support_is_broken() {
+        let world_id = "phase-a-flower-dirt-support-runtime";
         let support_position = BlockPosition { x: 8, y: 0, z: 8 };
         let plant_position = BlockPosition { x: 8, y: 1, z: 8 };
-        let stone_state = BlockStateKey::simple("minecraft:stone").unwrap();
-        let plant_state = BlockStateKey::simple("test:plant").unwrap();
+        let grass_state = BlockStateKey::simple("minecraft:grass_block").unwrap();
+        let plant_state = BlockStateKey::simple("test:flower").unwrap();
 
         let mut registry = BlockStateRegistry::new();
         registry
-            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:stone").unwrap())
+            .register(
+                crate::voxel::BlockStateDefinition::full_cube("minecraft:grass_block").unwrap(),
+            )
             .unwrap();
-        let mut plant = crate::voxel::BlockStateDefinition::full_cube("test:plant").unwrap();
-        plant.capabilities.support = BlockSupportRule::SolidFaceBelow;
+        registry
+            .register_block_tag(
+                crate::voxel::NamespacedId::parse("minecraft:dirt").unwrap(),
+                [crate::voxel::NamespacedId::parse("minecraft:grass_block").unwrap()],
+            )
+            .unwrap();
+        let support_rule = BlockSupportRule::AnyOf {
+            rules: vec![
+                BlockSupportRule::BlockTag {
+                    tag: crate::voxel::NamespacedId::parse("minecraft:dirt").unwrap(),
+                },
+                BlockSupportRule::BlockIds {
+                    ids: vec![crate::voxel::NamespacedId::parse("minecraft:farmland").unwrap()],
+                },
+            ],
+        };
+        let mut plant = crate::voxel::BlockStateDefinition::full_cube("test:flower").unwrap();
+        plant.capabilities.support = support_rule.clone();
         plant.capabilities.behavior = BlockBehaviorHandler::PlantSupport {
-            support: BlockSupportRule::SolidFaceBelow,
+            support: support_rule.clone(),
         };
         registry.register(plant).unwrap();
 
@@ -6159,7 +6177,7 @@ mod voxel_rebuild_identity_tests {
         let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
         source_chunk
-            .set_block_state_registered(support_position, stone_state.clone(), &registry)
+            .set_block_state_registered(support_position, grass_state.clone(), &registry)
             .unwrap();
         source_chunk
             .set_block_state_registered(plant_position, plant_state.clone(), &registry)
@@ -6188,7 +6206,7 @@ mod voxel_rebuild_identity_tests {
             source_chunk_coord: [0, 0],
             chunk_revision: source.chunk_revision(),
             position: support_position,
-            state: stone_state,
+            state: grass_state,
             face: Some(BlockFace::Up),
             distance: 1.0,
             point: [8.5, 1.0, 8.5],
@@ -6207,11 +6225,11 @@ mod voxel_rebuild_identity_tests {
         let mut behavior_registry = crate::voxel::BlockBehaviorRegistry::default();
         behavior_registry
             .register(
-                crate::voxel::NamespacedId::parse("test:plant").unwrap(),
+                crate::voxel::NamespacedId::parse("test:flower").unwrap(),
                 crate::voxel::BlockBehaviorDefinition {
                     disposition: crate::voxel::BehaviorDisposition::Implemented,
                     handler: BlockBehaviorHandler::PlantSupport {
-                        support: BlockSupportRule::SolidFaceBelow,
+                        support: support_rule,
                     },
                     blockers: Vec::new(),
                 },
@@ -6261,7 +6279,7 @@ mod voxel_rebuild_identity_tests {
             &mut ledger,
         )
         .unwrap()
-        .expect("lost support must publish one canonical plant removal");
+        .expect("lost dirt-tag support must publish one canonical flower removal");
         assert_eq!(committed.writes.len(), 1);
         assert_eq!(committed.writes[0].previous_state, plant_state);
         assert!(committed.writes[0].state.is_air());
