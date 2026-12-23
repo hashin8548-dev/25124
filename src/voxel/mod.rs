@@ -82,8 +82,9 @@ pub use loot::{
 pub use mining::{VoxelMiningSession, VoxelMiningTargetKey};
 pub use minecraft_model::{
     MinecraftBlockModel, MinecraftElementRotation, MinecraftElementRotationAxis,
-    MinecraftModelElement, MinecraftModelFace, MinecraftModelFaceData,
-    TextureReferenceFailure, TextureReferenceResolution,
+    MinecraftModelElement, MinecraftModelFace, MinecraftModelFaceData, MinecraftModelSet,
+    ResolvedMinecraftBlockModel, TextureReferenceFailure, TextureReferenceResolution,
+    MAX_MINECRAFT_MODEL_PARENT_DEPTH,
 };
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
