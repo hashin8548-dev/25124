@@ -1716,6 +1716,40 @@ mod tests {
         owner_at_with_ledger_revision(terrain_coord, 0)
     }
 
+    fn owner_at_with_registry(
+        terrain_coord: [i64; 2],
+        registry: BlockStateRegistry,
+    ) -> VoxelWorldOwner {
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let source_chunk_origin = [
+            terrain_coord[0] * super::super::SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            terrain_coord[1] * super::super::SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        ];
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..super::super::SOURCE_CHUNKS_PER_TERRAIN_REGION)
+            .flat_map(|z| {
+                (0..super::super::SOURCE_CHUNKS_PER_TERRAIN_REGION).map(move |x| {
+                    VoxelChunk::new(
+                        [source_chunk_origin[0] + x, source_chunk_origin[1] + z],
+                        bounds,
+                    )
+                    .unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        let region = VoxelChunkRegion::new(terrain_coord, source_chunk_origin, chunks).unwrap();
+        VoxelWorldOwner::new(
+            "world-owner-test",
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            BlockPosition { x: 0, y: 0, z: 0 },
+        )
+        .unwrap()
+    }
+
     fn owner_at_with_ledger_revision(
         terrain_coord: [i64; 2],
         edit_ledger_revision: u64,
@@ -1992,6 +2026,85 @@ mod tests {
             notices.notices[0].edit_ledger_revision,
             Some(destination_after.edit_ledger_revision())
         );
+    }
+
+    #[test]
+    fn cross_owner_axis_oriented_placement_commits_resolved_state_to_destination_owner() {
+        let mut registry = registry();
+        let mut pillar = BlockStateDefinition::full_cube("test:pillar").unwrap();
+        pillar.properties.insert(
+            "axis".to_owned(),
+            crate::voxel::StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        pillar.capabilities.behavior = crate::voxel::BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        registry.register(pillar).unwrap();
+
+        let source_owner = owner_at_with_registry([0, 0], registry.clone());
+        let destination_owner = owner_at_with_registry([1, 0], registry);
+        let target = east_boundary_target(&source_owner);
+        let source_before = source_owner.read_epoch().unwrap();
+        let destination_before = destination_owner.read_epoch().unwrap();
+        let destination = target.placement_position().unwrap();
+        assert_eq!(destination, BlockPosition { x: 128, y: 0, z: 0 });
+
+        let selected_state = BlockStateKey::simple("test:pillar").unwrap();
+        let resolved = crate::voxel::resolve_block_placement_state(
+            &selected_state,
+            target.face.unwrap(),
+            destination_before.registry(),
+        )
+        .unwrap();
+        assert_eq!(resolved.property("axis"), Some("x"));
+
+        let mut ledger = VoxelEditLedger::default();
+        let committed = VoxelWorldOwner::place_target_across_owners_with_ledger(
+            &source_owner,
+            &destination_owner,
+            &target,
+            resolved,
+            &mut ledger,
+            |position, _| position == destination,
+        )
+        .unwrap();
+
+        let source_after = source_owner.read_epoch().unwrap();
+        let destination_after = destination_owner.read_epoch().unwrap();
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence(),
+            "the source owner must not publish a destination-owned placement"
+        );
+        assert_eq!(
+            source_after.region().get_block_state(target.position).unwrap(),
+            Some(target.state.clone())
+        );
+        assert_eq!(
+            destination_after.owner_epoch_sequence(),
+            destination_before.owner_epoch_sequence() + 1
+        );
+        assert_eq!(destination_after.edit_ledger_revision(), 1);
+        let committed_state = destination_after
+            .region()
+            .get_block_state(destination)
+            .unwrap()
+            .expect("the destination owner must contain the committed pillar");
+        assert_eq!(committed_state.property("axis"), Some("x"));
+        assert_eq!(committed.position, destination);
+        assert_eq!(committed.state.property("axis"), Some("x"));
+        assert_eq!(committed.source_chunk_coord, [8, 0]);
+        assert_eq!(committed.edit_ledger_revision, 1);
+        assert_eq!(ledger.revision_for_world("world-owner-test"), 1);
+        assert_eq!(ledger.edited_block_count("world-owner-test"), 1);
     }
 
     #[test]
