@@ -361,6 +361,9 @@ impl BlockSupportRule {
         support_definition: &BlockStateDefinition,
         registry: &BlockStateRegistry,
     ) -> Result<bool, String> {
+        // Validate the complete predicate before the air fast path so malformed alternatives
+        // cannot be hidden by an empty support sample.
+        self.validate(&BTreeMap::new())?;
         let mut visited_nodes = 0;
         self.is_satisfied_by_at_depth(
             support_state,
@@ -2162,6 +2165,27 @@ mod tests {
         assert!(!BlockSupportRule::AnyBlockBelow
             .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
             .unwrap());
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![
+                    BlockSupportRule::AnyBlockBelow,
+                    BlockSupportRule::BlockTag {
+                        tag: NamespacedId::parse("minecraft:unknown_tag").unwrap(),
+                    },
+                ],
+            }
+            .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
+            .is_err(),
+            "an air sample must not hide an unknown tag in a composed support rule"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![BlockSupportRule::None],
+            }
+            .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
+            .is_err(),
+            "an air sample must not hide the None sentinel in a composed support rule"
+        );
     }
 
     #[test]
