@@ -268,19 +268,30 @@ impl BlockSupportRule {
     pub const MAX_ANY_OF_DEPTH: usize = 8;
     /// Maximum alternatives allowed in any one AnyOf node.
     pub const MAX_ANY_OF_BRANCHES: usize = 16;
+    /// Maximum total nodes evaluated across a complete support predicate tree.
+    pub const MAX_ANY_OF_NODES: usize = 64;
 
     pub fn validate(
         &self,
         properties: &BTreeMap<String, StatePropertyDefinition>,
     ) -> Result<(), String> {
-        self.validate_at_depth(properties, 0)
+        let mut visited_nodes = 0;
+        self.validate_at_depth(properties, 0, &mut visited_nodes)
     }
 
     fn validate_at_depth(
         &self,
         properties: &BTreeMap<String, StatePropertyDefinition>,
         any_of_depth: usize,
+        visited_nodes: &mut usize,
     ) -> Result<(), String> {
+        *visited_nodes = visited_nodes.saturating_add(1);
+        if *visited_nodes > Self::MAX_ANY_OF_NODES {
+            return Err(format!(
+                "block support predicate exceeds maximum node count {}",
+                Self::MAX_ANY_OF_NODES
+            ));
+        }
         if let Self::AnyOf { rules } = self {
             if any_of_depth >= Self::MAX_ANY_OF_DEPTH {
                 return Err(format!(
@@ -304,7 +315,7 @@ impl BlockSupportRule {
                         "block support any-of rule cannot contain the 'none' sentinel".to_owned(),
                     );
                 }
-                rule.validate_at_depth(properties, any_of_depth + 1)?;
+                rule.validate_at_depth(properties, any_of_depth + 1, visited_nodes)?;
             }
             return Ok(());
         }
@@ -350,7 +361,14 @@ impl BlockSupportRule {
         support_definition: &BlockStateDefinition,
         registry: &BlockStateRegistry,
     ) -> Result<bool, String> {
-        self.is_satisfied_by_at_depth(support_state, support_definition, registry, 0)
+        let mut visited_nodes = 0;
+        self.is_satisfied_by_at_depth(
+            support_state,
+            support_definition,
+            registry,
+            0,
+            &mut visited_nodes,
+        )
     }
 
     fn is_satisfied_by_at_depth(
@@ -359,7 +377,15 @@ impl BlockSupportRule {
         support_definition: &BlockStateDefinition,
         registry: &BlockStateRegistry,
         any_of_depth: usize,
+        visited_nodes: &mut usize,
     ) -> Result<bool, String> {
+        *visited_nodes = visited_nodes.saturating_add(1);
+        if *visited_nodes > Self::MAX_ANY_OF_NODES {
+            return Err(format!(
+                "block support predicate exceeds maximum node count {}",
+                Self::MAX_ANY_OF_NODES
+            ));
+        }
         if support_state.block_id != support_definition.block_id {
             return Err(format!(
                 "support state '{}' does not match its registered definition '{}'",
@@ -414,6 +440,7 @@ impl BlockSupportRule {
                         support_definition,
                         registry,
                         any_of_depth + 1,
+                        visited_nodes,
                     )?;
                 }
                 Ok(satisfied)
@@ -1916,6 +1943,28 @@ mod tests {
                 .is_satisfied_by(&stone_state, &stone_definition, &registry)
                 .is_err(),
             "runtime resolution must enforce the recursion limit too"
+        );
+
+        let over_budget = BlockSupportRule::AnyOf {
+            rules: vec![
+                BlockSupportRule::AnyOf {
+                    rules: vec![
+                        BlockSupportRule::AnyBlockBelow;
+                        BlockSupportRule::MAX_ANY_OF_BRANCHES
+                    ],
+                };
+                4
+            ],
+        };
+        assert!(
+            over_budget.validate(&BTreeMap::new()).is_err(),
+            "a low-depth tree with excessive aggregate nodes must be rejected"
+        );
+        assert!(
+            over_budget
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .is_err(),
+            "runtime evaluation must enforce the aggregate node budget too"
         );
 
         let air_definition = BlockStateDefinition {
