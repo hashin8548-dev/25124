@@ -67,6 +67,9 @@ jobs:
       - name: Test pinned dirt and logs block-tag manifest closure
         run: cargo test --locked --profile ci --jobs 2 pinned_dirt_block_tag_manifest_loads_from_versioned_data
 
+      - name: Test pinned logs tag source-closure tamper rejection
+        run: cargo test --locked --profile ci --jobs 2 pinned_logs_tag_manifest_rejects_tampered_source_closure
+
       - name: Test independent data and asset roots
         run: cargo test --locked --profile ci --jobs 2 catalogue_tag_manifest_uses_configured_data_root_not_assets_parent
 
@@ -81,6 +84,9 @@ jobs:
 
       - name: Test support-loss neighbor lifecycle
         run: cargo test --locked --profile ci --jobs 2 owner_event_runner_removes_plant_after_its_support_is_broken
+
+      - name: Test neighbor behavior reducer ambiguity rejection
+        run: cargo test --locked --profile ci --jobs 2 neighbor_behavior_discovery_rejects_ambiguous_composites
 
       - name: Test leaf-distance propagation through owner events
         run: cargo test --locked --profile ci --jobs 2 owner_event_runner_recalculates_leaf_distance_after_log_removal
