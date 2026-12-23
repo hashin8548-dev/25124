@@ -15,6 +15,7 @@ mod interface;
 mod item;
 mod loot;
 mod mining;
+mod minecraft_model;
 mod overlap;
 mod owner_epoch;
 mod projection;
@@ -79,6 +80,11 @@ pub use loot::{
     VOXEL_LOOT_CATALOGUE_SCHEMA_VERSION, VoxelLootDrop, VoxelLootRegistry,
 };
 pub use mining::{VoxelMiningSession, VoxelMiningTargetKey};
+pub use minecraft_model::{
+    MinecraftBlockModel, MinecraftElementRotation, MinecraftElementRotationAxis,
+    MinecraftModelElement, MinecraftModelFace, MinecraftModelFaceData,
+    TextureReferenceFailure, TextureReferenceResolution,
+};
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,
     VoxelChunkLifecycleKind, VoxelChunkLifecycleNotice, VoxelChunkNoticeBatch, VoxelChunkReadStore,
