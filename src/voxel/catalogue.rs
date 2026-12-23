@@ -1883,6 +1883,47 @@ mod tests {
     }
 
 #[test]
+    fn catalogue_tag_manifest_uses_configured_data_root_not_assets_parent() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let data_root = std::env::temp_dir().join(format!(
+            "25124-voxel-tag-data-root-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data_root);
+        fs::create_dir_all(&data_root).unwrap();
+        fs::copy(
+            root.join("data/voxel_block_tags.json"),
+            data_root.join("voxel_block_tags.json"),
+        )
+        .unwrap();
+
+        let (materials, assets) = project_context();
+        let loaded = load_block_catalogue(
+            &valid_document(),
+            CatalogueLoadContext {
+                project_root: root,
+                data_root: data_root.clone(),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap();
+
+        let dirt = NamespacedId::parse("minecraft:dirt").unwrap();
+        assert!(
+            loaded
+                .registry
+                .block_tag_contains(
+                    &dirt,
+                    &NamespacedId::parse("minecraft:grass_block").unwrap()
+                )
+                .unwrap(),
+            "the active data-root manifest must populate the loaded canonical registry"
+        );
+        fs::remove_dir_all(data_root).unwrap();
+    }
+
+#[test]
     fn loader_rejects_capability_behavior_drift_from_catalogue_descriptor() {
         let (materials, assets) = project_context();
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
