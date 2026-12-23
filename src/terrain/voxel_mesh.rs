@@ -5927,6 +5927,10 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             2,
             "canonical Dirt must be visible in both compiled-PBR review views"
         );
+        let catalogue_source = fs::read(project_root.join("data/voxel_block_catalogue.json"))
+            .expect("production voxel catalogue must be readable for Dirt review evidence");
+        let material_bytes = fs::read(project_root.join("data/blocks.json"))
+            .expect("project material definitions must be readable for Dirt review evidence");
         let catalogue_value: serde_json::Value = serde_json::from_slice(&catalogue_source)
             .expect("pinned block catalogue must remain valid JSON");
         let dirt_entry = catalogue_value["entries"]
