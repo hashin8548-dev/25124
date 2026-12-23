@@ -63,7 +63,7 @@ pub struct IdentityInventory {
     pub evidence: Value,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanonicalStateProperty {
     #[serde(rename = "type")]
@@ -74,7 +74,7 @@ pub struct CanonicalStateProperty {
     pub property_index: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanonicalBlockState {
     pub numeric_id: u32,
@@ -101,7 +101,7 @@ pub struct ShapeDefinition {
     pub geometry: CollisionShape,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceBehaviorClassification {
     Static,
@@ -110,7 +110,7 @@ pub enum SourceBehaviorClassification {
     Incompatible,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceBehaviorEvidence {
     pub classification: SourceBehaviorClassification,
@@ -130,7 +130,7 @@ pub struct SourceBehaviorEvidence {
     pub evidence_sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetBlockSemanticsEvidence {
     pub emitted_block_light: u8,
@@ -195,6 +195,16 @@ struct VoxelBlockTagManifest {
     schema_version: u32,
     target: VoxelBlockTagTarget,
     tags: Vec<VoxelBlockTagEntry>,
+}
+
+/// Optional, strictly pinned descriptor overlays for canonical identities whose source
+/// identity is already present in the main catalogue but whose runtime mapping is still unresolved.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockCandidateSupplement {
+    schema_version: u32,
+    target: TargetReference,
+    entries: Vec<CatalogueEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,7 +451,7 @@ pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
 ) -> Result<LoadedBlockCatalogue, String> {
-    let document: CatalogueDocument = serde_json::from_str(source)
+    let mut document: CatalogueDocument = serde_json::from_str(source)
         .map_err(|error| format!("block catalogue JSON is invalid: {error}"))?;
 
     if document.schema_version != VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION {
@@ -471,6 +481,7 @@ pub fn load_block_catalogue(
     }
     validate_target_reference(&document.target)?;
     let identity_inventory = validate_identity_inventory(&document.identity_inventory)?;
+    apply_voxel_block_candidate_supplement(&context.data_root, &document.target, &mut document.entries)?;
 
     let mut shapes = BTreeMap::new();
     for mut shape in document.shapes {
@@ -657,6 +668,103 @@ pub fn load_block_catalogue(
         statuses,
         shape_definitions: shapes,
     })
+}
+
+fn apply_voxel_block_candidate_supplement(
+    data_root: &Path,
+    catalogue_target: &TargetReference,
+    entries: &mut [CatalogueEntry],
+) -> Result<(), String> {
+    const SUPPLEMENT_NAME: &str = "voxel_block_candidates.json";
+    let path = data_root.join(SUPPLEMENT_NAME);
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "could not read optional candidate supplement {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let supplement: VoxelBlockCandidateSupplement = serde_json::from_str(&source)
+        .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    if supplement.schema_version != 1 {
+        return Err(format!(
+            "{} schema version {} is unsupported",
+            path.display(),
+            supplement.schema_version
+        ));
+    }
+    validate_target_reference(&supplement.target)?;
+    if supplement.target.minecraft_version != catalogue_target.minecraft_version
+        || !supplement.target.client_jar_sha1.eq_ignore_ascii_case(&catalogue_target.client_jar_sha1)
+        || !supplement.target.client_jar_sha256.eq_ignore_ascii_case(&catalogue_target.client_jar_sha256)
+        || !supplement.target.prismarine_blocks_sha256.eq_ignore_ascii_case(
+            &catalogue_target.prismarine_blocks_sha256,
+        )
+    {
+        return Err(format!(
+            "{} target does not match the main canonical block catalogue",
+            path.display()
+        ));
+    }
+    if supplement.entries.is_empty() {
+        return Err(format!(
+            "{} must contain at least one candidate descriptor",
+            path.display()
+        ));
+    }
+
+    let mut seen = BTreeSet::new();
+    for candidate in supplement.entries {
+        let parsed = NamespacedId::parse(&candidate.block_id)?;
+        if parsed.to_string() != candidate.block_id || !seen.insert(candidate.block_id.clone()) {
+            return Err(format!(
+                "{} contains a duplicate or non-canonical candidate ID '{}'",
+                path.display(),
+                candidate.block_id
+            ));
+        }
+        if candidate.status != MappingStatus::Unresolved {
+            return Err(format!(
+                "{} candidate '{}' must remain unresolved until full admission evidence exists",
+                path.display(),
+                candidate.block_id
+            ));
+        }
+        let Some(base) = entries.iter_mut().find(|entry| entry.block_id == candidate.block_id) else {
+            return Err(format!(
+                "{} candidate '{}' is absent from the main identity inventory",
+                path.display(),
+                candidate.block_id
+            ));
+        };
+        if base.status != MappingStatus::Unresolved
+            || candidate.canonical_source != base.canonical_source
+            || candidate.canonical_evidence != base.canonical_evidence
+            || candidate.canonical_state != base.canonical_state
+            || candidate.source_behavior != base.source_behavior
+            || candidate.target_semantics != base.target_semantics
+            || candidate.source_pack_override != base.source_pack_override
+            || candidate.source_pack_state != base.source_pack_state
+        {
+            return Err(format!(
+                "{} candidate '{}' attempts to override canonical source identity or target semantics",
+                path.display(),
+                candidate.block_id
+            ));
+        }
+        if candidate.definition.is_none() || candidate.material_handle.is_none() {
+            return Err(format!(
+                "{} candidate '{}' must provide a bounded runtime descriptor and project material handle",
+                path.display(),
+                candidate.block_id
+            ));
+        }
+        *base = candidate;
+    }
+    Ok(())
 }
 
 fn validate_identity_inventory(inventory: &IdentityInventory) -> Result<BTreeSet<String>, String> {
