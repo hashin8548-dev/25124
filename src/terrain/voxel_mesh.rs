@@ -7095,6 +7095,9 @@ mod official_granite_fixture_tests {
         let tangents = mesh
             .attribute(Mesh::ATTRIBUTE_TANGENT)
             .expect("custom model meshes retain a stable tangent attribute");
+        let bevy::mesh::VertexAttributeValues::Float32x4(tangents) = tangents else {
+            panic!("custom model tangent attribute must use Float32x4 storage");
+        };
         assert_eq!(tangents.len(), 24);
         assert!(
             tangents
