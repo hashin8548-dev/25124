@@ -64,7 +64,7 @@ jobs:
       - name: Test canonical block-tag registry
         run: cargo test --locked --profile ci --jobs 2 block_tag_registry_is_canonical_data_driven_and_distinguishes_unknown_tags
 
-      - name: Test pinned dirt block-tag manifest
+      - name: Test pinned dirt and logs block-tag manifest closure
         run: cargo test --locked --profile ci --jobs 2 pinned_dirt_block_tag_manifest_loads_from_versioned_data
 
       - name: Test independent data and asset roots
@@ -81,6 +81,9 @@ jobs:
 
       - name: Test support-loss neighbor lifecycle
         run: cargo test --locked --profile ci --jobs 2 owner_event_runner_removes_plant_after_its_support_is_broken
+
+      - name: Test leaf-distance propagation through owner events
+        run: cargo test --locked --profile ci --jobs 2 owner_event_runner_recalculates_leaf_distance_after_log_removal
 
       - name: Test cutout production mesh path
         run: cargo test --locked --profile ci --jobs 2 cutout_full_cube_geometry_uses_the_production_voxel_mesh_path
