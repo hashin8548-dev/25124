@@ -220,6 +220,15 @@ struct VoxelBlockTagSource {
     git_ref: String,
     path: String,
     git_blob_sha1: String,
+    #[serde(default)]
+    dependencies: Vec<VoxelBlockTagDependency>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoxelBlockTagDependency {
+    path: String,
+    git_blob_sha1: String,
 }
 
 fn load_pinned_block_tags(
@@ -238,6 +247,57 @@ fn load_pinned_block_tags(
         "minecraft:mud",
         "minecraft:muddy_mangrove_roots",
     ];
+    const PINNED_LOG_MEMBERS: &[&str] = &[
+        "minecraft:acacia_log",
+        "minecraft:acacia_wood",
+        "minecraft:birch_log",
+        "minecraft:birch_wood",
+        "minecraft:crimson_hyphae",
+        "minecraft:crimson_stem",
+        "minecraft:dark_oak_log",
+        "minecraft:dark_oak_wood",
+        "minecraft:jungle_log",
+        "minecraft:jungle_wood",
+        "minecraft:mangrove_log",
+        "minecraft:mangrove_wood",
+        "minecraft:oak_log",
+        "minecraft:oak_wood",
+        "minecraft:spruce_log",
+        "minecraft:spruce_wood",
+        "minecraft:stripped_acacia_log",
+        "minecraft:stripped_acacia_wood",
+        "minecraft:stripped_birch_log",
+        "minecraft:stripped_birch_wood",
+        "minecraft:stripped_crimson_hyphae",
+        "minecraft:stripped_crimson_stem",
+        "minecraft:stripped_dark_oak_log",
+        "minecraft:stripped_dark_oak_wood",
+        "minecraft:stripped_jungle_log",
+        "minecraft:stripped_jungle_wood",
+        "minecraft:stripped_mangrove_log",
+        "minecraft:stripped_mangrove_wood",
+        "minecraft:stripped_oak_log",
+        "minecraft:stripped_oak_wood",
+        "minecraft:stripped_spruce_log",
+        "minecraft:stripped_spruce_wood",
+        "minecraft:stripped_warped_hyphae",
+        "minecraft:stripped_warped_stem",
+        "minecraft:warped_hyphae",
+        "minecraft:warped_stem",
+    ];
+    const PINNED_LOG_DEPENDENCIES: &[(&str, &str)] = &[
+        ("data/minecraft/tags/blocks/acacia_logs.json", "84a0bc4c69e81e1a6ae4a09e4d959e396845823f"),
+        ("data/minecraft/tags/blocks/birch_logs.json", "9203a57bff1f1fe511ef28463f2db3b961907ffc"),
+        ("data/minecraft/tags/blocks/crimson_stems.json", "f78c7a3ca2cf29999c039bd9287773c32b41c056"),
+        ("data/minecraft/tags/blocks/dark_oak_logs.json", "f7f5a28e2df107d0819598c4a604a698c9f8cc43"),
+        ("data/minecraft/tags/blocks/jungle_logs.json", "437efbffa0f570603cd191c1c73aca0a64f0a930"),
+        ("data/minecraft/tags/blocks/logs_that_burn.json", "61d21004239f87049795b4b119685f2e326dea79"),
+        ("data/minecraft/tags/blocks/mangrove_logs.json", "d69fadff577943b3cb09659de27aae8dd8fa3a93"),
+        ("data/minecraft/tags/blocks/oak_logs.json", "d4bae2a20a7b5fef147bc50c8cfe843be5c10e36"),
+        ("data/minecraft/tags/blocks/spruce_logs.json", "a800842078ed82d0c9451be4266b3810dbec5599"),
+        ("data/minecraft/tags/blocks/warped_stems.json", "4da638696c9f3f0085328c693dd321f3332f025a"),
+    ];
+
     let path = data_root.join(MANIFEST_NAME);
     let source = std::fs::read_to_string(&path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
@@ -260,34 +320,88 @@ fn load_pinned_block_tags(
             path.display()
         ));
     }
-    if manifest.tags.len() != 1 {
+    if manifest.tags.len() != 2 {
         return Err(format!(
-            "{} must contain exactly the currently reconciled minecraft:dirt tag",
+            "{} must contain exactly the currently reconciled minecraft:dirt and minecraft:logs tags",
             path.display()
         ));
     }
 
+    let mut seen_tags = BTreeSet::new();
     for entry in manifest.tags {
         let tag_id = NamespacedId::parse(&entry.tag_id)?;
-        if tag_id.to_string() != entry.tag_id || entry.tag_id != "minecraft:dirt" {
+        if tag_id.to_string() != entry.tag_id || !seen_tags.insert(entry.tag_id.clone()) {
             return Err(format!(
-                "{} contains an unsupported or non-canonical tag ID '{}'",
+                "{} contains an unsupported, duplicate, or non-canonical tag ID '{}'",
                 path.display(), entry.tag_id
             ));
         }
+
+        let (expected_members, expected_path, expected_sha, expected_dependencies): (
+            &[&str],
+            &str,
+            &str,
+            &[(&str, &str)],
+        ) = match entry.tag_id.as_str() {
+            "minecraft:dirt" => (
+                PINNED_DIRT_MEMBERS,
+                "data/minecraft/tags/blocks/dirt.json",
+                "a75db4a093fb1a08e190c879218a74a451707851",
+                &[],
+            ),
+            "minecraft:logs" => (
+                PINNED_LOG_MEMBERS,
+                "data/minecraft/tags/blocks/logs.json",
+                "234e4fee28b2496da8ee9349881a5899718d32ae",
+                PINNED_LOG_DEPENDENCIES,
+            ),
+            _ => {
+                return Err(format!(
+                    "{} contains an unsupported tag ID '{}'",
+                    path.display(), entry.tag_id
+                ));
+            }
+        };
+
         if entry.source.repository != "InventivetalentDev/minecraft-assets"
             || entry.source.git_ref != "1.19.2"
-            || entry.source.path != "data/minecraft/tags/blocks/dirt.json"
-            || !entry.source.git_blob_sha1.eq_ignore_ascii_case(
-                "a75db4a093fb1a08e190c879218a74a451707851"
-            )
+            || entry.source.path != expected_path
+            || !entry.source.git_blob_sha1.eq_ignore_ascii_case(expected_sha)
         {
             return Err(format!(
-                "{} tag '{}' source does not match the pinned 1.19.2 dirt-tag asset",
+                "{} tag '{}' source does not match its pinned 1.19.2 block-tag asset",
                 path.display(), entry.tag_id
             ));
         }
         validate_digest(&entry.source.git_blob_sha1, 40, "block tag source git_blob_sha1")?;
+
+        let mut actual_dependencies = BTreeMap::new();
+        for dependency in &entry.source.dependencies {
+            validate_digest(
+                &dependency.git_blob_sha1,
+                40,
+                "block tag dependency git_blob_sha1",
+            )?;
+            if actual_dependencies
+                .insert(dependency.path.as_str(), dependency.git_blob_sha1.as_str())
+                .is_some()
+            {
+                return Err(format!(
+                    "{} tag '{}' repeats dependency source '{}'",
+                    path.display(), entry.tag_id, dependency.path
+                ));
+            }
+        }
+        let expected_dependencies = expected_dependencies
+            .iter()
+            .copied()
+            .collect::<BTreeMap<_, _>>();
+        if actual_dependencies != expected_dependencies {
+            return Err(format!(
+                "{} tag '{}' dependency provenance differs from the pinned 1.19.2 tag closure",
+                path.display(), entry.tag_id
+            ));
+        }
 
         let mut members = Vec::with_capacity(entry.members.len());
         let mut unique = BTreeSet::new();
@@ -301,17 +415,24 @@ fn load_pinned_block_tags(
             }
             members.push(block_id);
         }
-        let expected_members = PINNED_DIRT_MEMBERS
+        let expected_members = expected_members
             .iter()
             .map(|member| NamespacedId::parse(member))
             .collect::<Result<BTreeSet<_>, _>>()?;
         if unique != expected_members {
             return Err(format!(
-                "{} tag '{}' membership differs from the pinned Minecraft 1.19.2 source asset",
+                "{} tag '{}' membership differs from the pinned Minecraft 1.19.2 source tag closure",
                 path.display(), entry.tag_id
             ));
         }
         registry.register_block_tag(tag_id, members)?;
+    }
+
+    if seen_tags != BTreeSet::from(["minecraft:dirt".to_owned(), "minecraft:logs".to_owned()]) {
+        return Err(format!(
+            "{} is missing a required pinned block tag",
+            path.display()
+        ));
     }
     Ok(())
 }
