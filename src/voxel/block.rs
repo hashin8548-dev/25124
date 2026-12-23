@@ -327,6 +327,144 @@ pub struct BlockModelSelection<'a> {
     pub variant_index: Option<usize>,
 }
 
+/// Optional position-stable horizontal translation for Minecraft-style offset blocks.
+///
+/// The capability is separate from model transforms: it is derived from the absolute block
+/// position and shared by rendering, selection and interaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum BlockPositionOffset {
+    #[default]
+    None,
+    MinecraftXz {
+        max_horizontal_offset: f32,
+    },
+}
+
+impl BlockPositionOffset {
+    pub const MINECRAFT_DEFAULT_MAX_HORIZONTAL_OFFSET: f32 = 0.25;
+
+    /// Resolve the source-compatible X/Z displacement in metres.
+    ///
+    /// Minecraft 1.19.2 uses the stable BlockPos seed at (x, 0, z), with four bits
+    /// per horizontal axis. Arithmetic remains f32 until callers promote the result.
+    pub fn resolve(self, position: BlockPosition) -> Result<[f32; 2], String> {
+        let Self::MinecraftXz {
+            max_horizontal_offset,
+        } = self
+        else {
+            return Ok([0.0, 0.0]);
+        };
+
+        if position.x < i64::from(i32::MIN)
+            || position.x > i64::from(i32::MAX)
+            || position.z < i64::from(i32::MIN)
+            || position.z > i64::from(i32::MAX)
+        {
+            return Err(format!(
+                "block position {:?} exceeds Minecraft 1.19.2's signed 32-bit X/Z offset range",
+                position
+            ));
+        }
+        if !max_horizontal_offset.is_finite()
+            || max_horizontal_offset <= 0.0
+            || max_horizontal_offset > Self::MINECRAFT_DEFAULT_MAX_HORIZONTAL_OFFSET
+        {
+            return Err(format!(
+                "Minecraft XZ maximum horizontal offset must be finite and in (0, {}]",
+                Self::MINECRAFT_DEFAULT_MAX_HORIZONTAL_OFFSET
+            ));
+        }
+
+        let seed = minecraft_block_rendering_seed(BlockPosition {
+            x: position.x,
+            y: 0,
+            z: position.z,
+        });
+        let displacement = |shift: u32| {
+            let sample = ((seed >> shift) & 15) as f32;
+            let normalized = sample / 15.0_f32;
+            let centered = normalized - 0.5_f32;
+            let half_scaled = centered * 0.5_f32;
+            let scaled = half_scaled * max_horizontal_offset;
+            scaled.clamp(-max_horizontal_offset, max_horizontal_offset)
+        };
+
+        Ok([displacement(0), displacement(8)])
+    }
+
+    fn maximum_axis_displacement(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::MinecraftXz {
+                max_horizontal_offset,
+            } => max_horizontal_offset * 0.25_f32,
+        }
+    }
+
+    fn validate_for(self, capabilities: &BlockCapabilities) -> Result<(), String> {
+        let Self::MinecraftXz {
+            max_horizontal_offset,
+        } = self
+        else {
+            return Ok(());
+        };
+        if !max_horizontal_offset.is_finite()
+            || max_horizontal_offset <= 0.0
+            || max_horizontal_offset > Self::MINECRAFT_DEFAULT_MAX_HORIZONTAL_OFFSET
+        {
+            return Err(format!(
+                "Minecraft XZ maximum horizontal offset must be finite and in (0, {}]",
+                Self::MINECRAFT_DEFAULT_MAX_HORIZONTAL_OFFSET
+            ));
+        }
+        if capabilities.collision != CollisionShape::None {
+            return Err("Minecraft XZ position offsets require collision-free blocks".to_owned());
+        }
+        if !capabilities.occlusion.full_faces.is_empty() {
+            return Err("Minecraft XZ position offsets cannot declare occluding faces".to_owned());
+        }
+        if !capabilities.support_faces.full_faces.is_empty() {
+            return Err("Minecraft XZ position offsets cannot declare support faces".to_owned());
+        }
+        if capabilities.model.culling != FaceCullingRule::Never
+            || capabilities
+                .model_variants
+                .iter()
+                .any(|variant| variant.model.culling != FaceCullingRule::Never)
+        {
+            return Err("Minecraft XZ position offsets require FaceCullingRule::Never".to_owned());
+        }
+
+        let maximum = self.maximum_axis_displacement();
+        match &capabilities.selection {
+            SelectionShape::None => {}
+            SelectionShape::Boxes { boxes } => {
+                let maximum_local = 1.0_f32 - maximum;
+                for shape in boxes {
+                    if shape.min[0] < maximum
+                        || shape.min[2] < maximum
+                        || shape.max[0] > maximum_local
+                        || shape.max[2] > maximum_local
+                    {
+                        return Err(
+                            "Minecraft XZ position offset would move a selection box outside its DDA cell"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            SelectionShape::FullCube | SelectionShape::SameAsCollision => {
+                return Err(
+                    "Minecraft XZ position offsets require no selection shape or cell-local selection boxes"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Minecraft 1.19.2 AbstractBlock.getRenderingSeed / Mth.getSeed(BlockPos).
 pub fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
     let seed = (position.x.wrapping_mul(3_129_871))
@@ -542,6 +680,9 @@ pub struct BlockCapabilities {
     /// Source support surfaces. This is deliberately independent of collision and occlusion.
     #[serde(default)]
     pub support_faces: BlockSupportFaces,
+    /// Optional position-derived horizontal translation shared by render and selection paths.
+    #[serde(default)]
+    pub position_offset: BlockPositionOffset,
     pub physical: PhysicalProperties,
     pub interactions: BlockInteractions,
     pub fluid: Option<FluidProperties>,
@@ -575,6 +716,7 @@ impl BlockCapabilities {
             selection: SelectionShape::SameAsCollision,
             occlusion: FaceOcclusion::full_cube(),
             support_faces: BlockSupportFaces::full_cube(),
+            position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
             interactions: BlockInteractions::default(),
             fluid: None,
@@ -602,6 +744,7 @@ impl BlockCapabilities {
             selection: SelectionShape::None,
             occlusion: FaceOcclusion::default(),
             support_faces: BlockSupportFaces::default(),
+            position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
             interactions: BlockInteractions {
                 breakable: false,
@@ -730,6 +873,7 @@ impl BlockCapabilities {
         self.light.validate()?;
         self.mining.validate()?;
         self.support.validate(&BTreeMap::new())?;
+        self.position_offset.validate_for(self)?;
         self.persistence.validate()?;
         if self.render_class == RenderClass::NonRendered && self.model.geometry.is_rendered() {
             return Err("non_rendered blocks must use invisible model geometry".to_owned());
@@ -1307,6 +1451,7 @@ mod tests {
             },
             occlusion: FaceOcclusion::default(),
             support_faces: BlockSupportFaces::default(),
+            position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
             interactions: Default::default(),
             fluid: None,
@@ -1477,11 +1622,20 @@ mod tests {
             .as_object_mut()
             .expect("block capabilities serialize as an object")
             .remove("support_faces");
+        legacy_value
+            .as_object_mut()
+            .expect("block capabilities serialize as an object")
+            .remove("position_offset");
 
         let legacy: BlockCapabilities = serde_json::from_value(legacy_value).unwrap();
         assert!(
             legacy.support_faces.full_faces.is_empty(),
             "legacy definitions must not inherit support faces from their collision or full-cube constructor"
+        );
+        assert_eq!(
+            legacy.position_offset,
+            BlockPositionOffset::None,
+            "legacy definitions must default to unshifted block positions"
         );
         assert!(
             BlockCapabilities::full_cube().support_faces.is_full_cube(),
@@ -1644,6 +1798,7 @@ mod tests {
             selection: SelectionShape::None,
             occlusion: Default::default(),
             support_faces: BlockSupportFaces::default(),
+            position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
             interactions: Default::default(),
             fluid: None,
@@ -1791,6 +1946,100 @@ mod tests {
             .capabilities
             .model_for_state(&canonical);
         assert!(matches!(model.geometry, ModelGeometry::Custom { .. }));
+    }
+
+    #[test]
+    fn minecraft_xz_position_offset_matches_pinned_1_19_2_vectors_and_ignores_y() {
+        let offset = BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: 0.25,
+        };
+        let cases = [
+            (BlockPosition { x: 0, y: 0, z: 0 }, [0xbd80_0000, 0xbd80_0000]),
+            (BlockPosition { x: 1, y: 0, z: 0 }, [0x3cee_eef0, 0xbb88_8888]),
+            (BlockPosition { x: 1, y: 24, z: 8 }, [0xbd3b_bbbc, 0xbd19_999a]),
+            (BlockPosition { x: -1, y: -64, z: -1 }, [0xbcaa_aaaa, 0xbcaa_aaaa]),
+            (BlockPosition { x: 17, y: 12, z: -31 }, [0x3caa_aaac, 0xbd19_999a]),
+        ];
+        for (position, expected_bits) in cases {
+            let resolved = offset.resolve(position).unwrap();
+            assert_eq!(
+                [resolved[0].to_bits(), resolved[1].to_bits()],
+                expected_bits,
+                "pinned XZ offset changed at {position:?}"
+            );
+            let other_y = offset
+                .resolve(BlockPosition {
+                    y: position.y.saturating_add(7),
+                    ..position
+                })
+                .unwrap();
+            assert_eq!(resolved, other_y, "XZ offset must ignore block Y");
+        }
+
+        assert!(
+            offset
+                .resolve(BlockPosition {
+                    x: i64::from(i32::MAX) + 1,
+                    y: 0,
+                    z: 0,
+                })
+                .is_err(),
+            "the source BlockPos X domain is signed 32-bit"
+        );
+        assert!(
+            offset
+                .resolve(BlockPosition {
+                    x: 0,
+                    y: 0,
+                    z: i64::from(i32::MIN) - 1,
+                })
+                .is_err(),
+            "the source BlockPos Z domain is signed 32-bit"
+        );
+    }
+
+    #[test]
+    fn minecraft_xz_position_offset_requires_safe_render_collision_and_selection_capabilities() {
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.position_offset = BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: 0.25,
+        };
+        capabilities.collision = CollisionShape::None;
+        capabilities.selection = SelectionShape::Boxes {
+            boxes: vec![UnitBox::new([0.3125, 0.0, 0.3125], [0.6875, 0.625, 0.6875]).unwrap()],
+        };
+        capabilities.occlusion = FaceOcclusion::default();
+        capabilities.support_faces = BlockSupportFaces::default();
+        capabilities.model.culling = FaceCullingRule::Never;
+        capabilities.validate().unwrap();
+
+        let mut invalid = capabilities.clone();
+        invalid.collision = CollisionShape::FullCube;
+        assert!(invalid.validate().unwrap_err().contains("collision-free"));
+
+        let mut invalid = capabilities.clone();
+        invalid.support_faces = BlockSupportFaces::full_cube();
+        assert!(invalid.validate().unwrap_err().contains("support faces"));
+
+        let mut invalid = capabilities.clone();
+        invalid.model.culling = FaceCullingRule::OpaqueFullFace;
+        assert!(invalid.validate().unwrap_err().contains("FaceCullingRule::Never"));
+
+        let mut invalid = capabilities.clone();
+        invalid.selection = SelectionShape::FullCube;
+        assert!(invalid.validate().unwrap_err().contains("DDA cell"));
+
+        let mut invalid = capabilities.clone();
+        invalid.selection = SelectionShape::Boxes {
+            boxes: vec![UnitBox::new([0.0, 0.0, 0.0], [0.5, 0.5, 0.5]).unwrap()],
+        };
+        assert!(invalid.validate().unwrap_err().contains("DDA cell"));
+
+        let mut invalid = capabilities;
+        invalid.position_offset = BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: f32::NAN,
+        };
+        assert!(invalid.validate().unwrap_err().contains("finite"));
     }
 
     #[test]
