@@ -6097,6 +6097,253 @@ mod voxel_rebuild_identity_tests {
     }
 
     #[test]
+    fn owner_event_runner_recalculates_leaf_distance_after_log_removal() {
+        let world_id = "phase-a-leaf-distance-runtime";
+        let log_position = BlockPosition { x: 9, y: 5, z: 8 };
+        let near_leaf_position = BlockPosition { x: 8, y: 5, z: 8 };
+        let outer_leaf_position = BlockPosition { x: 7, y: 5, z: 8 };
+        let log_state = BlockStateKey::simple("minecraft:oak_log").unwrap();
+        let near_leaf_state = BlockStateKey::new(
+            crate::voxel::NamespacedId::parse("test:leaves").unwrap(),
+            [
+                ("distance".to_owned(), "1".to_owned()),
+                ("persistent".to_owned(), "false".to_owned()),
+            ],
+        )
+        .unwrap();
+        let outer_leaf_state = BlockStateKey::new(
+            crate::voxel::NamespacedId::parse("test:leaves").unwrap(),
+            [
+                ("distance".to_owned(), "2".to_owned()),
+                ("persistent".to_owned(), "false".to_owned()),
+            ],
+        )
+        .unwrap();
+        let leaf_handler = BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property: "distance".to_owned(),
+            persistent_property: "persistent".to_owned(),
+            maximum_distance: 7,
+        };
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(
+                crate::voxel::BlockStateDefinition::full_cube("minecraft:oak_log").unwrap(),
+            )
+            .unwrap();
+        let mut leaves =
+            crate::voxel::BlockStateDefinition::full_cube("test:leaves").unwrap();
+        leaves.properties.insert(
+            "distance".to_owned(),
+            crate::voxel::StatePropertyDefinition::enumeration(
+                (1..=7).map(|value| value.to_string()),
+                Some("7".to_owned()),
+            )
+            .unwrap(),
+        );
+        leaves.properties.insert(
+            "persistent".to_owned(),
+            crate::voxel::StatePropertyDefinition::enumeration(
+                ["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        leaves.capabilities.behavior = leaf_handler.clone();
+        registry.register(leaves).unwrap();
+        registry
+            .register_block_tag(
+                crate::voxel::NamespacedId::parse("minecraft:logs").unwrap(),
+                [crate::voxel::NamespacedId::parse("minecraft:oak_log").unwrap()],
+            )
+            .unwrap();
+
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
+        source_chunk
+            .set_block_state_registered(log_position, log_state.clone(), &registry)
+            .unwrap();
+        source_chunk
+            .set_block_state_registered(near_leaf_position, near_leaf_state.clone(), &registry)
+            .unwrap();
+        source_chunk
+            .set_block_state_registered(outer_leaf_position, outer_leaf_state.clone(), &registry)
+            .unwrap();
+        region = region.with_replaced_source_chunk(source_chunk).unwrap();
+
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = Arc::new(
+            VoxelWorldOwner::new(
+                world_id,
+                1,
+                region,
+                registry,
+                shape_table,
+                BTreeSet::new(),
+                BlockPosition { x: 0, y: 0, z: 0 },
+            )
+            .unwrap(),
+        );
+        let initial = owner.read_epoch().unwrap();
+        let source = initial.region().source_chunk([0, 0]).unwrap();
+        let hit = BlockRayHit {
+            world_id: initial.world_id().to_owned(),
+            world_revision: initial.world_revision(),
+            owner_epoch_sequence: initial.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source.chunk_revision(),
+            position: log_position,
+            state: log_state,
+            face: Some(BlockFace::West),
+            distance: 1.0,
+            point: [9.0, 5.5, 8.5],
+            breakable: true,
+            placeable: true,
+        };
+
+        let mut ledger = VoxelEditLedger::default();
+        let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
+        assert_eq!(broken.edit_ledger_revision, 1);
+
+        let mut behavior_registry = crate::voxel::BlockBehaviorRegistry::default();
+        behavior_registry
+            .register(
+                crate::voxel::NamespacedId::parse("test:leaves").unwrap(),
+                crate::voxel::BlockBehaviorDefinition {
+                    disposition: crate::voxel::BehaviorDisposition::Implemented,
+                    handler: leaf_handler,
+                    blockers: Vec::new(),
+                },
+            )
+            .unwrap();
+
+        let mut owner_runtime = TerrainVoxelOwnerRuntime::default();
+        owner_runtime.by_region.insert([0, 0], owner.clone());
+        let scope = BlockBehaviorOwnerScope::new(world_id, [0, 0]).unwrap();
+        let mut scheduler = crate::voxel::BlockBehaviorScheduler::default();
+        let mut cursor = crate::voxel::BlockBehaviorOwnerEventCursor::default();
+
+        // Breaking the log schedules the adjacent leaf. Its distance rises from 1 to 3:
+        // the nearer leaf is no longer supported by the removed log, and the next leaf is 2 away.
+        let (first_epoch, first_neighborhood) = owner_runtime
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &scope)
+            .unwrap();
+        let first_tick = first_epoch.owner_epoch_sequence();
+        let first_ingested = cursor
+            .ingest_owner_epoch(
+                &mut scheduler,
+                &scope,
+                &first_epoch,
+                first_tick,
+                |events, current_tick| {
+                    derive_neighbor_update_requests_from_snapshots(
+                        &scope,
+                        events,
+                        current_tick,
+                        &behavior_registry,
+                        &first_epoch,
+                        &first_neighborhood,
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(first_ingested, 1);
+        let first_due = scheduler.due_batch(&scope, first_tick, 1).unwrap();
+        assert_eq!(first_due.len(), 1);
+        assert_eq!(first_due[0].position, near_leaf_position);
+        let first_commit = execute_neighbor_block_behavior_event(
+            &scope,
+            &first_due,
+            owner.as_ref(),
+            &first_epoch,
+            &first_neighborhood,
+            &behavior_registry,
+            &mut scheduler,
+            &mut ledger,
+        )
+        .unwrap()
+        .expect("the near leaf must publish its recalculated distance");
+        assert_eq!(first_commit.writes.len(), 1);
+        assert_eq!(
+            first_commit.writes[0].state.property("distance"),
+            Some("3")
+        );
+        assert_eq!(first_commit.edit_ledger_revision, 2);
+
+        // The first leaf's canonical state change is itself a neighbor event. The next leaf
+        // consumes the new distance and propagates the increase from 2 to 4.
+        let (second_epoch, second_neighborhood) = owner_runtime
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &scope)
+            .unwrap();
+        let second_tick = second_epoch.owner_epoch_sequence();
+        let second_ingested = cursor
+            .ingest_owner_epoch(
+                &mut scheduler,
+                &scope,
+                &second_epoch,
+                second_tick,
+                |events, current_tick| {
+                    derive_neighbor_update_requests_from_snapshots(
+                        &scope,
+                        events,
+                        current_tick,
+                        &behavior_registry,
+                        &second_epoch,
+                        &second_neighborhood,
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(second_ingested, 1);
+        let second_due = scheduler.due_batch(&scope, second_tick, 1).unwrap();
+        assert_eq!(second_due.len(), 1);
+        assert_eq!(second_due[0].position, outer_leaf_position);
+        let second_commit = execute_neighbor_block_behavior_event(
+            &scope,
+            &second_due,
+            owner.as_ref(),
+            &second_epoch,
+            &second_neighborhood,
+            &behavior_registry,
+            &mut scheduler,
+            &mut ledger,
+        )
+        .unwrap()
+        .expect("the outer leaf must consume the newly increased neighbor distance");
+        assert_eq!(second_commit.writes.len(), 1);
+        assert_eq!(
+            second_commit.writes[0].state.property("distance"),
+            Some("4")
+        );
+        assert_eq!(second_commit.edit_ledger_revision, 3);
+        assert_eq!(ledger.revision_for_world(world_id), 3);
+        let final_epoch = owner.read_epoch().unwrap();
+        assert_eq!(
+            final_epoch
+                .region()
+                .get_block_state(near_leaf_position)
+                .unwrap()
+                .unwrap()
+                .property("distance"),
+            Some("3")
+        );
+        assert_eq!(
+            final_epoch
+                .region()
+                .get_block_state(outer_leaf_position)
+                .unwrap()
+                .unwrap()
+                .property("distance"),
+            Some("4")
+        );
+        assert_eq!(scheduler.pending_count(), 0);
+    }
+
+    #[test]
     fn production_rebuild_snapshot_keeps_cardinal_halo_and_excludes_diagonal_owners() {
         let owner = owner_fixture("phase-a-halo-world", [0, 0], true);
         let east_owner = owner_fixture("phase-a-halo-world", [1, 0], false);
