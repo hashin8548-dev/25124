@@ -2251,7 +2251,7 @@ fn complete_minecraft_model_material_loads(
             runtime.errors.insert(key, error);
             continue;
         };
-        if !crate::blocks::prepare_terrain_albedo_image(image) {
+        if !crate::blocks::prepare_terrain_albedo_image(&mut image) {
             warn!(
                 "Voxel custom-model texture '{key}' uses an unsupported pixel layout for generated sRGB mipmaps; retaining it with the terrain sampler and base level"
             );
