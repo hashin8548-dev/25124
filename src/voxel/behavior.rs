@@ -364,6 +364,7 @@ impl BlockSupportRule {
         // Validate the complete predicate before the air fast path so malformed alternatives
         // cannot be hidden by an empty support sample.
         self.validate(&BTreeMap::new())?;
+        self.validate_runtime_references(registry)?;
         let mut visited_nodes = 0;
         self.is_satisfied_by_at_depth(
             support_state,
@@ -372,6 +373,41 @@ impl BlockSupportRule {
             0,
             &mut visited_nodes,
         )
+    }
+
+    /// Check registry-dependent inputs before evaluating a sample.
+    ///
+    /// This must run before the air fast path: an unavailable support sample cannot
+    /// turn an unknown tag or unsupported attached-face predicate into a valid negative.
+    /// Structural validation above bounds this traversal to the support-rule node budget.
+    fn validate_runtime_references(
+        &self,
+        registry: &BlockStateRegistry,
+    ) -> Result<(), String> {
+        match self {
+            Self::BlockTag { tag } => {
+                if registry.block_tags().any(|(registered, _)| registered == tag) {
+                    Ok(())
+                } else {
+                    Err(format!("block tag '{tag}' is not registered"))
+                }
+            }
+            Self::AnyOf { rules } => {
+                for rule in rules {
+                    rule.validate_runtime_references(registry)?;
+                }
+                Ok(())
+            }
+            Self::AttachedFace => Err(
+                "attached-face support cannot be resolved without a source attachment-face input"
+                    .to_owned(),
+            ),
+            Self::None
+            | Self::AnyBlockBelow
+            | Self::FullCubeBelow
+            | Self::SolidFaceBelow
+            | Self::BlockIds { .. } => Ok(()),
+        }
     }
 
     fn is_satisfied_by_at_depth(
@@ -2177,6 +2213,20 @@ mod tests {
             .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
             .is_err(),
             "an air sample must not hide an unknown tag in a composed support rule"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![BlockSupportRule::AttachedFace],
+            }
+            .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
+            .is_err(),
+            "an air sample must not hide an unsupported attached-face predicate"
+        );
+        assert!(
+            !dirt_or_farmland
+                .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
+                .unwrap(),
+            "known flower support alternatives must still resolve as unsupported on air"
         );
         assert!(
             BlockSupportRule::AnyOf {
