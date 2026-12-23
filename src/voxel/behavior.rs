@@ -996,6 +996,84 @@ impl BlockBehaviorWrite {
     }
 }
 
+/// Collects axis-oriented placement rules from one registered behavior tree.
+fn collect_axis_placement_rules<'a>(
+    handler: &'a BlockBehaviorHandler,
+    output: &mut Vec<(&'a str, &'a BTreeSet<String>)>,
+) {
+    match handler {
+        BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property,
+            allowed_axes,
+        } => output.push((axis_property, allowed_axes)),
+        BlockBehaviorHandler::Composite { handlers } => {
+            for child in handlers {
+                collect_axis_placement_rules(child, output);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolves state properties that depend on the exact clicked placement face.
+///
+/// The handler is read from the destination owner's canonical definition. Unhandled states are
+/// canonicalized unchanged; ambiguous composites, unsupported faces, unknown blocks, and invalid
+/// properties fail closed before the owner placement transaction begins.
+pub fn resolve_block_placement_state(
+    state: &BlockStateKey,
+    face: BlockFace,
+    registry: &BlockStateRegistry,
+) -> Result<BlockStateKey, String> {
+    let canonical = registry.canonicalize(state)?;
+    let definition = registry
+        .definition(&canonical.block_id)
+        .ok_or_else(|| format!("placement block '{}' has no registered definition", canonical.block_id))?;
+    let mut rules = Vec::new();
+    collect_axis_placement_rules(&definition.capabilities.behavior, &mut rules);
+
+    let (axis_property, allowed_axes) = match rules.as_slice() {
+        [] => return Ok(canonical),
+        [rule] => *rule,
+        _ => {
+            return Err(format!(
+                "placement behavior for '{}' contains {} axis-oriented reducers; exactly one is supported",
+                canonical.block_id,
+                rules.len()
+            ));
+        }
+    };
+
+    let axis = match face {
+        BlockFace::Down | BlockFace::Up => "y",
+        BlockFace::North | BlockFace::South => "z",
+        BlockFace::West | BlockFace::East => "x",
+    };
+    if !allowed_axes.contains(axis) {
+        return Err(format!(
+            "placement face {face:?} selects axis '{axis}', which '{}' does not allow",
+            canonical.block_id
+        ));
+    }
+    let property = definition.properties.get(axis_property).ok_or_else(|| {
+        format!(
+            "placement block '{}' is missing axis property definition '{axis_property}'",
+            canonical.block_id
+        )
+    })?;
+    if !property.allowed_values.contains(axis) {
+        return Err(format!(
+            "placement block '{}' axis property '{axis_property}' does not permit '{axis}'",
+            canonical.block_id
+        ));
+    }
+
+    let mut properties = canonical.properties;
+    properties.insert(axis_property.to_owned(), axis.to_owned());
+    let oriented = BlockStateKey::new(canonical.block_id, properties)?;
+    registry.canonicalize(&oriented)
+}
+
 /// Evaluate a data-driven handler against one immutable owner snapshot. Returned writes are
 /// proposals only; the owner must validate the expected state and commit them transactionally.
 pub fn evaluate_block_behavior(
@@ -1726,6 +1804,115 @@ mod tests {
             writes[0].next_state.property("distance"),
             Some("7"),
             "distance must increase again when the last supported neighbor disappears"
+        );
+    }
+
+    #[test]
+    fn axis_oriented_placement_resolves_clicked_face_and_preserves_other_state() {
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let mut definition = BlockStateDefinition {
+            block_id: NamespacedId::parse("test:pillar").unwrap(),
+            properties: BTreeMap::new(),
+            capabilities,
+        };
+        definition.properties.insert(
+            "axis".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        definition.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        registry.register(definition).unwrap();
+
+        let selected = BlockStateKey::new(
+            NamespacedId::parse("test:pillar").unwrap(),
+            [("waterlogged".to_owned(), "true".to_owned())],
+        )
+        .unwrap();
+        let cases = [
+            (BlockFace::Down, "y"),
+            (BlockFace::Up, "y"),
+            (BlockFace::North, "z"),
+            (BlockFace::South, "z"),
+            (BlockFace::West, "x"),
+            (BlockFace::East, "x"),
+        ];
+        for (face, expected_axis) in cases {
+            let placed =
+                resolve_block_placement_state(&selected, face, &registry).unwrap();
+            assert_eq!(placed.property("axis"), Some(expected_axis));
+            assert_eq!(placed.property("waterlogged"), Some("true"));
+        }
+    }
+
+    #[test]
+    fn axis_oriented_placement_fails_closed_for_restricted_or_ambiguous_rules() {
+        let mut restricted = BlockStateDefinition::full_cube("test:vertical_pillar").unwrap();
+        restricted.properties.insert(
+            "axis".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["y".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        restricted.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["y".to_owned()].into_iter().collect(),
+        };
+        let mut registry = BlockStateRegistry::new();
+        registry.register(restricted).unwrap();
+        let selected = BlockStateKey::simple("test:vertical_pillar").unwrap();
+        assert!(
+            resolve_block_placement_state(&selected, BlockFace::West, &registry).is_err(),
+            "a face selecting an undeclared axis must not silently retain the default"
+        );
+
+        let mut ambiguous = BlockStateDefinition::full_cube("test:ambiguous_pillar").unwrap();
+        ambiguous.properties.insert(
+            "axis".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        let axis_rule = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        ambiguous.capabilities.behavior = BlockBehaviorHandler::Composite {
+            handlers: vec![axis_rule.clone(), axis_rule],
+        };
+        registry.register(ambiguous).unwrap();
+        assert!(
+            resolve_block_placement_state(
+                &BlockStateKey::simple("test:ambiguous_pillar").unwrap(),
+                BlockFace::Up,
+                &registry,
+            )
+            .is_err(),
+            "multiple axis reducers must be rejected rather than choosing one"
         );
     }
 
