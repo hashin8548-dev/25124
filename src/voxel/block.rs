@@ -1221,7 +1221,7 @@ mod tests {
     use super::{
         BlockBehaviorHandler, BlockFace, BlockLightProperties, BlockMiningProperties,
         BlockPersistenceProperties, BlockSupportFaces, BlockSupportRule, BlockCapabilities,
-        BlockModel, BlockModelVariant, BlockStateDefinition, BlockStateRegistry, CollisionShape,
+        BlockPositionOffset, BlockModel, BlockModelVariant, BlockStateDefinition, BlockStateRegistry, CollisionShape,
         FaceCullingRule, FaceOcclusion, FaceTextureMaps, FaceUvTransform,
         FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, PhysicalProperties,
         RenderClass, SelectionShape, StatePropertyDefinition, UnitBox,
