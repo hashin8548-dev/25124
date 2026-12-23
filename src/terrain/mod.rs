@@ -6308,9 +6308,6 @@ mod voxel_rebuild_identity_tests {
             )
             .unwrap();
         registry
-            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:farmland").unwrap())
-            .unwrap();
-        registry
             .register_block_tag(
                 crate::voxel::NamespacedId::parse("minecraft:dirt").unwrap(),
                 [crate::voxel::NamespacedId::parse("minecraft:grass_block").unwrap()],
