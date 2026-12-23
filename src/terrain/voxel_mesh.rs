@@ -7009,6 +7009,96 @@ mod official_granite_fixture_tests {
     }
 
     #[test]
+    fn custom_model_zero_thickness_faces_keep_mesh_tangent_attributes() {
+        let directory = MinecraftModelFixtureDirectory::new();
+        let assets = directory.0.join("assets");
+        let data = directory.0.join("data");
+        fs::create_dir_all(assets.join("models/block")).unwrap();
+        fs::create_dir_all(assets.join("textures/block")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(
+            data.join("minecraft_resource_packs.json"),
+            r#"{"schema_version":1,"namespace_roots":[{"namespace":"test","path":"."}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            assets.join("models/block/thin.json"),
+            r##"{
+                "textures": {"all": "test:block/leaf"},
+                "elements": [{
+                    "from": [8, 0, 0],
+                    "to": [8, 16, 16],
+                    "faces": {
+                        "down": {"texture": "#all"},
+                        "up": {"texture": "#all"},
+                        "north": {"texture": "#all"},
+                        "south": {"texture": "#all"},
+                        "west": {"texture": "#all"},
+                        "east": {"texture": "#all"}
+                    }
+                }]
+            }"##,
+        )
+        .unwrap();
+        fs::write(assets.join("textures/block/leaf.png"), b"").unwrap();
+
+        let mut definition = BlockStateDefinition::full_cube("test:thin_plant").unwrap();
+        definition.capabilities.model.geometry = ModelGeometry::Custom {
+            model_id: NamespacedId::parse("test:block/thin").unwrap(),
+        };
+        definition.capabilities.model.culling = FaceCullingRule::Never;
+        let mut registry = BlockStateRegistry::new();
+        registry.register(definition).unwrap();
+        let catalog = MinecraftModelAssetCatalog::load(&data, &assets, &registry).unwrap();
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        chunks[0]
+            .set_block_state_registered(
+                BlockPosition { x: 1, y: 24, z: 1 },
+                BlockStateKey::simple("test:thin_plant").unwrap(),
+                &registry,
+            )
+            .unwrap();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let owner = captured_owner(&region, &registry, 21, 0, BTreeSet::new());
+        let epoch = owner.read_epoch().unwrap();
+        let revision = super::super::voxel_state_cache::voxel_product_owner_revision(
+            &epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
+        let render = build_voxel_region_products_with_models(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            Some([0, 0]),
+            false,
+            &revision,
+            Some(&catalog),
+            |_state, _face, _maps| Ok("unexpected-block-material".to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(render.visible_face_count, 6);
+        assert_eq!(render.meshes.len(), 1);
+        let mesh = &render.meshes[0].2;
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 24);
+        let tangents = mesh
+            .attribute(Mesh::ATTRIBUTE_TANGENT)
+            .expect("custom model meshes retain a stable tangent attribute");
+        assert_eq!(tangents.len(), 24);
+        assert!(
+            tangents
+                .iter()
+                .all(|tangent| tangent.iter().all(|component| component.is_finite())),
+            "degenerate source faces must not produce non-finite tangent values"
+        );
+    }
+
+    #[test]
     fn custom_model_material_batches_keep_source_chunk_ownership_and_owner_unload_invalidation() {
         let (registry, catalog, _directory) = registered_custom_model_fixture();
         let bounds = DimensionBounds::new(-64, 320).unwrap();
