@@ -301,6 +301,76 @@ pub struct MinecraftModelSet {
 }
 
 impl MinecraftModelSet {
+    /// Load a model and its complete parent chain through a caller-owned resource source.
+    ///
+    /// The callback defines namespace/resource-pack precedence and returns the exact JSON
+    /// document for a canonical model identifier. This keeps archive layout and filesystem
+    /// access outside the parser while still enforcing a bounded dependency walk.
+    pub fn load_with<F>(
+        root_id: &NamespacedId,
+        mut read_model_json: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut(&NamespacedId) -> Result<Option<String>, String>,
+    {
+        let mut models = BTreeMap::new();
+        let mut chain = Vec::<NamespacedId>::new();
+        let mut visited = BTreeMap::<NamespacedId, usize>::new();
+        let mut cursor = root_id.clone();
+
+        loop {
+            if let Some(first_seen) = visited.get(&cursor).copied() {
+                let mut cycle = chain[first_seen..]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                cycle.push(cursor.to_string());
+                return Err(format!(
+                    "Minecraft model parent cycle while loading: {}",
+                    cycle.join(" -> ")
+                ));
+            }
+            if chain.len() >= MAX_MINECRAFT_MODEL_PARENT_DEPTH {
+                return Err(format!(
+                    "Minecraft model parent chain from '{root_id}' exceeds the maximum depth of {MAX_MINECRAFT_MODEL_PARENT_DEPTH}"
+                ));
+            }
+
+            let requested_by = chain
+                .last()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| root_id.to_string());
+            let source = read_model_json(&cursor)
+                .map_err(|error| format!("could not read Minecraft model '{cursor}': {error}"))?
+                .ok_or_else(|| {
+                    format!(
+                        "Minecraft model '{requested_by}' references missing parent/model '{cursor}'"
+                    )
+                })?;
+            let model = MinecraftBlockModel::parse(&source)
+                .map_err(|error| format!("invalid Minecraft model '{cursor}': {error}"))?;
+            let parent = model
+                .parent
+                .as_deref()
+                .map(parse_minecraft_model_identifier)
+                .transpose()
+                .map_err(|error| {
+                    format!("Minecraft model '{cursor}' has an invalid parent identifier: {error}")
+                })?;
+
+            visited.insert(cursor.clone(), chain.len());
+            chain.push(cursor.clone());
+            models.insert(cursor, model);
+
+            let Some(parent) = parent else {
+                break;
+            };
+            cursor = parent;
+        }
+
+        Ok(Self { models })
+    }
+
     pub fn insert(
         &mut self,
         id: NamespacedId,
@@ -445,6 +515,8 @@ fn resolve_texture_reference_in_map(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{
         MinecraftBlockModel, MinecraftElementRotationAxis, MinecraftModelFace,
         MinecraftModelElement, MinecraftModelFaceData, MinecraftModelSet,
@@ -603,6 +675,109 @@ mod tests {
 
         assert!(inherited.elements.is_none());
         assert_eq!(explicitly_empty.elements, Some(Vec::new()));
+    }
+
+    #[test]
+    fn load_with_reads_the_complete_parent_chain_from_the_supplied_source() {
+        let documents = BTreeMap::from([
+            (
+                "owner:block/flower".to_owned(),
+                r##"{"parent":"base:block/plant","textures":{"petal":"owner:block/petal"}}"##.to_owned(),
+            ),
+            (
+                "base:block/plant".to_owned(),
+                r##"{"elements":[{"from":[0,0,8],"to":[16,16,8],"faces":{"north":{"texture":"#petal"}}}],"textures":{"petal":"base:block/petal"}}"##.to_owned(),
+            ),
+        ]);
+        let mut reads = Vec::new();
+        let models = MinecraftModelSet::load_with(
+            &model_id("owner:block/flower"),
+            |id| {
+                reads.push(id.to_string());
+                Ok(documents.get(&id.to_string()).cloned())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            reads,
+            vec!["owner:block/flower".to_owned(), "base:block/plant".to_owned()]
+        );
+        let resolved = models.resolve(&model_id("owner:block/flower")).unwrap();
+        assert_eq!(resolved.elements.len(), 1);
+        assert_eq!(
+            resolved.resolve_texture_reference("#petal"),
+            TextureReferenceResolution::Resolved {
+                texture_path: "owner:block/petal".to_owned(),
+                variable_chain: vec!["petal".to_owned()]
+            }
+        );
+    }
+
+    #[test]
+    fn load_with_fails_when_a_parent_document_is_missing() {
+        let documents = BTreeMap::from([(
+            "owner:block/flower".to_owned(),
+            r##"{"parent":"base:block/missing"}"##.to_owned(),
+        )]);
+        let error = MinecraftModelSet::load_with(
+            &model_id("owner:block/flower"),
+            |id| Ok(documents.get(&id.to_string()).cloned()),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("missing parent/model 'base:block/missing'"));
+    }
+
+    #[test]
+    fn load_with_rejects_parent_cycles_and_reports_the_dependency_path() {
+        let documents = BTreeMap::from([
+            (
+                "owner:block/first".to_owned(),
+                r##"{"parent":"owner:block/second"}"##.to_owned(),
+            ),
+            (
+                "owner:block/second".to_owned(),
+                r##"{"parent":"owner:block/first"}"##.to_owned(),
+            ),
+        ]);
+        let error = MinecraftModelSet::load_with(
+            &model_id("owner:block/first"),
+            |id| Ok(documents.get(&id.to_string()).cloned()),
+        )
+        .unwrap_err();
+
+        assert!(error.contains(
+            "owner:block/first -> owner:block/second -> owner:block/first"
+        ));
+    }
+
+    #[test]
+    fn load_with_enforces_the_parent_depth_limit_before_reading_an_extra_document() {
+        let mut documents = BTreeMap::new();
+        for index in 0..=super::MAX_MINECRAFT_MODEL_PARENT_DEPTH {
+            let source = if index == super::MAX_MINECRAFT_MODEL_PARENT_DEPTH {
+                r#"{"elements":[]}"#.to_owned()
+            } else {
+                format!(
+                    r#"{{"parent":"test:block/model_{}"}}"#,
+                    index + 1
+                )
+            };
+            documents.insert(format!("test:block/model_{index}"), source);
+        }
+        let mut reads = 0_usize;
+        let error = MinecraftModelSet::load_with(
+            &model_id("test:block/model_0"),
+            |id| {
+                reads += 1;
+                Ok(documents.get(&id.to_string()).cloned())
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("exceeds the maximum depth of 64"));
+        assert_eq!(reads, super::MAX_MINECRAFT_MODEL_PARENT_DEPTH);
     }
 
     #[test]
