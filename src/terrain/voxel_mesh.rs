@@ -5589,6 +5589,14 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("project material definitions must remain readable");
         let renderer_source = std::fs::read(project_root.join("src/terrain/voxel_mesh.rs"))
             .expect("flower renderer test source must remain readable");
+        // Bevy stores the negotiated render adapter in the RenderApp, not the main
+        // application world that owns gameplay/configuration resources.
+        let adapter_info = app
+            .get_sub_app(bevy::render::RenderApp)
+            .expect("flower render app must retain its selected adapter")
+            .world()
+            .resource::<bevy::render::renderer::RenderAdapterInfo>()
+            .clone();
         let manifest = serde_json::json!({
             "schema_version": 1,
             "status": "pending_review",
@@ -5608,13 +5616,13 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 "deband_dither": "Disabled"
             },
             "adapter": {
-                "name": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().name,
-                "vendor": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().vendor,
-                "device": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().device,
-                "device_type": format!("{:?}", app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().device_type),
-                "driver": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().driver,
-                "driver_info": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().driver_info,
-                "backend": format!("{:?}", app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().backend)
+                "name": adapter_info.name,
+                "vendor": adapter_info.vendor,
+                "device": adapter_info.device,
+                "device_type": format!("{:?}", adapter_info.device_type),
+                "driver": adapter_info.driver,
+                "driver_info": adapter_info.driver_info,
+                "backend": format!("{:?}", adapter_info.backend)
             },
             "pipeline": {
                 "visible_material_instances": phase_capture.visible_material_instances,
