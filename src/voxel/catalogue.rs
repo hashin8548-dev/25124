@@ -1061,6 +1061,7 @@ fn validate_catalogue_source_evidence(
                     "living_surface_spread",
                     "crop_growth",
                     "support_attached_light_emitter",
+                    "placement_and_support",
                 ] {
                     let source_requires_handler = source_families.contains(family);
                     let catalogue_has_handler = behavior_has_typed_family_handler(
@@ -1248,7 +1249,7 @@ fn behavior_has_typed_family_handler(handler: &BlockBehaviorHandler, family: &st
         ("leaf_distance_and_decay", BlockBehaviorHandler::LeafDistanceDecay { .. }) => true,
         ("living_surface_spread", BlockBehaviorHandler::SpreadableSurface { .. }) => true,
         ("crop_growth", BlockBehaviorHandler::CropGrowth { .. }) => true,
-        ("support_attached_light_emitter", BlockBehaviorHandler::PlantSupport { .. }) => true,
+        ("placement_and_support", BlockBehaviorHandler::PlantSupport { .. }) => true,
         _ => false,
     };
     direct_match
@@ -3606,6 +3607,21 @@ mod tests {
                 .get(&NamespacedId::parse("minecraft:mud").unwrap()),
             Some(&MappingStatus::Unsupported)
         );
+    }
+
+    #[test]
+    fn plant_support_handler_maps_to_placement_support_not_attached_light_emitter() {
+        let handler = BlockBehaviorHandler::PlantSupport {
+            support: BlockSupportRule::AnyBlockBelow,
+        };
+        assert!(behavior_has_typed_family_handler(
+            &handler,
+            "placement_and_support"
+        ));
+        assert!(!behavior_has_typed_family_handler(
+            &handler,
+            "support_attached_light_emitter"
+        ));
     }
 
     #[test]
