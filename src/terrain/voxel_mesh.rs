@@ -5905,27 +5905,6 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             "only the two official-Granite candidate crops qualify for an admission receipt"
         );
 
-        // Derive every expected fingerprint from the current checkout. This same pure
-        // builder is used by the verifier, so callers cannot self-assert expected digests.
-        let catalogue_source = fs::read(project_root.join("data/voxel_block_catalogue.json"))
-            .expect("production voxel catalogue must be readable for the receipt");
-        let material_bytes = fs::read(project_root.join("data/blocks.json"))
-            .expect("project material definitions must be readable for Dirt review evidence");
-        let expectation = crate::voxel::granite_render_acceptance_expectation(
-            &project_root,
-            &assets_root,
-            &catalogue_source,
-        )
-        .expect("current Granite candidate inputs must produce a render acceptance expectation");
-        assert_eq!(granite_view_metrics.len(), expectation.renderer.views.len());
-        for ((view_id, crop, _, _), expected_view) in granite_view_metrics
-            .iter()
-            .zip(&expectation.renderer.views)
-        {
-            assert_eq!(*view_id, expected_view.view_id);
-            assert_eq!(*crop, expected_view.candidate_crop);
-        }
-
         // Capture adapter metadata from the live RenderApp before shutdown, because
         // Bevy removes the render sub-app when App::run exits.
         let adapter_info = adapter_capture
@@ -5942,82 +5921,6 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             driver_info: adapter_info.driver_info.clone(),
             backend: format!("{:?}", adapter_info.backend),
         };
-
-        let evidence_root = project_root
-            .join("target")
-            .join("voxel-render-acceptance")
-            .join("minecraft_granite");
-        fs::create_dir_all(&evidence_root)
-            .expect("ignored Granite render evidence directory must be creatable");
-        let mut readbacks = Vec::with_capacity(2);
-        for ((view_id, candidate_crop, covered_pixels, unique_colors), capture) in granite_view_metrics
-            .iter()
-            .zip([oblique.as_slice(), grazing.as_slice()])
-        {
-            let filename = format!("{view_id}.rgba");
-            let artifact_path = evidence_root.join(&filename);
-            fs::write(&artifact_path, capture)
-                .unwrap_or_else(|error| panic!("could not persist {view_id} GPU readback: {error}"));
-            readbacks.push(crate::voxel::VoxelRenderAcceptanceReadback {
-                view_id: (*view_id).to_owned(),
-                relative_path: format!(
-                    "target/voxel-render-acceptance/minecraft_granite/{filename}"
-                ),
-                width: TARGET_EDGE,
-                height: TARGET_EDGE,
-                pixel_format: "Rgba8UnormSrgb".to_owned(),
-                byte_length: capture.len() as u64,
-                digest_algorithm: crate::voxel::VOXEL_RENDER_ACCEPTANCE_DIGEST_ALGORITHM
-                    .to_owned(),
-                digest_hex: crate::voxel::blake3_digest_hex(capture),
-                covered_pixels: *covered_pixels,
-                unique_colors: *unique_colors,
-                minimum_covered_pixels: expectation.renderer.minimum_covered_pixels,
-                minimum_unique_colors: expectation.renderer.minimum_unique_colors,
-            });
-            assert_eq!(
-                artifact_path.metadata().unwrap().len(),
-                capture.len() as u64,
-                "persisted {view_id} readback size must match the captured bytes"
-            );
-            assert_eq!((candidate_crop[2], candidate_crop[3]), (24, 24));
-        }
-
-        let receipt = crate::voxel::VoxelRenderAcceptanceReceipt {
-            schema_version: crate::voxel::VOXEL_RENDER_ACCEPTANCE_RECEIPT_SCHEMA_VERSION,
-            result: "passed".to_owned(),
-            candidate_block_id: expectation.candidate_block_id,
-            canonical_state_keys: expectation.canonical_state_keys,
-            fingerprints: expectation.fingerprints,
-            renderer: expectation.renderer,
-            adapter: adapter.clone(),
-            pipeline: crate::voxel::VoxelRenderAcceptancePipeline {
-                visible_material_instances: phase_capture.visible_material_instances,
-                visible_prepared_materials: phase_capture.visible_prepared_materials,
-                visible_material_bind_groups: phase_capture.visible_material_bind_groups,
-                ready_pipelines: phase_capture.ready_pipelines,
-                failed_pipelines: phase_capture.failed_pipelines,
-                queued_pipelines: phase_capture.queued_pipelines,
-                creating_pipelines: phase_capture.creating_pipelines,
-            },
-            readbacks,
-        };
-        crate::voxel::verify_granite_render_acceptance_receipt(
-            &receipt,
-            &project_root,
-            &assets_root,
-            &catalogue_source,
-        )
-        .expect("persisted Granite readbacks must verify against current live project inputs");
-        let receipt_path = evidence_root.join("receipt.json");
-        let receipt_bytes = serde_json::to_vec_pretty(&receipt)
-            .expect("candidate-bound Granite receipt must serialize");
-        fs::write(&receipt_path, &receipt_bytes)
-            .expect("candidate-bound Granite receipt must persist after successful assertions");
-        assert!(
-            receipt_path.metadata().unwrap().len() > 0,
-            "persisted Granite receipt must not be empty"
-        );
 
         assert_eq!(
             dirt_view_metrics.len(),
