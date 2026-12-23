@@ -463,14 +463,6 @@ fn nearest_selection_intersection(
     Ok(nearest)
 }
 
-fn intersect_unit_box(
-    ray: &BlockRay,
-    position: BlockPosition,
-    shape: &UnitBox,
-) -> Option<BoxIntersection> {
-    intersect_unit_box_with_offset(ray, position, shape, [0.0, 0.0])
-}
-
 fn exact_unit_box_axis_bounds(
     position: i64,
     local_min: f32,
