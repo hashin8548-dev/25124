@@ -2717,6 +2717,7 @@ fn stream_terrain_chunks(
             config.world.id, origin.0, config.world.dimension
         );
 
+        let worker_model_assets = model_assets.catalog.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
             let worker_started = Instant::now();
             let mut data = generation::generate_chunk_with_edit_snapshot(
@@ -2759,7 +2760,6 @@ fn stream_terrain_chunks(
                 edit_ledger_revision,
             )?;
             let worker_owner_epoch = worker_owner.read_epoch()?;
-            let worker_model_assets = model_assets.catalog.clone();
 
             let voxel_build = build_voxel_region_output(
                 region,
@@ -5856,6 +5856,7 @@ mod voxel_rebuild_identity_tests {
             root_entity,
             target_owner,
             &owner_runtime,
+            None,
         )
         .unwrap();
 
@@ -7170,7 +7171,7 @@ mod voxel_rebuild_identity_tests {
         let mut ecs_world = World::new();
         let root_entity = ecs_world.spawn_empty().id();
 
-        let snapshot = make_voxel_region_build_snapshot(root_entity, owner, &owners).unwrap();
+        let snapshot = make_voxel_region_build_snapshot(root_entity, owner, &owners, None).unwrap();
         assert_eq!(snapshot.build_region.boundary_chunk_count(), 32);
         assert!(
             snapshot
