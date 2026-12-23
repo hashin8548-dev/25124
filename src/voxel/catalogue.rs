@@ -1248,6 +1248,12 @@ fn behavior_has_typed_family_handler(handler: &BlockBehaviorHandler, family: &st
         ("leaf_distance_and_decay", BlockBehaviorHandler::LeafDistanceDecay { .. }) => true,
         ("living_surface_spread", BlockBehaviorHandler::SpreadableSurface { .. }) => true,
         ("crop_growth", BlockBehaviorHandler::CropGrowth { .. }) => true,
+        (
+            "support_attached_light_emitter",
+            BlockBehaviorHandler::PlantSupport {
+                support: BlockSupportRule::AttachedFace,
+            },
+        ) => true,
         _ => false,
     };
     direct_match
@@ -3608,17 +3614,41 @@ mod tests {
     }
 
     #[test]
-    fn plant_support_handler_does_not_claim_cross_cutting_dynamic_families() {
-        let handler = BlockBehaviorHandler::PlantSupport {
+    fn plant_support_family_mapping_distinguishes_attached_face_from_floor_support() {
+        let floor_support = BlockBehaviorHandler::PlantSupport {
             support: BlockSupportRule::AnyBlockBelow,
         };
+        let flower_support = BlockBehaviorHandler::PlantSupport {
+            support: BlockSupportRule::AnyOf {
+                rules: vec![
+                    BlockSupportRule::BlockTag {
+                        tag: NamespacedId::parse("minecraft:dirt").unwrap(),
+                    },
+                    BlockSupportRule::BlockIds {
+                        ids: vec![NamespacedId::parse("minecraft:farmland").unwrap()],
+                    },
+                ],
+            },
+        };
+        let attached_support = BlockBehaviorHandler::PlantSupport {
+            support: BlockSupportRule::AttachedFace,
+        };
+
         assert!(!behavior_has_typed_family_handler(
-            &handler,
-            "placement_and_support"
+            &floor_support,
+            "support_attached_light_emitter"
         ));
         assert!(!behavior_has_typed_family_handler(
-            &handler,
+            &flower_support,
             "support_attached_light_emitter"
+        ));
+        assert!(behavior_has_typed_family_handler(
+            &attached_support,
+            "support_attached_light_emitter"
+        ));
+        assert!(!behavior_has_typed_family_handler(
+            &flower_support,
+            "placement_and_support"
         ));
     }
 
