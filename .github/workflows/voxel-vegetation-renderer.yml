@@ -146,6 +146,9 @@ jobs:
       - name: Test registry fingerprint includes position-offset capability
         run: cargo test --locked --profile ci --jobs 2 registry_fingerprint_includes_position_offset_capability
 
+      - name: Test production resolver honors procedural alpha albedo fallback
+        run: cargo test --locked --profile ci --jobs 2 procedural_alpha_materials_allow_only_missing_authored_albedo
+
       - name: Render unresolved flowers through production WGPU cutout pipeline
         env:
           WGPU_BACKEND: vulkan
