@@ -5758,6 +5758,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
 
         let readback_data = Arc::new(Mutex::new([None, None]));
         let phase_frames = Arc::new(Mutex::new(Vec::new()));
+        let adapter_capture = Arc::new(Mutex::new(None));
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -5802,6 +5803,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("DefaultPlugins must install Bevy RenderApp");
         render_app
             .insert_resource(VoxelGpuOpaquePhaseDiagnostics(phase_frames.clone()))
+            .insert_resource(CandidatePbrAdapterInfo(adapter_capture.clone()))
             .add_systems(
                 bevy::render::Render,
                 capture_voxel_opaque_phase_diagnostics
@@ -5922,18 +5924,21 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             assert_eq!(*crop, expected_view.candidate_crop);
         }
 
-        let adapter_info = app
-            .world()
-            .get_resource::<bevy::render::renderer::RenderAdapterInfo>()
-            .expect("the renderer must expose the actual GPU adapter used for readback");
+        // Capture adapter metadata from the live RenderApp before shutdown, because
+        // Bevy removes the render sub-app when App::run exits.
+        let adapter_info = adapter_capture
+            .lock()
+            .expect("candidate PBR adapter metadata mutex poisoned")
+            .clone()
+            .expect("candidate PBR render adapter metadata must be captured before shutdown");
         let adapter = crate::voxel::VoxelRenderAcceptanceAdapter {
-            name: adapter_info.name.clone(),
+            name: adapter_info.name,
             vendor: adapter_info.vendor,
             device: adapter_info.device,
-            device_type: format!("{:?}", adapter_info.device_type),
-            driver: adapter_info.driver.clone(),
-            driver_info: adapter_info.driver_info.clone(),
-            backend: format!("{:?}", adapter_info.backend),
+            device_type: adapter_info.device_type,
+            driver: adapter_info.driver,
+            driver_info: adapter_info.driver_info,
+            backend: adapter_info.backend,
         };
 
         let evidence_root = project_root
@@ -6011,6 +6016,125 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             receipt_path.metadata().unwrap().len() > 0,
             "persisted Granite receipt must not be empty"
         );
+
+        assert_eq!(
+            dirt_view_metrics.len(),
+            2,
+            "canonical Dirt must be visible in both compiled-PBR review views"
+        );
+        let catalogue_value: serde_json::Value = serde_json::from_slice(&catalogue_source)
+            .expect("pinned block catalogue must remain valid JSON");
+        let dirt_entry = catalogue_value["entries"]
+            .as_array()
+            .expect("canonical block catalogue must contain entries")
+            .iter()
+            .find(|entry| entry["block_id"] == "minecraft:dirt")
+            .expect("canonical Dirt identity must remain present");
+        assert_eq!(
+            dirt_entry["status"], "unresolved",
+            "Dirt remains unresolved until independent candidate review and admission"
+        );
+        let dirt_manifest_bytes =
+            fs::read(assets_root.join("textures/compiled/dirt/manifest.json"))
+                .expect("compiled Dirt material manifest must be readable");
+        let dirt_descriptor_bytes =
+            serde_json::to_vec(dirt_entry).expect("Dirt candidate descriptor must serialize");
+        let dirt_evidence_root = project_root
+            .join("target")
+            .join("voxel-render-acceptance")
+            .join("dirt-substrate");
+        fs::create_dir_all(&dirt_evidence_root)
+            .expect("Dirt pending-review evidence directory must be creatable");
+        let mut dirt_candidate_views = Vec::with_capacity(2);
+        for ((view_id, candidate_crop, covered_pixels, unique_colors), capture) in dirt_view_metrics
+            .iter()
+            .zip([oblique.as_slice(), grazing.as_slice()])
+        {
+            let filename = format!("{view_id}.rgba");
+            let artifact_path = dirt_evidence_root.join(&filename);
+            fs::write(&artifact_path, capture)
+                .unwrap_or_else(|error| panic!("could not persist Dirt {view_id} readback: {error}"));
+            assert_eq!(
+                artifact_path.metadata().unwrap().len(),
+                capture.len() as u64,
+                "persisted Dirt {view_id} readback size must match the captured bytes"
+            );
+            dirt_candidate_views.push(serde_json::json!({
+                "view_id": view_id,
+                "candidate_block_id": "minecraft:dirt",
+                "candidate_crop": candidate_crop,
+                "covered_pixels": covered_pixels,
+                "unique_colors": unique_colors
+            }));
+        }
+        let dirt_review_manifest = serde_json::json!({
+            "schema_version": 1,
+            "status": "pending_review",
+            "candidate_id": "minecraft:dirt",
+            "candidate_catalogue_status": "unresolved",
+            "canonical_candidate_descriptor_blake3_256":
+                crate::voxel::blake3_digest_hex(&dirt_descriptor_bytes),
+            "catalogue_source_blake3_256":
+                crate::voxel::blake3_digest_hex(&catalogue_source),
+            "material_config_blake3_256":
+                crate::voxel::blake3_digest_hex(&material_bytes),
+            "compiled_material_manifest_blake3_256":
+                crate::voxel::blake3_digest_hex(&dirt_manifest_bytes),
+            "renderer_source_blake3_256":
+                crate::voxel::blake3_digest_hex(
+                    &fs::read(project_root.join("src/terrain/voxel_mesh.rs"))
+                        .expect("Dirt renderer source must remain readable")
+                ),
+            "renderer": {
+                "test_name": "candidate_production_pbr_materials_render_offscreen_with_compiled_textures",
+                "bevy_version": "0.20.1",
+                "target_width": TARGET_EDGE,
+                "target_height": TARGET_EDGE,
+                "pixel_format": "Rgba8UnormSrgb",
+                "sample_count": 1,
+                "tonemapping": "Linear",
+                "deband_dither": "Disabled"
+            },
+            "adapter": {
+                "name": adapter.name,
+                "vendor": adapter.vendor,
+                "device": adapter.device,
+                "device_type": adapter.device_type,
+                "driver": adapter.driver,
+                "driver_info": adapter.driver_info,
+                "backend": adapter.backend
+            },
+            "pipeline": {
+                "visible_material_instances": phase_capture.visible_material_instances,
+                "visible_prepared_materials": phase_capture.visible_prepared_materials,
+                "visible_material_bind_groups": phase_capture.visible_material_bind_groups,
+                "ready_pipelines": phase_capture.ready_pipelines,
+                "failed_pipelines": phase_capture.failed_pipelines,
+                "queued_pipelines": phase_capture.queued_pipelines,
+                "creating_pipelines": phase_capture.creating_pipelines
+            },
+            "readbacks": [
+                {
+                    "view_id": "oblique",
+                    "relative_path": "oblique.rgba",
+                    "byte_length": oblique.len(),
+                    "blake3_256": crate::voxel::blake3_digest_hex(oblique)
+                },
+                {
+                    "view_id": "grazing",
+                    "relative_path": "grazing.rgba",
+                    "byte_length": grazing.len(),
+                    "blake3_256": crate::voxel::blake3_digest_hex(grazing)
+                }
+            ],
+            "candidate_views": dirt_candidate_views
+        });
+        fs::write(
+            dirt_evidence_root.join("pending-review.json"),
+            serde_json::to_vec_pretty(&dirt_review_manifest)
+                .expect("Dirt pending-review manifest must serialize")
+        )
+        .expect("Dirt pending-review manifest must persist");
     }
 }
 
