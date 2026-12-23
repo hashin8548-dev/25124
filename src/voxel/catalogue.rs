@@ -913,15 +913,32 @@ fn validate_catalogue_source_evidence(
                 }
             }
             SourceBehaviorClassification::Dynamic => {
-                if behavior.disposition != BehaviorDisposition::Blocked
-                    || behavior.is_registerable()
-                    || !behavior.handler.has_blocker()
-                    || behavior.blockers.is_empty()
-                {
-                    return Err(format!(
-                        "{block_id} dynamic source behavior must remain blocked by a named lifecycle dependency"
-                    ));
+                match behavior.disposition {
+                    BehaviorDisposition::Blocked => {
+                        if behavior.is_registerable()
+                            || !behavior.handler.has_blocker()
+                            || behavior.blockers.is_empty()
+                        {
+                            return Err(format!(
+                                "{block_id} blocked dynamic behavior requires named lifecycle dependencies"
+                            ));
+                        }
+                    }
+                    BehaviorDisposition::Implemented => {
+                        validate_dynamic_flower_behavior_implementation(
+                            entry,
+                            block_id,
+                            evidence,
+                            behavior,
+                        )?;
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{block_id} dynamic source behavior must be implemented or explicitly blocked"
+                        ));
+                    }
                 }
+
                 let source_families: BTreeSet<_> = evidence
                     .handler_families
                     .iter()
@@ -1047,6 +1064,69 @@ fn validate_catalogue_source_evidence(
         return Err(format!("{block_id} has no source evidence partition"));
     }
     Ok(())
+}
+
+/// The pinned 1.19.2 FlowerBlock lifecycle is covered by two existing canonical paths:
+/// canPlaceAt is enforced by the owner's atomic placement support check, while
+/// getStateForNeighborUpdate is handled by the owner-event PlantSupport reducer.
+/// Keep this allowlist narrow; other dynamic classes require their own source/method mapping.
+fn validate_dynamic_flower_behavior_implementation(
+    entry: &CatalogueEntry,
+    block_id: &str,
+    evidence: &SourceBehaviorEvidence,
+    behavior: &BlockBehaviorDefinition,
+) -> Result<(), String> {
+    if evidence.source_class_name.as_deref() != Some("net.minecraft.block.FlowerBlock") {
+        return Err(format!(
+            "{block_id} has no implemented target mapping for dynamic source class {:?}",
+            evidence.source_class_name
+        ));
+    }
+
+    let expected_families = BTreeSet::from([
+        "neighbor_updates",
+        "placement_and_support",
+    ]);
+    let actual_families: BTreeSet<_> =
+        evidence.handler_families.iter().map(String::as_str).collect();
+    let actual_methods: BTreeSet<_> =
+        evidence.lifecycle_method_names.iter().map(String::as_str).collect();
+    let expected_methods =
+        BTreeSet::from(["canPlaceAt", "getStateForNeighborUpdate"]);
+    if actual_families != expected_families
+        || !evidence.source_class_capability_families.is_empty()
+        || !evidence.source_interface_capability_families.is_empty()
+        || actual_methods != expected_methods
+    {
+        return Err(format!(
+            "{block_id} FlowerBlock lifecycle evidence differs from the implemented support contract"
+        ));
+    }
+
+    let expected_support = BlockSupportRule::AnyOf {
+        rules: vec![
+            BlockSupportRule::BlockTag {
+                tag: NamespacedId::parse("minecraft:dirt")?,
+            },
+            BlockSupportRule::BlockIds {
+                ids: vec![NamespacedId::parse("minecraft:farmland")?],
+            },
+        ],
+    };
+    let definition = entry.definition.as_ref().ok_or_else(|| {
+        format!("{block_id} FlowerBlock implementation requires a canonical block definition")
+    })?;
+    if definition.capabilities.support != expected_support {
+        return Err(format!(
+            "{block_id} FlowerBlock definition must declare the pinned dirt-tag OR farmland support rule"
+        ));
+    }
+    match &behavior.handler {
+        BlockBehaviorHandler::PlantSupport { support } if *support == expected_support => Ok(()),
+        _ => Err(format!(
+            "{block_id} FlowerBlock implementation requires exactly one matching PlantSupport handler"
+        )),
+    }
 }
 
 fn behavior_has_blocker(handler: &BlockBehaviorHandler) -> bool {
