@@ -1,0 +1,419 @@
+{
+  "schema_version": 1,
+  "target": {
+    "minecraft_version": "1.19.2",
+    "client_jar_sha1": "055b30d860ead928cba3849ba920c88b6950b654",
+    "client_jar_sha256": "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db",
+    "prismarine_blocks_sha256": "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f"
+  },
+  "entries": [
+    {
+      "block_id": "minecraft:dandelion",
+      "status": "unresolved",
+      "reason": "minecraft:dandelion has a source-backed FlowerBlock descriptor. Atomic placement checks the canonical minecraft:dirt OR minecraft:farmland rule; the owner-event PlantSupport reducer removes the flower after support loss. The pinned 1.19.2 model dependency resolves through block/cross to double-sided crossed planes. Its unresolved target descriptor includes a procedural flower-alpha material, the pinned 6/16..11/16 outline, no collision, and deterministic Minecraft XZ position offset. It remains unresolved and is not registered or generated: candidate-specific GPU render acceptance is outstanding, and the active VoxelTerrain recipe still has no verified soil/biome/moisture surface or flora placement pass.",
+      "canonical_source": "pinned_minecraft_1_19_2_block_index",
+      "canonical_evidence": "Pinned Minecraft 1.19.2 block minecraft:dandelion: numeric_id=134, default_state_id=1666, state_id_range=1666..1666; defaults_status=decoded. Canonical state/property metadata is copied from the pinned reconciliation and independently validated against the pinned Prismarine block record; canonical_identity_status=verified_against_pinned_prismarine_data_and_mojang_client_jar; target_blockstate_present=true; model_dependency_status=official_blockstate_models_resolved; descriptive_bounding_box=empty; canonical_property_count=0. The bounding-box token is source metadata only and is not promoted to a runtime collision/selection descriptor.",
+      "material_handle": "dandelion",
+      "collision_shape_id": null,
+      "definition": {
+        "block_id": {
+          "namespace": "minecraft",
+          "path": "dandelion"
+        },
+        "properties": {},
+        "capabilities": {
+          "model": {
+            "geometry": {
+              "kind": "crossed_planes"
+            },
+            "face_textures": {},
+            "default_texture": {
+              "albedo": "textures/block/dandelion.png"
+            },
+            "face_uv": {},
+            "culling": "never"
+          },
+          "model_variants": [],
+          "render_class": "double_sided_cutout",
+          "collision": {
+            "kind": "none"
+          },
+          "selection": {
+            "kind": "boxes",
+            "boxes": [
+              {
+                "min": [
+                  0.3125,
+                  0,
+                  0.3125
+                ],
+                "max": [
+                  0.6875,
+                  0.625,
+                  0.6875
+                ]
+              }
+            ]
+          },
+          "occlusion": {
+            "full_faces": []
+          },
+          "support_faces": {
+            "full_faces": []
+          },
+          "position_offset": {
+            "kind": "minecraft_xz",
+            "max_horizontal_offset": 0.25
+          },
+          "physical": {
+            "friction": 0.6,
+            "restitution": 0,
+            "density_kg_m3": null
+          },
+          "interactions": {
+            "breakable": true,
+            "placeable": true,
+            "replaceable": false
+          },
+          "fluid": null,
+          "waterloggable": false,
+          "light": {
+            "emitted": 0,
+            "filter": 0
+          },
+          "support": {
+            "kind": "any_of",
+            "rules": [
+              {
+                "kind": "block_tag",
+                "tag": {
+                  "namespace": "minecraft",
+                  "path": "dirt"
+                }
+              },
+              {
+                "kind": "block_ids",
+                "ids": [
+                  {
+                    "namespace": "minecraft",
+                    "path": "farmland"
+                  }
+                ]
+              }
+            ]
+          },
+          "mining": {
+            "hardness": 0,
+            "blast_resistance": 0,
+            "diggable": true,
+            "harvest_tool_item_ids": [],
+            "drop_item_numeric_ids": [
+              183
+            ],
+            "source_material": "plant"
+          },
+          "behavior": {
+            "kind": "plant_support",
+            "support": {
+              "kind": "any_of",
+              "rules": [
+                {
+                  "kind": "block_tag",
+                  "tag": {
+                    "namespace": "minecraft",
+                    "path": "dirt"
+                  }
+                },
+                {
+                  "kind": "block_ids",
+                  "ids": [
+                    {
+                      "namespace": "minecraft",
+                      "path": "farmland"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "canonical_state": {
+        "numeric_id": 134,
+        "default_state_id": 1666,
+        "state_id_range": [
+          1666,
+          1666
+        ],
+        "properties": {},
+        "default_properties": {},
+        "defaults_status": "decoded"
+      },
+      "source_behavior": {
+        "classification": "dynamic",
+        "handler_families": [
+          "neighbor_updates",
+          "placement_and_support"
+        ],
+        "source_class_capability_families": [],
+        "source_interface_capability_families": [],
+        "lifecycle_method_names": [
+          "canPlaceAt",
+          "getStateForNeighborUpdate"
+        ],
+        "lifecycle_method_count": 2,
+        "unresolved_method_candidate_count": 0,
+        "source_class_name": "net.minecraft.block.FlowerBlock",
+        "review_status": "verified_pinned_1_19_2_class_superclass_and_implemented_interface_mapping",
+        "evidence_path": "target/voxel-catalogue-reference/minecraft-1.19.2-block-behavior-matrix.json",
+        "evidence_sha256": "bdfc30d6d0c01a3f4def6aed5f79c7a2f7cc78ec98ce4d29243839f4d2e43496"
+      },
+      "target_semantics": {
+        "emitted_block_light": 0,
+        "block_light_filter": 0,
+        "hardness": 0,
+        "blast_resistance": 0,
+        "diggable": true,
+        "harvest_tool_item_ids": null,
+        "drop_item_numeric_ids": [
+          183
+        ],
+        "material": "plant",
+        "collision_selection_status": "verified_pinned_minecraft_1_19_2_no_collision_with_6x10x6_outline",
+        "physical_properties_status": "not_available_from_this_registry_and_prismarine_block_identity_record"
+      },
+      "behavior_definition": {
+        "disposition": "implemented",
+        "handler": {
+          "kind": "plant_support",
+          "support": {
+            "kind": "any_of",
+            "rules": [
+              {
+                "kind": "block_tag",
+                "tag": {
+                  "namespace": "minecraft",
+                  "path": "dirt"
+                }
+              },
+              {
+                "kind": "block_ids",
+                "ids": [
+                  {
+                    "namespace": "minecraft",
+                    "path": "farmland"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "blockers": []
+      }
+    },
+    {
+      "block_id": "minecraft:poppy",
+      "status": "unresolved",
+      "reason": "minecraft:poppy has a source-backed FlowerBlock descriptor. Atomic placement checks the canonical minecraft:dirt OR minecraft:farmland rule; the owner-event PlantSupport reducer removes the flower after support loss. The pinned 1.19.2 model dependency resolves through block/cross to double-sided crossed planes. Its unresolved target descriptor includes a procedural flower-alpha material, the pinned 6/16..11/16 outline, no collision, and deterministic Minecraft XZ position offset. It remains unresolved and is not registered or generated: candidate-specific GPU render acceptance is outstanding, and the active VoxelTerrain recipe still has no verified soil/biome/moisture surface or flora placement pass.",
+      "canonical_source": "pinned_minecraft_1_19_2_block_index",
+      "canonical_evidence": "Pinned Minecraft 1.19.2 block minecraft:poppy: numeric_id=135, default_state_id=1667, state_id_range=1667..1667; defaults_status=decoded. Canonical state/property metadata is copied from the pinned reconciliation and independently validated against the pinned Prismarine block record; canonical_identity_status=verified_against_pinned_prismarine_data_and_mojang_client_jar; target_blockstate_present=true; model_dependency_status=official_blockstate_models_resolved; descriptive_bounding_box=empty; canonical_property_count=0. The bounding-box token is source metadata only and is not promoted to a runtime collision/selection descriptor.",
+      "material_handle": "poppy",
+      "collision_shape_id": null,
+      "definition": {
+        "block_id": {
+          "namespace": "minecraft",
+          "path": "poppy"
+        },
+        "properties": {},
+        "capabilities": {
+          "model": {
+            "geometry": {
+              "kind": "crossed_planes"
+            },
+            "face_textures": {},
+            "default_texture": {
+              "albedo": "textures/block/poppy.png"
+            },
+            "face_uv": {},
+            "culling": "never"
+          },
+          "model_variants": [],
+          "render_class": "double_sided_cutout",
+          "collision": {
+            "kind": "none"
+          },
+          "selection": {
+            "kind": "boxes",
+            "boxes": [
+              {
+                "min": [
+                  0.3125,
+                  0,
+                  0.3125
+                ],
+                "max": [
+                  0.6875,
+                  0.625,
+                  0.6875
+                ]
+              }
+            ]
+          },
+          "occlusion": {
+            "full_faces": []
+          },
+          "support_faces": {
+            "full_faces": []
+          },
+          "position_offset": {
+            "kind": "minecraft_xz",
+            "max_horizontal_offset": 0.25
+          },
+          "physical": {
+            "friction": 0.6,
+            "restitution": 0,
+            "density_kg_m3": null
+          },
+          "interactions": {
+            "breakable": true,
+            "placeable": true,
+            "replaceable": false
+          },
+          "fluid": null,
+          "waterloggable": false,
+          "light": {
+            "emitted": 0,
+            "filter": 0
+          },
+          "support": {
+            "kind": "any_of",
+            "rules": [
+              {
+                "kind": "block_tag",
+                "tag": {
+                  "namespace": "minecraft",
+                  "path": "dirt"
+                }
+              },
+              {
+                "kind": "block_ids",
+                "ids": [
+                  {
+                    "namespace": "minecraft",
+                    "path": "farmland"
+                  }
+                ]
+              }
+            ]
+          },
+          "mining": {
+            "hardness": 0,
+            "blast_resistance": 0,
+            "diggable": true,
+            "harvest_tool_item_ids": [],
+            "drop_item_numeric_ids": [
+              184
+            ],
+            "source_material": "plant"
+          },
+          "behavior": {
+            "kind": "plant_support",
+            "support": {
+              "kind": "any_of",
+              "rules": [
+                {
+                  "kind": "block_tag",
+                  "tag": {
+                    "namespace": "minecraft",
+                    "path": "dirt"
+                  }
+                },
+                {
+                  "kind": "block_ids",
+                  "ids": [
+                    {
+                      "namespace": "minecraft",
+                      "path": "farmland"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "canonical_state": {
+        "numeric_id": 135,
+        "default_state_id": 1667,
+        "state_id_range": [
+          1667,
+          1667
+        ],
+        "properties": {},
+        "default_properties": {},
+        "defaults_status": "decoded"
+      },
+      "source_behavior": {
+        "classification": "dynamic",
+        "handler_families": [
+          "neighbor_updates",
+          "placement_and_support"
+        ],
+        "source_class_capability_families": [],
+        "source_interface_capability_families": [],
+        "lifecycle_method_names": [
+          "canPlaceAt",
+          "getStateForNeighborUpdate"
+        ],
+        "lifecycle_method_count": 2,
+        "unresolved_method_candidate_count": 0,
+        "source_class_name": "net.minecraft.block.FlowerBlock",
+        "review_status": "verified_pinned_1_19_2_class_superclass_and_implemented_interface_mapping",
+        "evidence_path": "target/voxel-catalogue-reference/minecraft-1.19.2-block-behavior-matrix.json",
+        "evidence_sha256": "bdfc30d6d0c01a3f4def6aed5f79c7a2f7cc78ec98ce4d29243839f4d2e43496"
+      },
+      "target_semantics": {
+        "emitted_block_light": 0,
+        "block_light_filter": 0,
+        "hardness": 0,
+        "blast_resistance": 0,
+        "diggable": true,
+        "harvest_tool_item_ids": null,
+        "drop_item_numeric_ids": [
+          184
+        ],
+        "material": "plant",
+        "collision_selection_status": "verified_pinned_minecraft_1_19_2_no_collision_with_6x10x6_outline",
+        "physical_properties_status": "not_available_from_this_registry_and_prismarine_block_identity_record"
+      },
+      "behavior_definition": {
+        "disposition": "implemented",
+        "handler": {
+          "kind": "plant_support",
+          "support": {
+            "kind": "any_of",
+            "rules": [
+              {
+                "kind": "block_tag",
+                "tag": {
+                  "namespace": "minecraft",
+                  "path": "dirt"
+                }
+              },
+              {
+                "kind": "block_ids",
+                "ids": [
+                  {
+                    "namespace": "minecraft",
+                    "path": "farmland"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "blockers": []
+      }
+    }
+  ]
+}
