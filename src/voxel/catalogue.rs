@@ -1061,7 +1061,6 @@ fn validate_catalogue_source_evidence(
                     "living_surface_spread",
                     "crop_growth",
                     "support_attached_light_emitter",
-                    "placement_and_support",
                 ] {
                     let source_requires_handler = source_families.contains(family);
                     let catalogue_has_handler = behavior_has_typed_family_handler(
@@ -1249,7 +1248,6 @@ fn behavior_has_typed_family_handler(handler: &BlockBehaviorHandler, family: &st
         ("leaf_distance_and_decay", BlockBehaviorHandler::LeafDistanceDecay { .. }) => true,
         ("living_surface_spread", BlockBehaviorHandler::SpreadableSurface { .. }) => true,
         ("crop_growth", BlockBehaviorHandler::CropGrowth { .. }) => true,
-        ("placement_and_support", BlockBehaviorHandler::PlantSupport { .. }) => true,
         _ => false,
     };
     direct_match
@@ -3610,11 +3608,11 @@ mod tests {
     }
 
     #[test]
-    fn plant_support_handler_maps_to_placement_support_not_attached_light_emitter() {
+    fn plant_support_handler_does_not_claim_cross_cutting_dynamic_families() {
         let handler = BlockBehaviorHandler::PlantSupport {
             support: BlockSupportRule::AnyBlockBelow,
         };
-        assert!(behavior_has_typed_family_handler(
+        assert!(!behavior_has_typed_family_handler(
             &handler,
             "placement_and_support"
         ));
