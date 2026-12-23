@@ -3688,6 +3688,45 @@ mod tests {
     }
 
     #[test]
+    fn candidate_supplement_cannot_promote_an_unresolved_flora_identity() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (materials, assets) = project_context();
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
+        let source_overlay =
+            fs::read_to_string(root.join("data/voxel_block_candidates.json")).unwrap();
+        let mut overlay: serde_json::Value = serde_json::from_str(&source_overlay).unwrap();
+        overlay["entries"][0]["status"] = serde_json::json!("available");
+
+        let data_root = std::env::temp_dir().join(format!(
+            "physics-sandbox-candidate-supplement-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data_root);
+        fs::create_dir_all(&data_root).unwrap();
+        fs::write(
+            data_root.join("voxel_block_candidates.json"),
+            serde_json::to_vec_pretty(&overlay).unwrap(),
+        )
+        .unwrap();
+
+        let error = load_block_catalogue(
+            &source,
+            CatalogueLoadContext {
+                project_root: root,
+                data_root: data_root.clone(),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap_err();
+        fs::remove_dir_all(&data_root).unwrap();
+        assert!(
+            error.contains("must remain unresolved"),
+            "candidate overlays cannot bypass the full admission gate: {error}"
+        );
+    }
+
+    #[test]
     fn schema_version_target_and_provenance_are_strict() {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
