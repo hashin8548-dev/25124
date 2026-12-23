@@ -179,7 +179,7 @@
           183
         ],
         "material": "plant",
-        "collision_selection_status": "verified_pinned_minecraft_1_19_2_no_collision_with_6x10x6_outline",
+        "collision_selection_status": "not_resolved_from_coarse_boundingBox_value",
         "physical_properties_status": "not_available_from_this_registry_and_prismarine_block_identity_record"
       },
       "behavior_definition": {
@@ -383,7 +383,7 @@
           184
         ],
         "material": "plant",
-        "collision_selection_status": "verified_pinned_minecraft_1_19_2_no_collision_with_6x10x6_outline",
+        "collision_selection_status": "not_resolved_from_coarse_boundingBox_value",
         "physical_properties_status": "not_available_from_this_registry_and_prismarine_block_identity_record"
       },
       "behavior_definition": {
