@@ -31,7 +31,9 @@ use crate::{
         BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorOwnerScope, BlockBehaviorTrigger,
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
-        SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox,
+        MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, RenderClass,
+        minecraft_model_material_key, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        SelectionShape, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
         block_chunk_address, raycast_blocks,
     },
@@ -1367,6 +1369,21 @@ struct VoxelCatalogueRuntime {
 }
 
 #[derive(Resource, Default)]
+struct MinecraftModelAssetRuntime {
+    started: bool,
+    ready: bool,
+    catalog: Option<Arc<MinecraftModelAssetCatalog>>,
+    pending: BTreeMap<String, PendingMinecraftModelMaterial>,
+    errors: BTreeMap<String, String>,
+}
+
+struct PendingMinecraftModelMaterial {
+    image: Handle<Image>,
+    render_class: RenderClass,
+    alpha_cutoff: Option<f32>,
+}
+
+#[derive(Resource, Default)]
 struct VoxelItemCatalogueRuntime {
     loaded: bool,
     registry: Option<crate::voxel::VoxelItemRegistry>,
@@ -1516,6 +1533,7 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TerrainStreamingState>()
             .init_resource::<VoxelCatalogueRuntime>()
+            .init_resource::<MinecraftModelAssetRuntime>()
             .init_resource::<VoxelItemCatalogueRuntime>()
             .init_resource::<crate::voxel::VoxelInventory>()
             .init_resource::<crate::voxel::VoxelMiningSession>()
@@ -1536,6 +1554,8 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 (
+                    prepare_minecraft_model_assets,
+                    complete_minecraft_model_material_loads,
                     sync_voxel_item_catalogue,
                     stream_terrain_chunks,
                     sync_voxel_chunk_read_views,
@@ -2030,6 +2050,239 @@ fn sync_voxel_item_catalogue(
     }
 }
 
+fn prepare_minecraft_model_assets(
+    config: Res<RuntimeConfig>,
+    catalogue_runtime: Res<VoxelCatalogueRuntime>,
+    asset_server: Res<AssetServer>,
+    mut runtime: ResMut<MinecraftModelAssetRuntime>,
+) {
+    if runtime.started || !catalogue_runtime.loaded {
+        return;
+    }
+    runtime.started = true;
+
+    let Some(catalogue) = catalogue_runtime.catalogue.as_ref() else {
+        runtime.ready = true;
+        return;
+    };
+    let catalog = match MinecraftModelAssetCatalog::load(
+        &config.paths.data_dir,
+        &config.paths.assets_dir,
+        &catalogue.registry,
+    ) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            error!(
+                "Minecraft custom-model asset cache could not be initialized: {error}; custom-model blocks remain fail-closed"
+            );
+            runtime.errors.insert("resource_pack_manifest".to_owned(), error);
+            runtime.ready = true;
+            return;
+        }
+    };
+
+    let mut pending = BTreeMap::new();
+    let mut seen_bindings = BTreeSet::new();
+    for definition in catalogue.registry.definitions() {
+        let capabilities = &definition.capabilities;
+        let models = std::iter::once(&capabilities.model)
+            .chain(capabilities.model_variants.iter().map(|variant| &variant.model));
+        for model in models {
+            let ModelGeometry::Custom { model_id } = &model.geometry else {
+                continue;
+            };
+            if !seen_bindings.insert((definition.block_id.clone(), model_id.clone())) {
+                continue;
+            }
+            let Some(cached_model) = catalog.model(model_id) else {
+                let message = catalog
+                    .error(model_id)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("custom model '{model_id}' is absent from the loaded model cache"));
+                let key = format!("{}::{model_id}", definition.block_id);
+                error!(
+                    "Voxel custom-model binding {key} is unavailable: {message}; no material fallback will be created"
+                );
+                runtime.errors.insert(key, message);
+                continue;
+            };
+            let alpha_cutoff = match custom_model_alpha_contract(
+                &definition.block_id,
+                capabilities.render_class,
+                &config,
+            ) {
+                Ok(cutoff) => cutoff,
+                Err(error) => {
+                    let key = format!("{}::{model_id}", definition.block_id);
+                    error!("Voxel custom-model binding {key} rejected: {error}");
+                    runtime.errors.insert(key, error);
+                    continue;
+                }
+            };
+
+            for batch in &cached_model.material_batches {
+                let key = minecraft_model_material_key(
+                    &definition.block_id,
+                    model_id,
+                    &batch.texture_id,
+                );
+                let image = asset_server
+                    .load_builder()
+                    .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                        settings.is_srgb = true;
+                        settings.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD
+                            | bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                    })
+                    .load(batch.asset_path.clone());
+                pending.insert(
+                    key,
+                    PendingMinecraftModelMaterial {
+                        image,
+                        render_class: capabilities.render_class,
+                        alpha_cutoff,
+                    },
+                );
+            }
+        }
+    }
+
+    for (model_id, message) in catalog.errors() {
+        warn!(
+            "Minecraft custom model '{model_id}' was not cached: {message}; registered binding admission remains fail-closed"
+        );
+    }
+    info!(
+        "[VOXEL MODEL ASSETS] cached_models={} rejected_models={} pending_texture_materials={}",
+        catalog.models().count(),
+        catalog.errors().count(),
+        pending.len()
+    );
+    runtime.catalog = Some(Arc::new(catalog));
+    runtime.pending = pending;
+    runtime.ready = runtime.pending.is_empty();
+}
+
+fn custom_model_alpha_contract(
+    block_id: &NamespacedId,
+    render_class: RenderClass,
+    config: &RuntimeConfig,
+) -> Result<Option<f32>, String> {
+    match render_class {
+        RenderClass::Opaque => Ok(None),
+        RenderClass::Cutout | RenderClass::DoubleSidedCutout => {
+            let cutoff = if block_id.namespace() == "minecraft" {
+                config
+                    .blocks
+                    .blocks
+                    .get(block_id.path())
+                    .and_then(|definition| definition.textures.alpha_cutoff)
+            } else {
+                None
+            }
+            .ok_or_else(|| {
+                format!(
+                    "{render_class:?} custom model for '{block_id}' requires an explicit configured alpha_cutoff"
+                )
+            })?;
+            if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
+                return Err(format!(
+                    "custom model alpha_cutoff for '{block_id}' must be finite and within [0, 1]"
+                ));
+            }
+            Ok(Some(cutoff))
+        }
+        unsupported => Err(format!(
+            "custom model render class {unsupported:?} is not implemented by the VoxelTerrain material cache"
+        )),
+    }
+}
+
+fn complete_minecraft_model_material_loads(
+    asset_server: Res<AssetServer>,
+    mut image_assets: ResMut<Assets<Image>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
+    mut block_materials: ResMut<BlockMaterials>,
+    mut runtime: ResMut<MinecraftModelAssetRuntime>,
+) {
+    if !runtime.started || runtime.ready {
+        return;
+    }
+
+    let mut waiting_for_assets = false;
+    let mut failures = BTreeMap::<String, String>::new();
+    for (key, pending) in &runtime.pending {
+        match asset_server.load_state(pending.image.id()) {
+            bevy::asset::LoadState::Failed(error) => {
+                failures.insert(key.clone(), format!("model texture load failed: {error}"));
+            }
+            bevy::asset::LoadState::Loaded => {
+                match asset_server.recursive_dependency_load_state(pending.image.id()) {
+                    bevy::asset::RecursiveDependencyLoadState::Loaded => {}
+                    bevy::asset::RecursiveDependencyLoadState::Failed(error) => {
+                        failures.insert(
+                            key.clone(),
+                            format!("model texture dependency load failed: {error}"),
+                        );
+                    }
+                    _ => waiting_for_assets = true,
+                }
+            }
+            _ => waiting_for_assets = true,
+        }
+    }
+    if waiting_for_assets {
+        return;
+    }
+
+    for (key, pending) in std::mem::take(&mut runtime.pending) {
+        if let Some(error) = failures.remove(&key) {
+            warn!(
+                "Voxel custom-model material '{key}' rejected without a replacement texture: {error}"
+            );
+            block_materials.failures.insert(key.clone(), error.clone());
+            runtime.errors.insert(key, error);
+            continue;
+        }
+        if image_assets.get(&pending.image).is_none() {
+            let error = "AssetServer reported a loaded custom-model texture without an Image asset".to_owned();
+            warn!("Voxel custom-model material '{key}' rejected: {error}");
+            block_materials.failures.insert(key.clone(), error.clone());
+            runtime.errors.insert(key, error);
+            continue;
+        }
+
+        let alpha_mode = match (pending.render_class, pending.alpha_cutoff) {
+            (RenderClass::Opaque, None) => AlphaMode::Opaque,
+            (RenderClass::Cutout, Some(cutoff))
+            | (RenderClass::DoubleSidedCutout, Some(cutoff)) => AlphaMode::Mask(cutoff),
+            _ => {
+                let error = format!(
+                    "custom-model material '{key}' has an inconsistent render-class/alpha contract"
+                );
+                warn!("{error}; no material was installed");
+                block_materials.failures.insert(key.clone(), error.clone());
+                runtime.errors.insert(key, error);
+                continue;
+            }
+        };
+        let double_sided = pending.render_class == RenderClass::DoubleSidedCutout;
+        let material = standard_materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(pending.image),
+            alpha_mode,
+            double_sided,
+            cull_mode: if double_sided {
+                None
+            } else {
+                Some(bevy::render::render_resource::Face::Back)
+            },
+            ..default()
+        });
+        block_materials.materials.insert(key, material);
+    }
+    runtime.ready = true;
+}
+
 fn load_voxel_block_catalogue(
     config: Res<RuntimeConfig>,
     mut runtime: ResMut<VoxelCatalogueRuntime>,
@@ -2117,6 +2370,7 @@ struct TerrainStreamingSystemParams<'w, 's> {
     camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
     spawn_coordinator: ResMut<'w, WorldSpawnCoordinator>,
     block_materials: Res<'w, BlockMaterials>,
+    model_assets: Res<'w, MinecraftModelAssetRuntime>,
     voxel_catalogue: Res<'w, VoxelCatalogueRuntime>,
     voxel_edit_ledger: Res<'w, VoxelEditLedger>,
     owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
@@ -2141,6 +2395,7 @@ fn stream_terrain_chunks(
         camera,
         mut spawn_coordinator,
         block_materials,
+        model_assets,
         voxel_catalogue,
         voxel_edit_ledger,
         owner_runtime,
@@ -2153,7 +2408,10 @@ fn stream_terrain_chunks(
         roots,
     } = params;
     let _performance_timer = performance_timer.start("terrain.stream_terrain_chunks");
-    if *mode.get() != AppMode::Simulation || state.world_revision_exhausted {
+    if *mode.get() != AppMode::Simulation
+        || state.world_revision_exhausted
+        || !model_assets.ready
+    {
         return;
     }
 
@@ -3728,6 +3986,7 @@ fn rebuild_voxel_region_snapshots(
     origin: Res<WorldOrigin>,
     camera: Query<&Transform, With<FreeFlyCamera>>,
     block_materials: Res<BlockMaterials>,
+    model_assets: Res<MinecraftModelAssetRuntime>,
     owner_runtime: Res<TerrainVoxelOwnerRuntime>,
     mut state: ResMut<TerrainStreamingState>,
     mut products: ResMut<VoxelChunkProductRegistry>,
@@ -3739,7 +3998,10 @@ fn rebuild_voxel_region_snapshots(
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
-    if *mode.get() != AppMode::Simulation || !block_materials.is_ready() {
+    if *mode.get() != AppMode::Simulation
+        || !block_materials.is_ready()
+        || !model_assets.ready
+    {
         return;
     }
 
