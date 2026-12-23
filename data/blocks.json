@@ -792,7 +792,7 @@
             "textures": {
                 "albedo": "textures/block/dandelion.png",
                 "alpha_cutoff": 0.45,
-                "procedural_alpha_shape": "flower",
+                "procedural_alpha_shape": "dandelion",
                 "pbr_format": "old_pbr",
                 "fallback_color_srgba": [
                     0.91,
@@ -817,7 +817,7 @@
             "textures": {
                 "albedo": "textures/block/poppy.png",
                 "alpha_cutoff": 0.45,
-                "procedural_alpha_shape": "flower",
+                "procedural_alpha_shape": "poppy",
                 "pbr_format": "old_pbr",
                 "fallback_color_srgba": [
                     0.72,
