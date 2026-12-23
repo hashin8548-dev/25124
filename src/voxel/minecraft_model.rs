@@ -164,7 +164,7 @@ pub struct MinecraftBlockModel {
     #[serde(default)]
     pub textures: BTreeMap<String, String>,
     #[serde(default)]
-    pub elements: Vec<MinecraftModelElement>,
+    pub elements: Option<Vec<MinecraftModelElement>>,
     #[serde(default, rename = "ambientocclusion")]
     pub ambient_occlusion: Option<bool>,
     #[serde(default, rename = "gui_light")]
@@ -185,8 +185,10 @@ impl MinecraftBlockModel {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        for (index, element) in self.elements.iter().enumerate() {
-            element.validate(index)?;
+        if let Some(elements) = &self.elements {
+            for (index, element) in elements.iter().enumerate() {
+                element.validate(index)?;
+            }
         }
         for (name, value) in &self.textures {
             if name.trim().is_empty() || value.trim().is_empty() {
@@ -318,7 +320,7 @@ mod tests {
             }]
         }"##;
         let model = MinecraftBlockModel::parse(source).unwrap();
-        let element = &model.elements[0];
+        let element = &model.elements.as_ref().unwrap()[0];
         assert_eq!(element.from, [-1.0, 0.0, 8.0]);
         assert_eq!(element.to, [17.0, 16.0, 8.0]);
         assert!(!element.shade);
@@ -347,7 +349,7 @@ mod tests {
             r##"{"elements":[{"from":[0,0,0],"to":[16,16,0],"faces":{"north":{"texture":"#missing"}}}]}"##,
         )
         .unwrap();
-        let face = &model.elements[0].faces[&MinecraftModelFace::North];
+        let face = &model.elements.as_ref().unwrap()[0].faces[&MinecraftModelFace::North];
         assert_eq!(
             model.resolve_texture_reference(&face.texture),
             TextureReferenceResolution::Unresolved {
@@ -358,7 +360,7 @@ mod tests {
                 }
             }
         );
-        assert_eq!(model.elements[0].faces.len(), 1);
+        assert_eq!(model.elements.as_ref().unwrap()[0].faces.len(), 1);
     }
 
     #[test]
@@ -386,9 +388,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(model.parent.as_deref(), Some("minecraft:block/cross"));
-        assert!(model.elements.is_empty());
+        assert!(model.elements.is_none());
         assert_eq!(model.ambient_occlusion, Some(false));
         assert_eq!(model.gui_light.as_deref(), Some("front"));
+    }
+
+    #[test]
+    fn distinguishes_inherited_elements_from_an_explicitly_empty_element_list() {
+        let inherited = MinecraftBlockModel::parse(
+            r##"{"parent":"minecraft:block/cross"}"##,
+        )
+        .unwrap();
+        let explicitly_empty = MinecraftBlockModel::parse(
+            r##"{"parent":"minecraft:block/cross","elements":[]}"##,
+        )
+        .unwrap();
+
+        assert!(inherited.elements.is_none());
+        assert_eq!(explicitly_empty.elements, Some(Vec::new()));
     }
 
     #[test]
