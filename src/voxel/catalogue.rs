@@ -3609,6 +3609,85 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_flower_supplement_loads_source_backed_descriptors_without_registration() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (materials, assets) = project_context();
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
+        let loaded = load_block_catalogue(
+            &source,
+            CatalogueLoadContext {
+                project_root: root.clone(),
+                data_root: root.join("data"),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap();
+
+        let expected_support = BlockSupportRule::AnyOf {
+            rules: vec![
+                BlockSupportRule::BlockTag {
+                    tag: NamespacedId::parse("minecraft:dirt").unwrap(),
+                },
+                BlockSupportRule::BlockIds {
+                    ids: vec![NamespacedId::parse("minecraft:farmland").unwrap()],
+                },
+            ],
+        };
+        for (block_id, material_handle) in [
+            ("minecraft:dandelion", "dandelion"),
+            ("minecraft:poppy", "poppy"),
+        ] {
+            let id = NamespacedId::parse(block_id).unwrap();
+            let entry = loaded
+                .ordered_entries
+                .iter()
+                .find(|entry| entry.block_id == block_id)
+                .expect("candidate identity remains in the canonical manifest");
+            assert_eq!(entry.status, MappingStatus::Unresolved);
+            assert_eq!(entry.material_handle.as_deref(), Some(material_handle));
+            let definition = entry.definition.as_ref().unwrap();
+            let capabilities = &definition.capabilities;
+            assert_eq!(capabilities.render_class, RenderClass::DoubleSidedCutout);
+            assert_eq!(capabilities.model.geometry, ModelGeometry::CrossedPlanes);
+            assert_eq!(capabilities.model.culling, crate::voxel::FaceCullingRule::Never);
+            assert_eq!(capabilities.collision, CollisionShape::None);
+            assert_eq!(
+                capabilities.selection,
+                crate::voxel::SelectionShape::Boxes {
+                    boxes: vec![crate::voxel::UnitBox::new(
+                        [0.3125, 0.0, 0.3125],
+                        [0.6875, 0.625, 0.6875],
+                    )
+                    .unwrap()],
+                }
+            );
+            assert_eq!(
+                capabilities.position_offset,
+                crate::voxel::BlockPositionOffset::MinecraftXz {
+                    max_horizontal_offset: 0.25,
+                }
+            );
+            assert_eq!(capabilities.support, expected_support);
+            assert_eq!(
+                capabilities.behavior,
+                BlockBehaviorHandler::PlantSupport {
+                    support: expected_support.clone(),
+                }
+            );
+            assert!(
+                loaded.registry.definition(&id).is_none(),
+                "{block_id} must not be admitted to canonical runtime state"
+            );
+            let registered_behavior = loaded
+                .behavior_registry
+                .registerable_definition(&id)
+                .expect("the verified support behavior itself is reusable");
+            assert_eq!(registered_behavior.disposition, BehaviorDisposition::Implemented);
+        }
+    }
+
+    #[test]
     fn schema_version_target_and_provenance_are_strict() {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
