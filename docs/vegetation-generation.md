@@ -9,8 +9,6 @@ Historical status at the time this design was written: vegetation generation and
 
 The renderer/material work is now accompanied by a narrow, tested support lifecycle and a canonical tag registry. These systems do not activate the historical vegetation generator.
 
-- `BlockSupportFaces` describes explicit full support faces independently of collision geometry, selection, occlusion and visual model geometry. Older serialized definitions without the field default to no declared support.
-- Same-owner and cross-owner placement validate support before publishing either the owner epoch or the edit ledger.
 - `BlockSupportFaces` describes explicit support faces independently of collision geometry, selection, occlusion and visual model geometry. Legacy serialized definitions default to no declared support. Same-owner and cross-owner placement validate support before publishing owner epochs or the edit ledger.
 - `BlockSupportRule::AnyOf` composes tag and explicit-ID rules. Validation and runtime evaluation are both bounded (maximum depth 8, 16 alternatives per node, 64 total nodes); empty disjunctions, `None` branches, unknown tags and unsupported predicates fail closed.
 - The terrain loop ingests bounded owner events and samples coherent source/cardinal snapshots. Immediate `PlantSupport` loss removes synthetic unsupported plants; `LeafDistanceDecay` neighbor updates now sample six cardinal neighbors, treat a block in `minecraft:logs` as distance zero, and propagate both distance decreases and increases after support/log removal. Unavailable owners remain deferred, never air. Random/scheduled ticks and actual leaf decay remain disabled because no authoritative behavior clock and persistence contract exist.
