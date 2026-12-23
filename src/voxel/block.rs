@@ -456,7 +456,7 @@ impl BlockPositionOffset {
             }
             SelectionShape::FullCube | SelectionShape::SameAsCollision => {
                 return Err(
-                    "Minecraft XZ position offsets require no selection shape or cell-local selection boxes"
+                    "Minecraft XZ position offsets require SelectionShape::None or selection boxes confined to the DDA cell"
                         .to_owned(),
                 );
             }
