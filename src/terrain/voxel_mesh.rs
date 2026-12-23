@@ -5227,12 +5227,18 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             "production material loading must produce exactly two flower fallback handles"
         );
 
-        for block_id in CANDIDATES {
+        for (block_id, expected_shape) in [
+            (
+                "dandelion",
+                crate::config::schema::ProceduralAlphaShape::Dandelion,
+            ),
+            ("poppy", crate::config::schema::ProceduralAlphaShape::Poppy),
+        ] {
             let definition = config.blocks.blocks.get(block_id).unwrap();
             assert_eq!(
                 definition.textures.procedural_alpha_shape,
-                Some(crate::config::schema::ProceduralAlphaShape::Flower),
-                "{block_id} must use the declared procedural flower silhouette"
+                Some(expected_shape),
+                "{block_id} must use its species-specific procedural flower silhouette"
             );
             assert_eq!(
                 definition.textures.alpha_cutoff,
