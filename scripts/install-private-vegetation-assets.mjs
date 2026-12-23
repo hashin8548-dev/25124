@@ -102,19 +102,34 @@ function inspectModel(data, archivePath) {
     throw new Error(archivePath + ": expected a non-empty elements array");
   }
   let faceCount = 0;
+  let degenerateFaceCount = 0;
+  let degenerateUvFaceCount = 0;
+  let zeroThicknessElementCount = 0;
   const rotations = [];
+  const elements = [];
+  const faceReferences = [];
   const unresolvedLocalTextureVariables = new Set();
   const declaredTextures = model.textures && typeof model.textures === "object" ? model.textures : {};
   const coordinates = [];
+  const validFaces = new Set(["down", "up", "north", "south", "west", "east"]);
   for (const [elementIndex, element] of model.elements.entries()) {
+    const bounds = {};
     for (const field of ["from", "to"]) {
       const value = element[field];
       if (!Array.isArray(value) || value.length !== 3 ||
           value.some(component => !Number.isFinite(Number(component)))) {
         throw new Error(archivePath + ": element " + elementIndex + " has invalid " + field);
       }
-      coordinates.push(...value.map(Number));
+      bounds[field] = value.map(Number);
+      coordinates.push(...bounds[field]);
     }
+    const dimensions = bounds.from.map((value, axis) => bounds.to[axis] - value);
+    if (dimensions.some(value => value < 0)) {
+      throw new Error(archivePath + ": element " + elementIndex + " has a reversed from/to axis");
+    }
+    if (dimensions.some(value => value === 0)) zeroThicknessElementCount++;
+
+    let elementRotation = null;
     if (element.rotation) {
       const rotation = element.rotation;
       if (!["x", "y", "z"].includes(rotation.axis) ||
@@ -123,28 +138,100 @@ function inspectModel(data, archivePath) {
           rotation.origin.some(value => !Number.isFinite(Number(value)))) {
         throw new Error(archivePath + ": element " + elementIndex + " has invalid rotation");
       }
-      rotations.push({
-        element_index: elementIndex,
+      elementRotation = {
         axis: rotation.axis,
+        origin: rotation.origin.map(Number),
         angle_degrees: Number(rotation.angle),
         rescale: rotation.rescale === true,
-      });
+      };
+      rotations.push({ element_index: elementIndex, ...elementRotation });
     }
-    for (const face of Object.values(element.faces ?? {})) {
+
+    elements.push({
+      element_index: elementIndex,
+      from: bounds.from,
+      to: bounds.to,
+      dimensions,
+      zero_thickness_axes: dimensions
+        .map((value, axis) => value === 0 ? ["x", "y", "z"][axis] : null)
+        .filter(Boolean),
+      rotation: elementRotation,
+      shade: element.shade !== false,
+    });
+
+    for (const [faceName, face] of Object.entries(element.faces ?? {})) {
+      const normalizedFaceName = faceName.toLowerCase();
+      if (!validFaces.has(normalizedFaceName)) {
+        throw new Error(archivePath + ": element " + elementIndex + " has unsupported face " + faceName);
+      }
+      if (!face || typeof face !== "object" || typeof face.texture !== "string" || !face.texture) {
+        throw new Error(archivePath + ": element " + elementIndex + " face " + faceName + " has no texture token");
+      }
       faceCount++;
-      const token = typeof face.texture === "string" ? face.texture : "";
+      const token = face.texture;
       if (token.startsWith("#") && !Object.hasOwn(declaredTextures, token.slice(1))) {
         unresolvedLocalTextureVariables.add(token);
       }
+      if (face.rotation !== undefined &&
+          ![0, 90, 180, 270].includes(Number(face.rotation))) {
+        throw new Error(archivePath + ": element " + elementIndex + " face " + faceName + " has unsupported UV rotation");
+      }
+      let uv = null;
+      let uvArea = null;
+      if (face.uv !== undefined) {
+        if (!Array.isArray(face.uv) || face.uv.length !== 4 ||
+            face.uv.some(value => !Number.isFinite(Number(value)))) {
+          throw new Error(archivePath + ": element " + elementIndex + " face " + faceName + " has invalid UV rectangle");
+        }
+        uv = face.uv.map(Number);
+        uvArea = Math.abs((uv[2] - uv[0]) * (uv[3] - uv[1]));
+      }
+      if (face.tintindex !== undefined && !Number.isInteger(Number(face.tintindex))) {
+        throw new Error(archivePath + ": element " + elementIndex + " face " + faceName + " has invalid tintindex");
+      }
+      if (face.cullface !== undefined && !validFaces.has(String(face.cullface).toLowerCase())) {
+        throw new Error(archivePath + ": element " + elementIndex + " face " + faceName + " has invalid cullface");
+      }
+      const dx = dimensions[0], dy = dimensions[1], dz = dimensions[2];
+      const geometryArea = {
+        north: dx * dy, south: dx * dy,
+        east: dy * dz, west: dy * dz,
+        up: dx * dz, down: dx * dz,
+      }[normalizedFaceName];
+      const geometryDegenerate = geometryArea <= 1e-8;
+      const uvDegenerate = uvArea !== null && uvArea <= 1e-8;
+      if (geometryDegenerate) degenerateFaceCount++;
+      if (uvDegenerate) degenerateUvFaceCount++;
+      faceReferences.push({
+        element_index: elementIndex,
+        face: normalizedFaceName,
+        texture_token: token,
+        local_texture_variable_status: token.startsWith("#")
+          ? Object.hasOwn(declaredTextures, token.slice(1)) ? "declared_in_model" : "unresolved_locally"
+          : "literal_resource",
+        uv,
+        uv_rotation_degrees: Number(face.rotation ?? 0),
+        uv_area: uvArea,
+        uv_degenerate: uvDegenerate,
+        geometry_area: geometryArea,
+        geometry_degenerate: geometryDegenerate,
+        cullface: face.cullface ?? null,
+        tintindex: face.tintindex ?? null,
+      });
     }
   }
   return {
     element_count: model.elements.length,
+    zero_thickness_element_count: zeroThicknessElementCount,
     face_count: faceCount,
+    degenerate_face_count: degenerateFaceCount,
+    degenerate_uv_face_count: degenerateUvFaceCount,
     parent: typeof model.parent === "string" ? model.parent : null,
     declared_texture_variables: Object.keys(declaredTextures).sort(),
     unresolved_local_texture_variables: [...unresolvedLocalTextureVariables].sort(),
     element_rotations: rotations,
+    elements,
+    face_references: faceReferences,
     model_coordinate_bounds: coordinates.length
       ? { min: Math.min(...coordinates), max: Math.max(...coordinates) }
       : null,
