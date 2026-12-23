@@ -45,7 +45,25 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
             libegl1-mesa-dev libgl1-mesa-dev \
-            libvulkan1 mesa-vulkan-drivers vulkan-tools
+            libvulkan1 mesa-vulkan-drivers vulkan-tools git-lfs
+
+      - name: Fetch only compiled LFS textures required for PBR candidate review
+        run: |
+          git lfs install --local
+          git lfs pull --include="assets/textures/compiled/dirt/*.ktx2,assets/textures/compiled/coarse_dirt/*.ktx2,assets/textures/compiled/granite/*.ktx2,assets/textures/compiled/bedrock/*.ktx2"
+          for texture in \
+            assets/textures/compiled/dirt/albedo.ktx2 \
+            assets/textures/compiled/dirt/normal_rg.ktx2 \
+            assets/textures/compiled/dirt/depth.ktx2 \
+            assets/textures/compiled/dirt/metallic_roughness_rg.ktx2
+          do
+            test -s "$texture"
+            if head -c 20 "$texture" | grep -q 'version https://git-lfs'; then
+              echo "LFS pointer was not replaced: $texture"
+              exit 1
+            fi
+          done
+          git lfs status
 
       - name: Discover Mesa Lavapipe Vulkan ICD
         run: |
@@ -148,6 +166,22 @@ jobs:
 
       - name: Test production resolver honors procedural alpha albedo fallback
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_materials_allow_only_missing_authored_albedo
+
+      - name: Render canonical unresolved Dirt with compiled PBR textures
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg-runtime
+        run: cargo test --locked --profile ci --jobs 2 candidate_production_pbr_materials_render_offscreen_with_compiled_textures -- --nocapture
+
+      - name: Upload pending-review Dirt substrate GPU readbacks
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dirt-substrate-gpu-review-${{ github.sha }}
+          path: target/voxel-render-acceptance/dirt-substrate/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Render unresolved flowers through production WGPU cutout pipeline
         env:
