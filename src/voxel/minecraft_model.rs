@@ -1,9 +1,10 @@
 //! Parser and source-faithful data model for Minecraft block-model JSON.
 //!
-//! This module stops before mesh generation and asset loading. It preserves model-space
-//! coordinates (including values outside 0..=16 and zero-thickness planes), per-element
-//! transforms, per-face UV metadata, and unresolved texture variables. Parent inheritance
-//! and target-renderer material binding remain separate, explicit stages.
+//! This module parses and resolves Minecraft block-model documents without loading assets.
+//! It preserves model-space coordinates (including valid out-of-range and zero-thickness
+//! geometry), per-element transforms, per-face UV metadata and unresolved texture variables.
+//! Parent inheritance is resolved over already-loaded documents; file loading and renderer
+//! material binding remain separate stages.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,7 +44,7 @@ pub struct MinecraftElementRotation {
 }
 
 impl MinecraftElementRotation {
-    pub(super) fn validate(&self, element_index: usize) -> Result<(), String> {
+    fn validate(&self, element_index: usize) -> Result<(), String> {
         if self.origin.iter().any(|value| !value.is_finite()) {
             return Err(format!(
                 "Minecraft model element {element_index} rotation origin must contain only finite coordinates"
@@ -126,7 +127,7 @@ fn default_shade() -> bool {
 }
 
 impl MinecraftModelElement {
-    fn validate(&self, element_index: usize) -> Result<(), String> {
+    pub(super) fn validate(&self, element_index: usize) -> Result<(), String> {
         if self
             .from
             .iter()
@@ -271,8 +272,8 @@ pub const MAX_MINECRAFT_MODEL_PARENT_DEPTH: usize = 64;
 /// A model after its parent chain has been resolved.
 ///
 /// The chain is ordered from the requested child model to its oldest parent.
-/// Geometry uses the nearest descendant that explicitly supplied `elements`;
-/// texture variables are merged parent-to-child so child entries shadow parent entries.
+/// Geometry uses the nearest descendant with a non-empty `elements` list, matching the
+/// parent fallback in Minecraft's model baker; texture variables merge parent-to-child.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedMinecraftBlockModel {
     pub root_id: NamespacedId,
@@ -852,6 +853,30 @@ mod tests {
             MinecraftBlockModel::parse(inverted)
                 .unwrap_err()
                 .contains("inverted bounds")
+        );
+
+        let outside_vanilla_bounds = r##"{
+            "elements":[{
+                "from":[-16.01,0,0],"to":[16,16,16],
+                "faces":{"north":{"texture":"test:block/a"}}
+            }]
+        }"##;
+        assert!(
+            MinecraftBlockModel::parse(outside_vanilla_bounds)
+                .unwrap_err()
+                .contains("outside the allowed [-16, 32] range")
+        );
+
+        let empty_faces = r##"{
+            "elements":[{
+                "from":[0,0,0],"to":[16,16,16],
+                "faces":{}
+            }]
+        }"##;
+        assert!(
+            MinecraftBlockModel::parse(empty_faces)
+                .unwrap_err()
+                .contains("must contain at least one face")
         );
 
         let non_finite_uv = r##"{

@@ -217,7 +217,7 @@ fn transform_element_position(
     let one_minus_cos = 1.0 - cos_angle;
 
     // Rodrigues rotation matches the axis-angle quaternion used by the source model baker.
-    let mut rotated = std::array::from_fn(|index| {
+    let mut rotated: [f32; 3] = std::array::from_fn(|index| {
         relative[index] * cos_angle
             + axis_cross_relative[index] * sin_angle
             + axis[index] * axis_dot_relative * one_minus_cos
