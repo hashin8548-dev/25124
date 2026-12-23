@@ -2060,6 +2060,80 @@ mod tests {
     }
 
 #[test]
+    fn pinned_logs_tag_manifest_rejects_tampered_source_closure() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let source: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("data/voxel_block_tags.json")).unwrap())
+                .unwrap();
+        let temp_root = std::env::temp_dir().join(format!(
+            "25124-voxel-pinned-logs-closure-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let load_mutated = |document: &serde_json::Value| {
+            fs::write(
+                temp_root.join("voxel_block_tags.json"),
+                serde_json::to_vec_pretty(document).unwrap(),
+            )
+            .unwrap();
+            let mut registry = BlockStateRegistry::new();
+            load_pinned_block_tags(&temp_root, &mut registry)
+        };
+
+        let mut changed_dependency_hash = source.clone();
+        changed_dependency_hash["tags"][1]["source"]["dependencies"][0]["git_blob_sha1"] =
+            serde_json::json!("0000000000000000000000000000000000000000");
+        assert!(
+            load_mutated(&changed_dependency_hash)
+                .unwrap_err()
+                .contains("dependency provenance differs"),
+            "a changed upstream nested-tag blob must not silently alter the trusted closure"
+        );
+
+        let mut missing_dependency = source.clone();
+        missing_dependency["tags"][1]["source"]["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(
+            load_mutated(&missing_dependency)
+                .unwrap_err()
+                .contains("dependency provenance differs"),
+            "an omitted nested-tag source must reject the flattened membership snapshot"
+        );
+
+        let mut duplicate_dependency = source.clone();
+        let first_dependency =
+            duplicate_dependency["tags"][1]["source"]["dependencies"][0].clone();
+        duplicate_dependency["tags"][1]["source"]["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .push(first_dependency);
+        assert!(
+            load_mutated(&duplicate_dependency)
+                .unwrap_err()
+                .contains("repeats dependency source"),
+            "duplicate nested-tag source paths must be rejected"
+        );
+
+        let mut missing_member = source.clone();
+        missing_member["tags"][1]["members"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(
+            load_mutated(&missing_member)
+                .unwrap_err()
+                .contains("membership differs"),
+            "a missing flattened block member must be rejected"
+        );
+
+        fs::remove_dir_all(temp_root).unwrap();
+    }
+
+#[test]
     fn catalogue_tag_manifest_uses_configured_data_root_not_assets_parent() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let data_root = std::env::temp_dir().join(format!(
