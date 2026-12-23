@@ -1066,9 +1066,14 @@ fn transform_uv(uv: [f32; 2], transform: FaceUvTransform) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
-        sync::{Arc, Mutex},
-        time::Duration,
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        path::PathBuf,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     use std::cell::Cell;
@@ -1092,13 +1097,14 @@ mod tests {
     use crate::voxel::{
         BlockCapabilities, BlockFace, BlockModel, BlockModelTransform, BlockModelVariant,
         BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry, CollisionShape,
-        DimensionBounds, FaceTextureMaps, FaceUvTransform, ModelGeometry, NamespacedId, VoxelChunk,
-        VoxelChunkRegion,
+        DimensionBounds, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
+        ModelGeometry, NamespacedId, VoxelChunk, VoxelChunkRegion,
     };
 
     use super::{
         Mesh, build_voxel_region, build_voxel_region_render_only,
-        build_voxel_source_chunk_render_only, transform_uv,
+        build_voxel_region_products_with_models, build_voxel_source_chunk_render_only,
+        transform_uv,
     };
 
     const TARGET_EDGE: u32 = 512;
@@ -6863,6 +6869,188 @@ mod official_granite_fixture_tests {
         .unwrap()
         .as_ref()
         .clone()
+    }
+
+    static MODEL_ASSET_FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct MinecraftModelFixtureDirectory(PathBuf);
+
+    impl MinecraftModelFixtureDirectory {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock must be after UNIX epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "voxel-model-mesher-{}-{nonce}-{}",
+                std::process::id(),
+                MODEL_ASSET_FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&root).expect("model fixture directory must be created");
+            Self(root)
+        }
+    }
+
+    impl Drop for MinecraftModelFixtureDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn registered_custom_model_fixture() -> (BlockStateRegistry, MinecraftModelAssetCatalog, MinecraftModelFixtureDirectory) {
+        let directory = MinecraftModelFixtureDirectory::new();
+        let assets = directory.0.join("assets");
+        let data = directory.0.join("data");
+        fs::create_dir_all(assets.join("models/block")).unwrap();
+        fs::create_dir_all(assets.join("textures/block")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(
+            data.join("minecraft_resource_packs.json"),
+            r#"{"schema_version":1,"namespace_roots":[{"namespace":"test","path":"."}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            assets.join("models/block/test.json"),
+            r##"{
+                "textures": {
+                    "top": "test:block/leaf",
+                    "edge": "test:block/stem"
+                },
+                "elements": [{
+                    "from": [0, 0, 0],
+                    "to": [16, 16, 16],
+                    "faces": {
+                        "up": {"texture": "#top"},
+                        "east": {"texture": "#edge", "cullface": "east"}
+                    }
+                }]
+            }"##,
+        )
+        .unwrap();
+        fs::write(assets.join("textures/block/leaf.png"), b"").unwrap();
+        fs::write(assets.join("textures/block/stem.png"), b"").unwrap();
+
+        let mut definition = BlockStateDefinition::full_cube("test:plant").unwrap();
+        definition.capabilities.model.geometry = ModelGeometry::Custom {
+            model_id: NamespacedId::parse("test:block/test").unwrap(),
+        };
+        definition.capabilities.model.culling = FaceCullingRule::OpaqueFullFace;
+        let mut registry = BlockStateRegistry::new();
+        registry.register(definition).unwrap();
+        let catalog = MinecraftModelAssetCatalog::load(&data, &assets, &registry).unwrap();
+        (registry, catalog, directory)
+    }
+
+    #[test]
+    fn custom_model_material_batches_keep_source_chunk_ownership_and_owner_unload_invalidation() {
+        let (registry, catalog, _directory) = registered_custom_model_fixture();
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let plant = BlockStateKey::simple("test:plant").unwrap();
+        for position in [
+            BlockPosition { x: 15, y: 24, z: 8 },
+            BlockPosition { x: 16, y: 24, z: 8 },
+        ] {
+            let chunk_index = (position.x.div_euclid(16) + position.z.div_euclid(16) * 8) as usize;
+            chunks[chunk_index]
+                .set_block_state_registered(position, plant.clone(), &registry)
+                .unwrap();
+        }
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let owner = captured_owner(&region, &registry, 19, 3, BTreeSet::new());
+        let epoch = owner.read_epoch().unwrap();
+        let revision = super::super::voxel_state_cache::voxel_product_owner_revision(
+            &epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
+
+        let render = build_voxel_region_products_with_models(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            None,
+            false,
+            &revision,
+            Some(&catalog),
+            |_state, _face, _maps| Ok("unexpected-block-material".to_owned()),
+        )
+        .unwrap();
+
+        let top_key = "minecraft_model|test:plant|test:block/test|test:block/leaf";
+        let edge_key = "minecraft_model|test:plant|test:block/test|test:block/stem";
+        let source_owners = render
+            .meshes
+            .iter()
+            .map(|(chunk, key, mesh)| {
+                assert_eq!(
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(),
+                    4,
+                    "one original source quad is emitted per chunk/material pair"
+                );
+                (key.as_str(), *chunk)
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            source_owners,
+            BTreeSet::from([
+                (top_key, [0, 0]),
+                (top_key, [1, 0]),
+                (edge_key, [1, 0]),
+            ]),
+            "custom face batches must remain partitioned by source chunk and namespaced texture"
+        );
+        assert_eq!(render.visible_face_count, 3);
+        assert!(render.collider_shapes.is_empty());
+        assert_eq!(render.product_identities.len(), 64);
+
+        let unloaded_epoch = captured_owner_epoch_with_unloaded(
+            &region,
+            &registry,
+            19,
+            3,
+            BTreeSet::from([[1, 0]]),
+        );
+        let unloaded_revision =
+            super::super::voxel_state_cache::voxel_product_owner_revision(
+                &unloaded_epoch,
+                DVec3::ZERO,
+            )
+            .unwrap();
+        let rebuilt = build_voxel_region_products_with_models(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            Some([0, 0]),
+            false,
+            &unloaded_revision,
+            Some(&catalog),
+            |_state, _face, _maps| Ok("unexpected-block-material".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(rebuilt.visible_face_count, 2);
+        assert_eq!(rebuilt.meshes.len(), 2);
+        assert!(
+            rebuilt.meshes.iter().all(|(chunk, _, _)| *chunk == [0, 0]),
+            "the rebuilt product must remain owned only by its requested source chunk"
+        );
+        assert_eq!(
+            rebuilt.product_identities[&[0, 0]].cardinal_neighbors[1].source,
+            super::super::voxel_state_cache::VoxelNeighborChunkSource::Unavailable
+        );
+        assert!(
+            !super::super::voxel_state_cache::voxel_chunk_product_identity_matches_epoch(
+                &render.product_identities[&[0, 0]],
+                &unloaded_epoch,
+                &region,
+                &registry,
+                DVec3::ZERO,
+            )
+            .unwrap(),
+            "an installed source product must be invalidated when its cardinal owner becomes unloaded"
+        );
     }
 
     #[test]
