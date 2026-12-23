@@ -2840,17 +2840,23 @@ fn resolve_voxel_material_key(
             "voxel {face:?} face maps for '{block_id}' do not exactly match its configured project texture definition"
         ));
     }
-    for path in [
-        maps.albedo.as_deref(),
-        maps.normal.as_deref(),
-        maps.specular.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !config.paths.assets_dir.join(path).is_file() {
+    // Match the catalogue/material contract: an explicitly declared procedural alpha
+    // silhouette may replace only the missing authored albedo. Referenced auxiliary maps
+    // remain mandatory and a material without that capability remains fail-closed.
+    let allow_procedural_albedo = definition.textures.procedural_alpha_shape.is_some();
+    for (role, path) in [
+        ("albedo", maps.albedo.as_deref()),
+        ("normal", maps.normal.as_deref()),
+        ("specular", maps.specular.as_deref()),
+    ] {
+        let Some(path) = path else {
+            continue;
+        };
+        if !config.paths.assets_dir.join(path).is_file()
+            && !(role == "albedo" && allow_procedural_albedo)
+        {
             return Err(format!(
-                "voxel {face:?} face references missing asset '{path}' for '{block_id}'"
+                "voxel {face:?} face references missing {role} asset '{path}' for '{block_id}'"
             ));
         }
     }
@@ -2859,6 +2865,79 @@ fn resolve_voxel_material_key(
     } else {
         block_id.to_owned()
     })
+}
+
+#[cfg(test)]
+mod voxel_material_resolver_tests {
+    use super::resolve_voxel_material_key;
+    use crate::{
+        config::RuntimeConfig,
+        voxel::{BlockFace, BlockStateKey, FaceTextureMaps},
+    };
+
+    #[test]
+    fn procedural_alpha_materials_allow_only_missing_authored_albedo() {
+        let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root.join("assets");
+        let mut config = RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root,
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project runtime config must load for the material resolver regression");
+
+        let flower_state = BlockStateKey::simple("minecraft:dandelion").unwrap();
+        let flower = config.blocks.blocks.get("dandelion").unwrap();
+        let flower_maps = FaceTextureMaps {
+            albedo: Some(flower.textures.albedo.clone()),
+            normal: flower.textures.normal.clone(),
+            specular: flower.textures.specular.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_voxel_material_key(&flower_state, BlockFace::Up, &flower_maps, &config)
+                .unwrap(),
+            "dandelion",
+            "a declared procedural flower silhouette may replace its absent authored albedo"
+        );
+
+        let flower = config.blocks.blocks.get_mut("dandelion").unwrap();
+        flower.textures.normal =
+            Some("textures/block/dandelion_missing_n.png".to_owned());
+        let flower_maps = FaceTextureMaps {
+            albedo: Some(flower.textures.albedo.clone()),
+            normal: flower.textures.normal.clone(),
+            specular: flower.textures.specular.clone(),
+            ..Default::default()
+        };
+        let auxiliary_error =
+            resolve_voxel_material_key(&flower_state, BlockFace::Up, &flower_maps, &config)
+                .unwrap_err();
+        assert!(
+            auxiliary_error.contains("missing normal asset"),
+            "procedural alpha must not hide a missing configured normal map: {auxiliary_error}"
+        );
+
+        let solid_state = BlockStateKey::simple("minecraft:granite").unwrap();
+        let solid = config.blocks.blocks.get_mut("granite").unwrap();
+        solid.textures.albedo = "textures/block/granite_missing.png".to_owned();
+        let solid_maps = FaceTextureMaps {
+            albedo: Some(solid.textures.albedo.clone()),
+            normal: solid.textures.normal.clone(),
+            specular: solid.textures.specular.clone(),
+            ..Default::default()
+        };
+        let authored_error =
+            resolve_voxel_material_key(&solid_state, BlockFace::Up, &solid_maps, &config)
+                .unwrap_err();
+        assert!(
+            authored_error.contains("missing albedo asset"),
+            "materials without procedural alpha must still require authored albedo: {authored_error}"
+        );
+    }
 }
 
 fn source_region_matches_owner_epoch(
