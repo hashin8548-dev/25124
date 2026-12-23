@@ -1834,7 +1834,7 @@ fn execute_neighbor_block_behavior_event(
 
     if let Some((_, _, maximum_distance)) = leaf_parameters {
         let logs_tag = crate::voxel::NamespacedId::parse("minecraft:logs")?;
-        const NEIGHBOR_OFFSETS: [(i64, i64, i64); 6] = [
+        const NEIGHBOR_OFFSETS: [(i64, i32, i64); 6] = [
             (0, -1, 0),
             (0, 1, 0),
             (0, 0, -1),
