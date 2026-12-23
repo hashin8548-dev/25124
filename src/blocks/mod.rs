@@ -1312,16 +1312,39 @@ fn apply_procedural_alpha_shape(albedo: &mut [u8], shape: ProceduralAlphaShape) 
                         let dy = (ny - 0.30) / 0.075;
                         dx * dx + dy * dy <= 1.0
                     };
-                    let stem = (0.475..=0.525).contains(&nx) && (0.39..=0.96).contains(&ny);
-                    let leaves = {
-                        let left_x = (nx - 0.43) / 0.11;
-                        let left_y = (ny - 0.66) / 0.055;
-                        let right_x = (nx - 0.57) / 0.11;
-                        let right_y = (ny - 0.78) / 0.055;
-                        left_x * left_x + left_y * left_y <= 1.0
-                            || right_x * right_x + right_y * right_y <= 1.0
+                    petals || center || procedural_flower_stem_and_leaves(nx, ny)
+                }
+                ProceduralAlphaShape::Dandelion => {
+                    // A compact many-rayed composite: twelve narrow petals around a small
+                    // central disk, distinct from the broad four-petal Poppy fallback.
+                    let petals = (0..12).any(|index| {
+                        let angle = index as f32 * std::f32::consts::TAU / 12.0;
+                        let cx = 0.50 + angle.cos() * 0.085;
+                        let cy = 0.27 + angle.sin() * 0.085;
+                        point_in_rotated_ellipse(nx, ny, cx, cy, 0.075, 0.032, angle)
+                    });
+                    let center = {
+                        let dx = (nx - 0.50) / 0.052;
+                        let dy = (ny - 0.27) / 0.052;
+                        dx * dx + dy * dy <= 1.0
                     };
-                    petals || center || stem || leaves
+                    petals || center || procedural_flower_stem_and_leaves(nx, ny)
+                }
+                ProceduralAlphaShape::Poppy => {
+                    // Four broad overlapping petals, arranged radially around the dark center.
+                    let petals = (0..4).any(|index| {
+                        let angle = index as f32 * std::f32::consts::FRAC_PI_2
+                            + std::f32::consts::FRAC_PI_4;
+                        let cx = 0.50 + angle.cos() * 0.082;
+                        let cy = 0.27 + angle.sin() * 0.082;
+                        point_in_rotated_ellipse(nx, ny, cx, cy, 0.105, 0.082, angle)
+                    });
+                    let center = {
+                        let dx = (nx - 0.50) / 0.058;
+                        let dy = (ny - 0.27) / 0.058;
+                        dx * dx + dy * dy <= 1.0
+                    };
+                    petals || center || procedural_flower_stem_and_leaves(nx, ny)
                 }
                 ProceduralAlphaShape::Mushroom => {
                     let cap_y = (ny - 0.49) / 0.34;
@@ -1356,6 +1379,35 @@ fn apply_procedural_alpha_shape(albedo: &mut [u8], shape: ProceduralAlphaShape) 
             albedo[(y * FALLBACK_TEXTURE_EDGE + x) * 4 + 3] = if opaque { 255 } else { 0 };
         }
     }
+}
+
+#[inline]
+fn point_in_rotated_ellipse(
+    x: f32,
+    y: f32,
+    center_x: f32,
+    center_y: f32,
+    radius_x: f32,
+    radius_y: f32,
+    angle: f32,
+) -> bool {
+    let dx = x - center_x;
+    let dy = y - center_y;
+    let cos = angle.cos();
+    let sin = angle.sin();
+    let local_x = dx * cos + dy * sin;
+    let local_y = -dx * sin + dy * cos;
+    let scaled_x = local_x / radius_x;
+    let scaled_y = local_y / radius_y;
+    scaled_x * scaled_x + scaled_y * scaled_y <= 1.0
+}
+
+#[inline]
+fn procedural_flower_stem_and_leaves(x: f32, y: f32) -> bool {
+    let stem = (0.475..=0.525).contains(&x) && (0.39..=0.96).contains(&y);
+    let left_leaf = point_in_rotated_ellipse(x, y, 0.43, 0.66, 0.11, 0.055, -0.24);
+    let right_leaf = point_in_rotated_ellipse(x, y, 0.57, 0.78, 0.11, 0.055, 0.24);
+    stem || left_leaf || right_leaf
 }
 
 /// Build a real, tileable tangent-space material when a project's authored texture set is absent.
@@ -1898,6 +1950,8 @@ mod tests {
         for shape in [
             ProceduralAlphaShape::LeafCluster,
             ProceduralAlphaShape::Flower,
+            ProceduralAlphaShape::Dandelion,
+            ProceduralAlphaShape::Poppy,
             ProceduralAlphaShape::Mushroom,
             ProceduralAlphaShape::Sapling,
         ] {
@@ -1914,6 +1968,36 @@ mod tests {
                 "{shape:?} silhouette must remain binary for AlphaMode::Mask"
             );
         }
+    }
+
+    #[test]
+    fn dandelion_and_poppy_procedural_masks_are_distinct_and_deterministic() {
+        fn alpha_mask(shape: ProceduralAlphaShape) -> Vec<u8> {
+            let mut albedo =
+                vec![255_u8; FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4];
+            apply_procedural_alpha_shape(&mut albedo, shape);
+            albedo
+                .chunks_exact(4)
+                .map(|pixel| pixel[3])
+                .collect()
+        }
+
+        let dandelion = alpha_mask(ProceduralAlphaShape::Dandelion);
+        let poppy = alpha_mask(ProceduralAlphaShape::Poppy);
+        assert_ne!(
+            dandelion, poppy,
+            "species-specific flower fallbacks must not reuse one generic silhouette"
+        );
+        assert_eq!(
+            dandelion,
+            alpha_mask(ProceduralAlphaShape::Dandelion),
+            "Dandelion fallback masks must be deterministic"
+        );
+        assert_eq!(
+            poppy,
+            alpha_mask(ProceduralAlphaShape::Poppy),
+            "Poppy fallback masks must be deterministic"
+        );
     }
 
     #[test]
