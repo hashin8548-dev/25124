@@ -2280,6 +2280,29 @@ mod tests {
         )
         .unwrap();
         let initial_epoch = owner.read_epoch().unwrap();
+        let initial_support = initial_epoch
+            .region()
+            .get_block_state(dirt_position)
+            .expect("initial canonical Dirt support cell must be readable")
+            .expect("initial canonical Dirt support state must be present");
+        let initial_support = initial_epoch
+            .registry()
+            .canonicalize(&initial_support)
+            .expect("initial Dirt support state must be canonical");
+        let initial_support_definition = initial_epoch
+            .registry()
+            .definition(&initial_support.block_id)
+            .expect("canonical Dirt definition must be registered in the isolated owner");
+        assert!(
+            support_rule
+                .is_satisfied_by(
+                    &initial_support,
+                    initial_support_definition,
+                    initial_epoch.registry(),
+                )
+                .expect("the exact unresolved flower support rule must accept canonical Dirt"),
+            "pinned minecraft:dirt tag membership must satisfy Dandelion support before the break"
+        );
         let source_chunk = initial_epoch
             .region()
             .source_chunk([0, 0])
