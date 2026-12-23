@@ -71,6 +71,7 @@ jobs:
                   "data/components.json",
                   "data/blocks.json",
                   "data/voxel_block_tags.json",
+                  "data/voxel_block_candidates.json",
                   "assets/ui/main_menu.json",
                   "worlds/.gitkeep"
               )) {
