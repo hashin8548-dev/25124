@@ -3174,7 +3174,15 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         material_diagnostics: VoxelGpuMaterialDiagnosticParams,
         preprocess_diagnostics: VoxelGpuPreprocessDiagnosticParams,
         diagnostics: Res<VoxelGpuOpaquePhaseDiagnostics>,
+        adapter_info: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+        adapter_capture: Option<Res<CandidatePbrAdapterInfo>>,
     ) {
+        if let (Some(adapter_info), Some(adapter_capture)) = (adapter_info, adapter_capture) {
+            *adapter_capture
+                .0
+                .lock()
+                .expect("flower adapter metadata mutex poisoned") = Some(adapter_info.clone());
+        }
         let mut frame = VoxelGpuOpaquePhaseFrame {
             views: phases.len(),
             view_targets: targets.iter().count(),
@@ -4749,6 +4757,11 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     #[derive(Resource, Clone)]
     struct CandidatePbrPhaseFrames(Arc<Mutex<Vec<VoxelGpuOpaquePhaseFrame>>>);
 
+    #[derive(Resource, Clone)]
+    struct CandidatePbrAdapterInfo(
+        Arc<Mutex<Option<bevy::render::renderer::RenderAdapterInfo>>>,
+    );
+
     fn capture_candidate_pbr_readback(
         event: On<bevy::render::gpu_readback::ReadbackComplete>,
         state: Res<CandidatePbrReadbackState>,
@@ -5447,6 +5460,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
 
         let readback_data = Arc::new(Mutex::new([None, None]));
         let phase_frames = Arc::new(Mutex::new(Vec::new()));
+        let adapter_capture = Arc::new(Mutex::new(None));
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -5491,6 +5505,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("DefaultPlugins must install Bevy RenderApp");
         render_app
             .insert_resource(VoxelGpuOpaquePhaseDiagnostics(phase_frames.clone()))
+            .insert_resource(CandidatePbrAdapterInfo(adapter_capture.clone()))
             .add_systems(
                 bevy::render::Render,
                 capture_voxel_opaque_phase_diagnostics
@@ -5589,14 +5604,13 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("project material definitions must remain readable");
         let renderer_source = std::fs::read(project_root.join("src/terrain/voxel_mesh.rs"))
             .expect("flower renderer test source must remain readable");
-        // Bevy stores the negotiated render adapter in the RenderApp, not the main
-        // application world that owns gameplay/configuration resources.
-        let adapter_info = app
-            .get_sub_app(bevy::render::RenderApp)
-            .expect("flower render app must retain its selected adapter")
-            .world()
-            .resource::<bevy::render::renderer::RenderAdapterInfo>()
-            .clone();
+        // The main app drops its RenderApp at shutdown, so adapter metadata is copied
+        // into shared test state from the live render world before the renderer exits.
+        let adapter_info = adapter_capture
+            .lock()
+            .expect("flower adapter metadata mutex poisoned")
+            .clone()
+            .expect("flower render adapter metadata must be captured before shutdown");
         let manifest = serde_json::json!({
             "schema_version": 1,
             "status": "pending_review",
