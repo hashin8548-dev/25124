@@ -254,6 +254,13 @@ pub enum BlockSupportRule {
     BlockTag {
         tag: NamespacedId,
     },
+    /// Accepts a support state when any declared rule matches.
+    ///
+    /// Every branch is evaluated: unknown tags and unsupported predicates remain errors
+    /// even when another branch would otherwise match.
+    AnyOf {
+        rules: Vec<Self>,
+    },
 }
 
 impl BlockSupportRule {
@@ -278,6 +285,14 @@ impl BlockSupportRule {
             Self::BlockTag { tag } => {
                 if tag.canonicalized()? != *tag {
                     return Err(format!("support block tag '{tag}' is non-canonical"));
+                }
+            }
+            Self::AnyOf { rules } => {
+                if rules.is_empty() {
+                    return Err("block support any-of rule must contain at least one rule".to_owned());
+                }
+                for rule in rules {
+                    rule.validate(_properties)?;
                 }
             }
             Self::None
@@ -324,6 +339,16 @@ impl BlockSupportRule {
             Self::BlockTag { tag } => {
                 registry.block_tag_contains(tag, &support_state.block_id)
             },
+            Self::AnyOf { rules } => {
+                if rules.is_empty() {
+                    return Err("block support any-of rule must contain at least one rule".to_owned());
+                }
+                let mut satisfied = false;
+                for rule in rules {
+                    satisfied |= rule.is_satisfied_by(support_state, support_definition, registry)?;
+                }
+                Ok(satisfied)
+            }
             Self::AttachedFace => Err(
                 "attached-face support cannot be resolved without a source attachment-face input"
                     .to_owned(),
@@ -1684,6 +1709,60 @@ mod tests {
                 .is_err(),
             "attached support must not be guessed without a source face input"
         );
+
+        let farmland_state = state("minecraft:farmland");
+        let farmland_definition =
+            BlockStateDefinition::full_cube("minecraft:farmland").unwrap();
+        registry.register(farmland_definition.clone()).unwrap();
+        let dirt_or_farmland = BlockSupportRule::AnyOf {
+            rules: vec![
+                BlockSupportRule::BlockTag {
+                    tag: dirt_tag.clone(),
+                },
+                BlockSupportRule::BlockIds {
+                    ids: vec![NamespacedId::parse("minecraft:farmland").unwrap()],
+                },
+            ],
+        };
+        dirt_or_farmland.validate(&BTreeMap::new()).unwrap();
+        assert!(
+            dirt_or_farmland
+                .is_satisfied_by(&grass_state, &grass_definition, &registry)
+                .unwrap(),
+            "a support state matching the tag branch must satisfy the disjunction"
+        );
+        assert!(
+            dirt_or_farmland
+                .is_satisfied_by(&farmland_state, &farmland_definition, &registry)
+                .unwrap(),
+            "a support state matching the explicit-ID branch must satisfy the disjunction"
+        );
+        assert!(
+            !dirt_or_farmland
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap(),
+            "a support state matching neither branch must not satisfy the disjunction"
+        );
+        assert!(
+            BlockSupportRule::AnyOf { rules: Vec::new() }
+                .validate(&BTreeMap::new())
+                .is_err(),
+            "an empty disjunction must be rejected"
+        );
+        assert!(
+            BlockSupportRule::AnyOf {
+                rules: vec![
+                    BlockSupportRule::AnyBlockBelow,
+                    BlockSupportRule::BlockTag {
+                        tag: NamespacedId::parse("minecraft:unknown_tag").unwrap(),
+                    },
+                ],
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .is_err(),
+            "a matching branch must not conceal an unknown tag in another branch"
+        );
+
         let air_definition = BlockStateDefinition {
             block_id: NamespacedId::parse("minecraft:air").unwrap(),
             properties: BTreeMap::new(),
