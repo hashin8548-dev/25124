@@ -251,14 +251,15 @@ pub fn granite_render_acceptance_expectation(
     if granite_entries.next().is_some() {
         return Err("voxel block catalogue contains duplicate minecraft:granite candidates".to_owned());
     }
+    // The source-pack fields are Option<Value> in CatalogueEntry. Missing JSON
+    // members deserialize to None, so canonicalize omitted and explicit-null values alike
+    // when fingerprinting this vanilla-only Granite candidate.
     for field in [
         "block_id",
         "canonical_source",
         "definition",
         "canonical_state",
         "material_handle",
-        "source_pack_override",
-        "source_pack_state",
     ] {
         if granite_entry.get(field).is_none() {
             return Err(format!("Granite candidate is missing descriptor field '{field}'"));
@@ -1972,6 +1973,47 @@ mod tests {
         assert_ne!(
             first.fingerprints.material_definition_blake3_256,
             changed.fingerprints.material_definition_blake3_256
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn granite_expectation_normalizes_omitted_optional_source_fields_to_null() {
+        use std::fs;
+
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let explicit = granite_render_acceptance_expectation(
+            &root,
+            &assets_root,
+            &catalogue_source,
+        )
+        .expect("explicit null source overrides must produce an expectation");
+
+        let mut catalogue: serde_json::Value =
+            serde_json::from_slice(&catalogue_source).unwrap();
+        let entry = catalogue["entries"][0]
+            .as_object_mut()
+            .expect("Granite fixture entry must be an object");
+        entry.remove("source_pack_override");
+        entry.remove("source_pack_state");
+        let omitted_source_fields = serde_json::to_vec(&catalogue).unwrap();
+        fs::write(
+            root.join("data/voxel_block_catalogue.json"),
+            &omitted_source_fields,
+        )
+        .unwrap();
+
+        let omitted = granite_render_acceptance_expectation(
+            &root,
+            &assets_root,
+            &omitted_source_fields,
+        )
+        .expect("omitted Option fields must retain the same None semantics as explicit null");
+        assert_eq!(
+            explicit.fingerprints.catalogue_candidate_blake3_256,
+            omitted.fingerprints.catalogue_candidate_blake3_256,
+            "candidate fingerprints must normalize both forms to null"
         );
 
         fs::remove_dir_all(root).unwrap();
