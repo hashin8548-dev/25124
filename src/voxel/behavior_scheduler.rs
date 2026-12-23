@@ -2179,7 +2179,7 @@ mod tests {
             dirt_tag["source"]["repository"],
             "InventivetalentDev/minecraft-assets"
         );
-        assert_eq!(dirt_tag["source"]["git_ref"], "1.19.2");
+        assert_eq!(dirt_tag["source"]["ref"], "1.19.2");
         assert_eq!(
             dirt_tag["source"]["path"],
             "data/minecraft/tags/blocks/dirt.json"
