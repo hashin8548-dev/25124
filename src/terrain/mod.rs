@@ -4916,8 +4916,48 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
         return;
     };
 
+    let Some(placement_face) = hit.face else {
+        warn!("[VOXEL PLACE] rejected: target has no unambiguous placement face");
+        *target = VoxelInteractionTarget::default();
+        return;
+    };
+    let placement_epoch = match placement_owner.read_epoch() {
+        Ok(epoch) => epoch,
+        Err(error) => {
+            warn!(
+                "[VOXEL PLACE] rejected: destination owner epoch is unavailable: {error}"
+            );
+            *target = VoxelInteractionTarget::default();
+            return;
+        }
+    };
+    if placement_epoch.world_id() != world_id.as_str()
+        || placement_epoch.world_revision() != current_epoch.world_revision()
+    {
+        warn!(
+            "[VOXEL PLACE] rejected: destination owner does not share the current world revision"
+        );
+        *target = VoxelInteractionTarget::default();
+        return;
+    }
+    let selected_state = match crate::voxel::resolve_block_placement_state(
+        &selected_state,
+        placement_face,
+        placement_epoch.registry(),
+    ) {
+        Ok(state) => state,
+        Err(error) => {
+            warn!(
+                "[VOXEL PLACE] rejected: {} placement state could not be resolved: {error}",
+                selected_state.block_id
+            );
+            *target = VoxelInteractionTarget::default();
+            return;
+        }
+    };
+
     // The callback executes while the source and destination owner locks are held. It is a
-    // pure geometry test over the live player pose and proposed block collision.
+    // pure geometry test over the live player pose and proposed, face-resolved block state.
     let world_origin_absolute = origin.0;
     match crate::voxel::VoxelWorldOwner::place_target_across_owners_with_ledger(
         owner.as_ref(),
