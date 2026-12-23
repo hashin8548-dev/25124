@@ -67,6 +67,9 @@ jobs:
       - name: Test pinned dirt block-tag manifest
         run: cargo test --locked --profile ci --jobs 2 pinned_dirt_block_tag_manifest_loads_from_versioned_data
 
+      - name: Test independent data and asset roots
+        run: cargo test --locked --profile ci --jobs 2 catalogue_tag_manifest_uses_configured_data_root_not_assets_parent
+
       - name: Test registry fingerprint includes block tags
         run: cargo test --locked --profile ci --jobs 2 registry_fingerprint_includes_sorted_block_tag_membership
 
