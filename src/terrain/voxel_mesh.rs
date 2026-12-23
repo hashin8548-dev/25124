@@ -5909,6 +5909,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         // builder is used by the verifier, so callers cannot self-assert expected digests.
         let catalogue_source = fs::read(project_root.join("data/voxel_block_catalogue.json"))
             .expect("production voxel catalogue must be readable for the receipt");
+        let material_bytes = fs::read(project_root.join("data/blocks.json"))
+            .expect("project material definitions must be readable for Dirt review evidence");
         let expectation = crate::voxel::granite_render_acceptance_expectation(
             &project_root,
             &assets_root,
@@ -5988,7 +5990,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             canonical_state_keys: expectation.canonical_state_keys,
             fingerprints: expectation.fingerprints,
             renderer: expectation.renderer,
-            adapter,
+            adapter: adapter.clone(),
             pipeline: crate::voxel::VoxelRenderAcceptancePipeline {
                 visible_material_instances: phase_capture.visible_material_instances,
                 visible_prepared_materials: phase_capture.visible_prepared_materials,
