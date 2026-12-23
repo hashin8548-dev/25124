@@ -494,7 +494,9 @@ impl<'a> VoxelCollisionSnapshot<'a> {
 mod tests {
     use super::*;
     use crate::voxel::{
-        BlockStateDefinition, DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelChunk,
+        BlockCapabilities, BlockPositionOffset, BlockStateDefinition, BlockSupportFaces,
+        DimensionBounds, FaceCullingRule, FaceOcclusion, SelectionShape,
+        SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelChunk,
     };
 
     fn registry_with_stone() -> BlockStateRegistry {
@@ -663,6 +665,51 @@ mod tests {
             fingerprint_registry(&first).unwrap(),
             fingerprint_registry(&first_clone).unwrap(),
             "BTree-backed tag iteration must remain deterministic"
+        );
+    }
+
+    #[test]
+    fn registry_fingerprint_includes_position_offset_capability() {
+        let mut unshifted = BlockCapabilities::full_cube();
+        unshifted.collision = CollisionShape::None;
+        unshifted.selection = SelectionShape::None;
+        unshifted.occlusion = FaceOcclusion::default();
+        unshifted.support_faces = BlockSupportFaces::default();
+        unshifted.model.culling = FaceCullingRule::Never;
+
+        let mut shifted = unshifted.clone();
+        shifted.position_offset = BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: 0.25,
+        };
+
+        let mut first = BlockStateRegistry::new();
+        let mut second = BlockStateRegistry::new();
+        let block_id = NamespacedId::parse("test:position_offset").unwrap();
+        first
+            .register(BlockStateDefinition {
+                block_id: block_id.clone(),
+                properties: BTreeMap::new(),
+                capabilities: unshifted,
+            })
+            .unwrap();
+        second
+            .register(BlockStateDefinition {
+                block_id,
+                properties: BTreeMap::new(),
+                capabilities: shifted,
+            })
+            .unwrap();
+
+        assert_ne!(
+            fingerprint_registry(&first).unwrap(),
+            fingerprint_registry(&second).unwrap(),
+            "changing the position-offset capability must invalidate registry-derived products"
+        );
+        let clone = second.clone();
+        assert_eq!(
+            fingerprint_registry(&second).unwrap(),
+            fingerprint_registry(&clone).unwrap(),
+            "position-offset capability must retain deterministic registry identity"
         );
     }
 
