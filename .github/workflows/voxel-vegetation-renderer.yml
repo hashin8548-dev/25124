@@ -165,5 +165,8 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Test Dandelion and Poppy use distinct deterministic silhouettes
+        run: cargo test --locked --profile ci --jobs 2 dandelion_and_poppy_procedural_masks_are_distinct_and_deterministic
+
       - name: Test deterministic procedural plant silhouettes
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_shapes_produce_nonempty_and_transparent_plant_silhouettes
