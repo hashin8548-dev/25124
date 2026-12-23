@@ -331,13 +331,15 @@ pub fn raycast_blocks(
                 .registry()
                 .definition(&state.block_id)
                 .expect("canonicalized voxel state must have a registry definition");
-            if let Some(intersection) = nearest_selection_intersection(
+            let selection_intersection = nearest_selection_intersection(
                 &ray,
                 position,
                 &definition.capabilities,
                 cell_entry_distance,
                 cell_exit_distance,
-            ) {
+            )
+            .map_err(|message| BlockRaycastError::InvalidWorldState { position, message })?;
+            if let Some(intersection) = selection_intersection {
                 if intersection.distance <= ray.max_distance + RAY_EPSILON {
                     let distance = intersection.distance.clamp(0.0, ray.max_distance);
                     let chunk_revision = epoch
@@ -406,10 +408,13 @@ fn nearest_selection_intersection(
     capabilities: &BlockCapabilities,
     cell_entry_distance: f64,
     cell_exit_distance: f64,
-) -> Option<BoxIntersection> {
+) -> Result<Option<BoxIntersection>, String> {
+    let position_offset = capabilities.position_offset.resolve(position)?;
     let mut nearest = None;
     let mut consider = |shape: &UnitBox| {
-        let Some(intersection) = intersect_unit_box(ray, position, shape) else {
+        let Some(intersection) =
+            intersect_unit_box_with_offset(ray, position, shape, position_offset)
+        else {
             return;
         };
         if intersection.distance + RAY_EPSILON < cell_entry_distance
@@ -455,10 +460,23 @@ fn nearest_selection_intersection(
             }
         },
     }
-    nearest
+    Ok(nearest)
 }
 
-fn exact_unit_box_axis_bounds(position: i64, local_min: f32, local_max: f32) -> Option<(f64, f64)> {
+fn intersect_unit_box(
+    ray: &BlockRay,
+    position: BlockPosition,
+    shape: &UnitBox,
+) -> Option<BoxIntersection> {
+    intersect_unit_box_with_offset(ray, position, shape, [0.0, 0.0])
+}
+
+fn exact_unit_box_axis_bounds(
+    position: i64,
+    local_min: f32,
+    local_max: f32,
+    position_offset: f64,
+) -> Option<(f64, f64)> {
     const MAX_EXACT_INTEGER_COORDINATE: i64 = 1_i64 << 53;
 
     let next = position.checked_add(1)?;
@@ -470,12 +488,15 @@ fn exact_unit_box_axis_bounds(position: i64, local_min: f32, local_max: f32) -> 
         return None;
     }
 
-    let origin = position as f64;
+    let integer_origin = position as f64;
     let local_min = f64::from(local_min);
     let local_max = f64::from(local_max);
+    let origin = integer_origin + position_offset;
     let minimum = origin + local_min;
     let maximum = origin + local_max;
-    if !origin.is_finite()
+    if !integer_origin.is_finite()
+        || !position_offset.is_finite()
+        || !origin.is_finite()
         || !local_min.is_finite()
         || !local_max.is_finite()
         || !minimum.is_finite()
@@ -483,6 +504,7 @@ fn exact_unit_box_axis_bounds(position: i64, local_min: f32, local_max: f32) -> 
         || local_min < 0.0
         || local_max > 1.0
         || minimum >= maximum
+        || origin - integer_origin != position_offset
         || minimum - origin != local_min
         || maximum - origin != local_max
     {
@@ -497,10 +519,34 @@ fn intersect_unit_box(
     position: BlockPosition,
     shape: &UnitBox,
 ) -> Option<BoxIntersection> {
+    intersect_unit_box_with_offset(ray, position, shape, [0.0, 0.0])
+}
+
+fn intersect_unit_box_with_offset(
+    ray: &BlockRay,
+    position: BlockPosition,
+    shape: &UnitBox,
+    position_offset: [f32; 2],
+) -> Option<BoxIntersection> {
     let bounds = [
-        exact_unit_box_axis_bounds(position.x, shape.min[0], shape.max[0])?,
-        exact_unit_box_axis_bounds(i64::from(position.y), shape.min[1], shape.max[1])?,
-        exact_unit_box_axis_bounds(position.z, shape.min[2], shape.max[2])?,
+        exact_unit_box_axis_bounds(
+            position.x,
+            shape.min[0],
+            shape.max[0],
+            f64::from(position_offset[0]),
+        )?,
+        exact_unit_box_axis_bounds(
+            i64::from(position.y),
+            shape.min[1],
+            shape.max[1],
+            0.0,
+        )?,
+        exact_unit_box_axis_bounds(
+            position.z,
+            shape.min[2],
+            shape.max[2],
+            f64::from(position_offset[1]),
+        )?,
     ];
     let minimum = bounds.map(|(minimum, _)| minimum);
     let maximum = bounds.map(|(_, maximum)| maximum);
@@ -1203,6 +1249,53 @@ mod tests {
         assert_eq!(hit.distance, 0.0);
         assert!(hit.face.is_none());
         assert!(hit.placement_position().is_none());
+    }
+
+    #[test]
+    fn dda_selection_uses_the_pinned_absolute_xz_position_offset() {
+        let mut registry = BlockStateRegistry::new();
+        let mut plant = BlockCapabilities::full_cube();
+        plant.collision = CollisionShape::None;
+        plant.selection = SelectionShape::Boxes {
+            boxes: vec![UnitBox::new([0.3125, 0.0, 0.3125], [0.6875, 0.625, 0.6875]).unwrap()],
+        };
+        plant.occlusion.full_faces.clear();
+        plant.support_faces.full_faces.clear();
+        plant.model.culling = crate::voxel::FaceCullingRule::Never;
+        plant.position_offset = crate::voxel::BlockPositionOffset::MinecraftXz {
+            max_horizontal_offset: 0.25,
+        };
+        let position_offset = plant.position_offset;
+        registry
+            .register(BlockStateDefinition {
+                block_id: NamespacedId::parse("test:offset_plant").unwrap(),
+                properties: Default::default(),
+                capabilities: plant,
+            })
+            .unwrap();
+
+        let position = BlockPosition { x: 10, y: 0, z: 10 };
+        let owner = test_owner([0, 0], registry, &[(position, "test:offset_plant")]);
+        let epoch = owner.read_epoch().unwrap();
+        let [offset_x, offset_z] = position_offset.resolve(position).unwrap();
+        let ray = BlockRay::new(
+            [
+                position.x as f64 + f64::from(offset_x) - 1.0,
+                0.3,
+                position.z as f64 + f64::from(offset_z) + 0.5,
+            ],
+            [1.0, 0.0, 0.0],
+            4.0,
+        )
+        .unwrap();
+
+        let BlockRaycastResult::Hit(hit) = raycast_blocks(&epoch, ray, 32).unwrap() else {
+            panic!("expected the offset selection volume to be hittable");
+        };
+        assert_eq!(hit.position, position);
+        assert_eq!(hit.face, Some(crate::voxel::BlockFace::West));
+        assert!((hit.distance - 1.3125).abs() < 1.0e-8);
+        assert!((hit.point[0] - (position.x as f64 + f64::from(offset_x) + 0.3125)).abs() < 1.0e-8);
     }
 
     #[test]
