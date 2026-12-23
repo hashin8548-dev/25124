@@ -108,5 +108,14 @@ jobs:
       - name: Test cutout production mesh path
         run: cargo test --locked --profile ci --jobs 2 cutout_full_cube_geometry_uses_the_production_voxel_mesh_path
 
+      - name: Test pinned Minecraft XZ position-offset vectors and Y invariance
+        run: cargo test --locked --profile ci --jobs 2 minecraft_xz_position_offset_matches_pinned_1_19_2_vectors_and_ignores_y
+
+      - name: Test position-offset admission safety bounds
+        run: cargo test --locked --profile ci --jobs 2 minecraft_xz_position_offset_requires_safe_render_collision_and_selection_capabilities
+
+      - name: Test DDA selection uses the absolute XZ position offset
+        run: cargo test --locked --profile ci --jobs 2 dda_selection_uses_the_pinned_absolute_xz_position_offset
+
       - name: Test deterministic procedural plant silhouettes
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_shapes_produce_nonempty_and_transparent_plant_silhouettes
