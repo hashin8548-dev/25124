@@ -616,7 +616,7 @@ mod tests {
     };
     use crate::voxel::{
         BlockCapabilities, BlockInteractions, BlockPosition, BlockStateDefinition, BlockStateKey,
-        BlockStateRegistry, CollisionShapeTable, DimensionBounds, FluidCollisionPolicy, FluidKind,
+        BlockStateRegistry, CollisionShape, CollisionShapeTable, DimensionBounds, FluidCollisionPolicy, FluidKind,
         FluidProperties, ModelGeometry, NamespacedId, RenderClass, SelectionShape, UnitBox,
         VoxelChunk, VoxelChunkRegion, VoxelWorldOwner,
     };
