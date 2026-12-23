@@ -199,7 +199,6 @@ export function buildVegetationAssetPlan({
   }
 
   const archiveHash = crypto.createHash("sha256");
-  const archiveStream = fs.createReadStream(archive);
   // The synchronous ZIP reader and archive hash use independent file handles.
   const fd = fs.openSync(archive, "r");
   try {
@@ -214,7 +213,6 @@ export function buildVegetationAssetPlan({
     }
   } finally {
     fs.closeSync(fd);
-    archiveStream.destroy();
   }
   const observedArchiveSha256 = archiveHash.digest("hex");
   if (expectedArchiveSha256 && observedArchiveSha256 !== expectedArchiveSha256.toLowerCase()) {
