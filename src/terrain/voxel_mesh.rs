@@ -5937,10 +5937,10 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             name: adapter_info.name,
             vendor: adapter_info.vendor,
             device: adapter_info.device,
-            device_type: adapter_info.device_type,
+            device_type: format!("{:?}", adapter_info.device_type),
             driver: adapter_info.driver,
             driver_info: adapter_info.driver_info,
-            backend: adapter_info.backend,
+            backend: format!("{:?}", adapter_info.backend),
         };
 
         let evidence_root = project_root
