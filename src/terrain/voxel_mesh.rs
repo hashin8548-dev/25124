@@ -5137,6 +5137,504 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         (covered, unique.len())
     }
 
+    fn finish_candidate_flower_readback(
+        readbacks: Res<CandidatePbrReadbackState>,
+        phase_frames: Res<CandidatePbrPhaseFrames>,
+        mut exit: MessageWriter<AppExit>,
+        mut frames: Local<u32>,
+    ) {
+        *frames += 1;
+        let readback_ready = readbacks.scene_ready
+            && readbacks
+                .data
+                .lock()
+                .expect("flower readback mutex poisoned")
+                .iter()
+                .all(Option::is_some);
+        let phase_ready = phase_frames
+            .0
+            .lock()
+            .expect("flower render diagnostics mutex poisoned")
+            .iter()
+            .any(|frame| {
+                frame.visible_material_instances >= 2
+                    && frame.visible_prepared_materials >= 2
+                    && frame.visible_material_bind_groups >= 2
+                    && frame.ready_pipelines > 0
+                    && frame.failed_pipelines == 0
+                    && frame.queued_pipelines == 0
+                    && frame.creating_pipelines == 0
+            });
+        if (readback_ready && phase_ready) || *frames >= 240 {
+            exit.write(AppExit::Success);
+        }
+    }
+
+    fn setup_candidate_flower_scene(
+        mut commands: Commands,
+        config: Res<crate::config::RuntimeConfig>,
+        block_materials: Res<crate::blocks::BlockMaterials>,
+        mut standard_materials: ResMut<Assets<StandardMaterial>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut images: ResMut<Assets<Image>>,
+        mut readbacks: ResMut<CandidatePbrReadbackState>,
+    ) {
+        if readbacks.scene_ready || !block_materials.is_ready() {
+            return;
+        }
+
+        const CANDIDATES: [&str; 2] = ["dandelion", "poppy"];
+        assert!(
+            block_materials.failures.is_empty(),
+            "flower procedural fallback material loading reported failures: {:?}",
+            block_materials.failures
+        );
+        assert_eq!(
+            config.blocks.blocks.len(),
+            CANDIDATES.len(),
+            "flower render fixture must load only Dandelion and Poppy material definitions"
+        );
+        assert_eq!(
+            block_materials.materials.len(),
+            CANDIDATES.len(),
+            "production material loading must produce exactly two flower fallback handles"
+        );
+
+        for block_id in CANDIDATES {
+            let definition = config.blocks.blocks.get(block_id).unwrap();
+            assert_eq!(
+                definition.textures.procedural_alpha_shape,
+                Some(crate::config::ProceduralAlphaShape::Flower),
+                "{block_id} must use the declared procedural flower silhouette"
+            );
+            assert_eq!(
+                definition.textures.alpha_cutoff,
+                Some(0.45),
+                "{block_id} alpha-mask threshold must match the material contract"
+            );
+            assert!(
+                !config
+                    .paths
+                    .assets_dir
+                    .join(&definition.textures.albedo)
+                    .is_file(),
+                "{block_id} fixture must exercise the procedural alpha fallback, not an authored PNG"
+            );
+
+            let material_handle = block_materials
+                .materials
+                .get(block_id)
+                .unwrap_or_else(|| panic!("flower StandardMaterial missing for '{block_id}'"));
+            let material = standard_materials
+                .get(material_handle)
+                .unwrap_or_else(|| panic!("flower StandardMaterial asset missing for '{block_id}'"));
+            assert!(
+                matches!(material.alpha_mode, bevy::prelude::AlphaMode::Mask(_)),
+                "{block_id} must render as alpha-masked cutout"
+            );
+            assert!(material.double_sided && material.cull_mode.is_none());
+            let albedo_handle = material
+                .base_color_texture
+                .as_ref()
+                .expect("procedural flower StandardMaterial must bind its generated albedo");
+            assert!(material.normal_map_texture.is_some());
+            assert!(material.depth_map.is_some());
+            let image = images
+                .get(albedo_handle)
+                .expect("procedural flower albedo must remain available for GPU upload");
+            assert_eq!(image.texture_descriptor.size.width, 128);
+            assert_eq!(image.texture_descriptor.size.height, 128);
+            let bytes = image
+                .data
+                .as_deref()
+                .expect("procedural flower albedo must retain its CPU image payload");
+            let base_level_bytes = 128 * 128 * 4;
+            assert!(bytes.len() >= base_level_bytes);
+            let mut opaque = 0_usize;
+            let mut transparent = 0_usize;
+            for pixel in bytes[..base_level_bytes].chunks_exact(4) {
+                match pixel[3] {
+                    0 => transparent += 1,
+                    255 => opaque += 1,
+                    alpha => panic!(
+                        "{block_id} flower alpha mask must be binary, found alpha={alpha}"
+                    ),
+                }
+            }
+            assert!(opaque > 0 && transparent > 0);
+        }
+
+        // Load the exact unresolved candidate descriptors. Registering them in this local
+        // render-fixture registry does not alter RuntimeConfig, the canonical world registry,
+        // or the supplement's Unresolved admission status.
+        let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let supplement_path = project_root.join("data/voxel_block_candidates.json");
+        let supplement_bytes = std::fs::read(&supplement_path)
+            .expect("pinned flower candidate supplement must be present");
+        let supplement: serde_json::Value = serde_json::from_slice(&supplement_bytes)
+            .expect("flower candidate supplement must remain valid JSON");
+        assert_eq!(supplement["schema_version"], 1);
+        let entries = supplement["entries"]
+            .as_array()
+            .expect("candidate supplement must contain an entries array");
+        let mut registry = BlockStateRegistry::new();
+        for block_id in CANDIDATES {
+            let canonical_id = format!("minecraft:{block_id}");
+            let entry = entries
+                .iter()
+                .find(|entry| entry["block_id"] == canonical_id)
+                .unwrap_or_else(|| panic!("candidate descriptor missing for {canonical_id}"));
+            assert_eq!(entry["status"], "unresolved");
+            let definition: BlockStateDefinition =
+                serde_json::from_value(entry["definition"].clone())
+                    .expect("unresolved flower render descriptor must deserialize");
+            assert_eq!(definition.block_id.to_string(), canonical_id);
+            assert_eq!(
+                definition.capabilities.model.geometry,
+                ModelGeometry::CrossedPlanes
+            );
+            assert_eq!(
+                definition.capabilities.render_class,
+                crate::voxel::RenderClass::DoubleSidedCutout
+            );
+            assert_eq!(definition.capabilities.collision, CollisionShape::None);
+            assert!(matches!(
+                definition.capabilities.position_offset,
+                crate::voxel::BlockPositionOffset::MinecraftXz { .. }
+            ));
+            registry
+                .register(definition)
+                .expect("candidate render definitions must be internally canonical");
+        }
+
+        let dimension = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap())
+            })
+            .collect::<Vec<_>>();
+        for (block_id, x) in CANDIDATES.into_iter().zip([4_i64, 12_i64]) {
+            chunks[0]
+                .set_block_state_registered(
+                    BlockPosition { x, y: 0, z: 4 },
+                    BlockStateKey::simple(&format!("minecraft:{block_id}")).unwrap(),
+                    &registry,
+                )
+                .unwrap();
+        }
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let render = build_voxel_region_render_only(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            |state, face, maps| {
+                crate::terrain::resolve_voxel_material_key(state, face, maps, &config)
+            },
+        )
+        .expect("unresolved flower descriptors must build through the production crossed-plane mesher");
+        assert_eq!(render.block_count, CANDIDATES.len());
+        assert_eq!(render.meshes.len(), CANDIDATES.len());
+        for (_chunk_coordinate, material_key, mesh) in render.meshes {
+            assert!(
+                CANDIDATES.contains(&material_key.as_str()),
+                "crossed-plane flower mesh resolved an unexpected material '{material_key}'"
+            );
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_some());
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+            let material = block_materials
+                .materials
+                .get(&material_key)
+                .unwrap_or_else(|| panic!("no procedural flower PBR material for '{material_key}'"));
+            commands.spawn((
+                Name::new(format!("unresolved-flower-render-{material_key}")),
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+                Transform::default(),
+                Visibility::Visible,
+            ));
+        }
+
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 32_000.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(-5.0, 10.0, 16.0).looking_at(Vec3::new(8.0, 0.5, 4.5), Vec3::Y),
+        ));
+
+        let mut targets = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let mut target = Image::new_target_texture(
+                TARGET_EDGE,
+                TARGET_EDGE,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            );
+            target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            targets.push(images.add(target));
+        }
+        let oblique = Transform::from_translation(Vec3::new(8.0, 7.0, 18.0))
+            .looking_at(Vec3::new(8.0, 0.5, 4.5), Vec3::Y);
+        let grazing = Transform::from_translation(Vec3::new(8.0, 1.5, 18.0))
+            .looking_at(Vec3::new(8.0, 0.5, 4.5), Vec3::Y);
+        let mut readback_entities = Vec::with_capacity(2);
+        for (target, transform) in targets.into_iter().zip([oblique, grazing]) {
+            commands.spawn((
+                Camera3d::default(),
+                Camera {
+                    clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
+                    ..default()
+                },
+                RenderTarget::Image(target.clone().into()),
+                Projection::Orthographic(OrthographicProjection {
+                    scale: 16.0 / TARGET_EDGE as f32,
+                    ..OrthographicProjection::default_3d()
+                }),
+                Msaa::Off,
+                bevy::core_pipeline::tonemapping::Tonemapping::Linear,
+                bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+                transform,
+            ));
+            readback_entities.push(commands.spawn(Readback::texture(target)).id());
+        }
+        readbacks.entities = Some([readback_entities[0], readback_entities[1]]);
+        readbacks.scene_ready = true;
+    }
+
+    #[test]
+    fn unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr() {
+        use std::path::PathBuf;
+
+        use bevy::{
+            app::ScheduleRunnerPlugin,
+            asset::{AssetMode, AssetPlugin},
+            window::{ExitCondition, WindowPlugin},
+        };
+
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root.join("assets");
+        let config = crate::config::RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project runtime config must load before the flower material fixture");
+        let mut candidate_config = config;
+        candidate_config
+            .blocks
+            .blocks
+            .retain(|block_id, _| ["dandelion", "poppy"].contains(&block_id.as_str()));
+        assert_eq!(candidate_config.blocks.blocks.len(), 2);
+
+        let readback_data = Arc::new(Mutex::new([None, None]));
+        let phase_frames = Arc::new(Mutex::new(Vec::new()));
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets_root.to_string_lossy().into_owned(),
+                    mode: AssetMode::Unprocessed,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    debug_flags:
+                        bevy::render::RenderDebugFlags::ALLOW_COPIES_FROM_INDIRECT_PARAMETERS,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>(),
+        );
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
+        app.insert_resource(candidate_config)
+            .insert_resource(CandidatePbrReadbackState {
+                data: readback_data.clone(),
+                ..default()
+            })
+            .insert_resource(CandidatePbrPhaseFrames(phase_frames.clone()))
+            .add_observer(capture_candidate_pbr_readback)
+            .add_systems(
+                Update,
+                (
+                    crate::blocks::complete_texture_loads,
+                    setup_candidate_flower_scene,
+                    finish_candidate_flower_readback,
+                )
+                    .chain(),
+            );
+
+        let render_app = app
+            .get_sub_app_mut(bevy::render::RenderApp)
+            .expect("DefaultPlugins must install Bevy RenderApp");
+        render_app
+            .insert_resource(VoxelGpuOpaquePhaseDiagnostics(phase_frames.clone()))
+            .add_systems(
+                bevy::render::Render,
+                capture_voxel_opaque_phase_diagnostics
+                    .after(bevy::render::RenderSystems::Prepare)
+                    .before(bevy::render::RenderSystems::Render),
+            );
+
+        crate::blocks::register_block_material_texture_loading(&mut app);
+        assert!(
+            matches!(app.run(), AppExit::Success),
+            "flower offscreen app must exit through its readback watchdog"
+        );
+
+        let captures = readback_data
+            .lock()
+            .expect("flower readback mutex poisoned")
+            .clone();
+        let oblique = captures[0]
+            .as_ref()
+            .expect("oblique flower camera must return a WGPU readback");
+        let grazing = captures[1]
+            .as_ref()
+            .expect("grazing flower camera must return a WGPU readback");
+        let phase_capture = phase_frames
+            .lock()
+            .expect("flower render diagnostics mutex poisoned")
+            .iter()
+            .copied()
+            .max_by_key(|frame| frame.visible_prepared_materials)
+            .expect("flower PBR render diagnostics must be captured");
+        assert!(phase_capture.visible_material_instances >= 2);
+        assert!(phase_capture.visible_prepared_materials >= 2);
+        assert!(phase_capture.visible_material_bind_groups >= 2);
+        assert!(
+            phase_capture.failed_pipelines == 0
+                && phase_capture.queued_pipelines == 0
+                && phase_capture.creating_pipelines == 0
+                && phase_capture.ready_pipelines > 0,
+            "flower alpha-mask render pipelines must be ready: {phase_capture:?}"
+        );
+
+        let centers = [("dandelion", 4.5_f32), ("poppy", 12.5_f32)];
+        let mut view_metrics = Vec::with_capacity(4);
+        for (view_id, capture) in [("oblique", oblique), ("grazing", grazing)] {
+            for (block_id, world_x) in centers {
+                let center_x = ((world_x - 8.0) / 16.0 * TARGET_EDGE as f32
+                    + TARGET_EDGE as f32 * 0.5)
+                    .round() as usize;
+                let center_y = TARGET_EDGE as usize / 2;
+                let (covered_pixels, unique_colors) =
+                    candidate_pbr_crop_statistics(capture, [center_x, center_y]);
+                assert!(
+                    covered_pixels > 12,
+                    "{view_id} view did not show enough pixels for {block_id}: {covered_pixels}"
+                );
+                assert!(
+                    unique_colors > 3,
+                    "{view_id} view did not preserve procedural PBR variation for {block_id}: {unique_colors}"
+                );
+                eprintln!(
+                    "[UNRESOLVED FLOWER GPU REVIEW] view={view_id} candidate={block_id} covered_pixels={covered_pixels} unique_colors={unique_colors} rgba_blake3={}",
+                    crate::voxel::blake3_digest_hex(capture)
+                );
+                view_metrics.push(serde_json::json!({
+                    "view_id": view_id,
+                    "candidate_block_id": format!("minecraft:{block_id}"),
+                    "candidate_crop": [
+                        (center_x - 12) as u32,
+                        (center_y - 12) as u32,
+                        24_u32,
+                        24_u32
+                    ],
+                    "covered_pixels": covered_pixels,
+                    "unique_colors": unique_colors
+                }));
+            }
+        }
+
+        // Persist pending-review bytes under target/ so CI can attach them as an artifact.
+        // The generated capture is not an admission receipt and does not change catalogue status.
+        let evidence_root = project_root
+            .join("target")
+            .join("voxel-render-acceptance")
+            .join("flower-candidates");
+        std::fs::create_dir_all(&evidence_root)
+            .expect("ignored flower GPU review directory must be creatable");
+        let oblique_path = evidence_root.join("oblique.rgba");
+        let grazing_path = evidence_root.join("grazing.rgba");
+        std::fs::write(&oblique_path, oblique)
+            .expect("oblique flower GPU readback must persist");
+        std::fs::write(&grazing_path, grazing)
+            .expect("grazing flower GPU readback must persist");
+        let supplement_bytes = std::fs::read(project_root.join("data/voxel_block_candidates.json"))
+            .expect("flower supplement bytes must remain readable");
+        let material_bytes = std::fs::read(project_root.join("data/blocks.json"))
+            .expect("project material definitions must remain readable");
+        let renderer_source = std::fs::read(project_root.join("src/terrain/voxel_mesh.rs"))
+            .expect("flower renderer test source must remain readable");
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "status": "pending_review",
+            "candidate_ids": ["minecraft:dandelion", "minecraft:poppy"],
+            "candidate_catalogue_status": "unresolved",
+            "candidate_supplement_blake3_256": crate::voxel::blake3_digest_hex(&supplement_bytes),
+            "material_config_blake3_256": crate::voxel::blake3_digest_hex(&material_bytes),
+            "renderer_source_blake3_256": crate::voxel::blake3_digest_hex(&renderer_source),
+            "renderer": {
+                "test_name": "unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr",
+                "bevy_version": "0.20.1",
+                "target_width": TARGET_EDGE,
+                "target_height": TARGET_EDGE,
+                "pixel_format": "Rgba8UnormSrgb",
+                "sample_count": 1,
+                "tonemapping": "Linear",
+                "deband_dither": "Disabled"
+            },
+            "adapter": {
+                "name": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().name,
+                "vendor": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().vendor,
+                "device": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().device,
+                "device_type": format!("{:?}", app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().device_type),
+                "driver": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().driver,
+                "driver_info": app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().driver_info,
+                "backend": format!("{:?}", app.world().resource::<bevy::render::renderer::RenderAdapterInfo>().backend)
+            },
+            "pipeline": {
+                "visible_material_instances": phase_capture.visible_material_instances,
+                "visible_prepared_materials": phase_capture.visible_prepared_materials,
+                "visible_material_bind_groups": phase_capture.visible_material_bind_groups,
+                "ready_pipelines": phase_capture.ready_pipelines,
+                "failed_pipelines": phase_capture.failed_pipelines,
+                "queued_pipelines": phase_capture.queued_pipelines,
+                "creating_pipelines": phase_capture.creating_pipelines
+            },
+            "readbacks": [
+                {
+                    "view_id": "oblique",
+                    "relative_path": "oblique.rgba",
+                    "byte_length": oblique.len(),
+                    "blake3_256": crate::voxel::blake3_digest_hex(oblique)
+                },
+                {
+                    "view_id": "grazing",
+                    "relative_path": "grazing.rgba",
+                    "byte_length": grazing.len(),
+                    "blake3_256": crate::voxel::blake3_digest_hex(grazing)
+                }
+            ],
+            "candidate_views": view_metrics
+        });
+        std::fs::write(
+            evidence_root.join("pending-review.json"),
+            serde_json::to_vec_pretty(&manifest)
+                .expect("flower GPU review manifest must serialize")
+        )
+        .expect("flower GPU review manifest must persist");
+    }
+
     #[test]
     fn candidate_production_pbr_materials_render_offscreen_with_compiled_textures() {
         use std::path::PathBuf;
