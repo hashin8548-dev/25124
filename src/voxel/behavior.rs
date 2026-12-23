@@ -1809,6 +1809,12 @@ mod tests {
             ],
         };
         dirt_or_farmland.validate(&BTreeMap::new()).unwrap();
+        let serialized = serde_json::to_string(&dirt_or_farmland).unwrap();
+        let deserialized: BlockSupportRule = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            deserialized, dirt_or_farmland,
+            "composed support predicates must round-trip through the data representation"
+        );
         assert!(
             dirt_or_farmland
                 .is_satisfied_by(&grass_state, &grass_definition, &registry)
