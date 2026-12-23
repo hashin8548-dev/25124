@@ -556,24 +556,32 @@ mod tests {
     #[test]
     fn material_batches_group_same_albedo_and_keep_deterministic_resource_order() {
         let mut element = cube_element();
-        element.faces.get_mut(&MinecraftModelFace::North).unwrap().texture =
-            "owner:block/petal".to_owned();
-        element.faces.get_mut(&MinecraftModelFace::East).unwrap().texture =
-            "owner:block/petal".to_owned();
-        element.faces.get_mut(&MinecraftModelFace::South).unwrap().texture =
-            "base:block/stem".to_owned();
+        for face in [
+            MinecraftModelFace::Down,
+            MinecraftModelFace::Up,
+            MinecraftModelFace::South,
+        ] {
+            element.faces.get_mut(&face).unwrap().texture = "base:block/stem".to_owned();
+        }
+        for face in [
+            MinecraftModelFace::North,
+            MinecraftModelFace::West,
+            MinecraftModelFace::East,
+        ] {
+            element.faces.get_mut(&face).unwrap().texture = "owner:block/petal".to_owned();
+        }
 
         let batches = resolved(vec![element], BTreeMap::new())
             .emit_material_batches()
             .unwrap();
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0].albedo_texture, NamespacedId::parse("base:block/stem").unwrap());
-        assert_eq!(batches[0].quads.len(), 1);
+        assert_eq!(batches[0].quads.len(), 3);
         assert_eq!(batches[1].albedo_texture, NamespacedId::parse("owner:block/petal").unwrap());
-        assert_eq!(batches[1].quads.len(), 2);
+        assert_eq!(batches[1].quads.len(), 3);
         assert_eq!(
             batches[1].quads.iter().map(|quad| quad.face).collect::<Vec<_>>(),
-            vec![MinecraftModelFace::North, MinecraftModelFace::East]
+            vec![MinecraftModelFace::North, MinecraftModelFace::West, MinecraftModelFace::East]
         );
     }
 
