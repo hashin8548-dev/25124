@@ -38,7 +38,7 @@ The expected flower albedo dependency family, first searched in the supplied loc
 
 If an exact local texture copy and the exact archive member both exist, their SHA-256 digests must match. If the local file is absent, the importer may use the exact archive member. Missing files fail closed. No similarly named or mushroom-block substitutions are permitted.
 
-The source models have 47/26 elements with arbitrary element rotations and per-face texture/UV references. Poppy's unresolved #missing references are preserved and reported, not silently substituted or removed. Importing these files does not make the current crossed-plane renderer source-faithful; a compatible model importer/mesher and separate admission review remain required.
+The pinned audit expects Dandelion to contain 47 elements / 282 face entries and Poppy 26 elements / 156 face entries; every element has at least one zero-thickness axis. Poppy has 16 face entries referencing the unresolved #missing variable, each with a degenerate UV rectangle. The importer enforces these structural counts before it will produce an install plan. Its private manifest records each element's bounds, zero-thickness axes, rotation/rescale, each face's texture token, UV rectangle/rotation, cullface/tint index, and geometry/UV degeneracy. The model parent identifier is recorded but parent-model resolution is not performed by this tool. Poppy's unresolved references are preserved and reported, not silently substituted or removed. Importing these files does not make the current crossed-plane renderer source-faithful; a compatible model importer/mesher and separate admission review remain required.
 
 ## Dry-run-first import
 
@@ -46,7 +46,7 @@ Run from a Windows PowerShell or terminal in the 25124 checkout. Replace the tex
 
     node scripts/install-private-vegetation-assets.mjs --archive "C:/Users/sfesg/Downloads/NexusMods/miejojo1024 v1.16/assets.zip" --source-texture-root "<EXISTING OWNER TEXTURE DIRECTORY>" --project-root "."
 
-The default is dry-run only. It verifies the archive SHA-256, validates both source model JSON files and all eight alpha-bearing PNG dependencies, checks local-vs-archive equality, and reports every planned source-to-destination mapping. It writes nothing.
+The default is dry-run only. It verifies the archive SHA-256, validates both source model JSON files against the audited element/face counts, validates the eight alpha-bearing PNG signature/IHDR/alpha metadata, checks local-vs-archive equality, and reports every planned source-to-destination mapping. It writes nothing.
 
 After reviewing the planned mappings, install locally:
 
@@ -63,6 +63,6 @@ The model and flower texture destinations are explicitly ignored in .gitignore; 
 
 - The importer has not been executed against the real archive in this session; ACER is offline.
 - The script does not change the source archive and does not upload assets.
-- The script does not yet parse Minecraft model JSON into VoxelTerrain runtime geometry. Source-faithful rendering still requires support for per-element transforms, element bounds, face UV rectangles/rotation, face-to-texture-variable binding and the Poppy unresolved references.
+- The script inventories Minecraft model JSON but does not parse it into VoxelTerrain runtime geometry or resolve parent models. Source-faithful rendering still requires support for per-element transforms, element bounds, face UV rectangles/rotation, face-to-texture-variable binding and the Poppy unresolved references.
 - The existing procedural flower readback is not source-art acceptance.
 - Dandelion/Poppy remain unresolved and absent from the canonical runtime registry and generation path until model, material, visual, collision, selection, interaction and world-surface gates pass.
