@@ -1097,8 +1097,8 @@ mod tests {
     use crate::voxel::{
         BlockCapabilities, BlockFace, BlockModel, BlockModelTransform, BlockModelVariant,
         BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry, CollisionShape,
-        DimensionBounds, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
-        ModelGeometry, NamespacedId, VoxelChunk, VoxelChunkRegion,
+        DimensionBounds, FaceCullingRule, FaceTextureMaps, FaceUvTransform,
+        MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, VoxelChunk, VoxelChunkRegion,
     };
 
     use super::{
