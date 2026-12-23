@@ -5,6 +5,12 @@
 
 Historical status at the time this design was written: vegetation generation and chunk rendering were integrated in the earlier NaturalTerrain path. The nine material definitions are now registered, but authored source-texture installation and in-game visual acceptance remain pending; this path is not wired into current VoxelTerrain. The existing project-owned source directory is referenced by the compiled terrain texture manifests. Private vegetation source import is a separate explicit local operation.
 
+## Private Minecraft model parser foundation (2026-12-23)
+
+The active branch now contains `src/voxel/minecraft_model.rs`, a standalone typed parser for Minecraft block-model JSON. It retains model-space bounds (including out-of-range and zero-thickness geometry), element rotations/origins/rescale and shade, per-face texture tokens/UV/rotation/cullface/tint index, and the parent reference. Texture-variable resolution is recursive and reports missing variables and cycles explicitly instead of replacing or dropping those bindings. Focused synthetic tests are part of the renderer workflow.
+
+This is an ingestion foundation only. It does not resolve parent-model inheritance, convert elements to production VoxelTerrain meshes, load per-face texture handles, or admit Dandelion/Poppy. The owner's model files remain uninspected until the ACER workstation reconnects; source-art integration and visual acceptance remain gated.
+
 ## Current VoxelTerrain support and tag infrastructure (2026-12-23)
 
 The renderer/material work is now accompanied by a narrow, tested support lifecycle and a canonical tag registry. These systems do not activate the historical vegetation generator.
