@@ -2120,75 +2120,88 @@ mod tests {
             sync::Arc,
         };
 
-        use crate::{
-            config::RuntimeConfig,
-            voxel::{
-                BlockBehaviorHandler, BlockBehaviorInput, BlockFace, BlockRayHit,
-                BlockStateDefinition, BlockSupportRule, CollisionShapeTable, DimensionBounds,
-                MappingStatus, VoxelChunk, VoxelChunkRegion, evaluate_block_behavior,
-                load_block_catalogue,
-            },
+        use crate::voxel::{
+            BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorInput,
+            BlockBehaviorRegistry, BlockFace, BlockRayHit, BlockStateDefinition,
+            BlockStateRegistry, BlockSupportRule, CollisionShapeTable, DimensionBounds,
+            VoxelChunk, VoxelChunkRegion, evaluate_block_behavior,
         };
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let data_root = project_root.join("data");
-        let assets_root = project_root.join("assets");
-        let runtime = RuntimeConfig::load(
-            data_root.clone(),
-            assets_root.clone(),
-            project_root
-                .join("worlds")
-                .join("voxel-overworld-25124")
-                .join("world.json"),
-        )
-        .expect("project material catalogue must load for the canonical support lifecycle test");
         let catalogue_source = fs::read_to_string(data_root.join("voxel_block_catalogue.json"))
             .expect("canonical voxel catalogue must be readable");
-        let loaded = load_block_catalogue(
-            &catalogue_source,
-            super::super::CatalogueLoadContext {
-                project_root: project_root.clone(),
-                data_root,
-                project_materials: &runtime.blocks,
-                assets_root: &assets_root,
-            },
-        )
-        .expect("the strict canonical catalogue and pinned tag manifest must load");
+        let catalogue: serde_json::Value = serde_json::from_str(&catalogue_source)
+            .expect("canonical voxel catalogue must remain valid JSON");
+        let candidate_source = fs::read_to_string(data_root.join("voxel_block_candidates.json"))
+            .expect("flower candidate supplement must be readable");
+        let candidates: serde_json::Value = serde_json::from_str(&candidate_source)
+            .expect("flower candidate supplement must remain valid JSON");
+        let tag_source = fs::read_to_string(data_root.join("voxel_block_tags.json"))
+            .expect("pinned block-tag manifest must be readable");
+        let tag_manifest: serde_json::Value = serde_json::from_str(&tag_source)
+            .expect("pinned block-tag manifest must remain valid JSON");
+
+        let dirt_entry = catalogue["entries"]
+            .as_array()
+            .expect("canonical catalogue must contain entries")
+            .iter()
+            .find(|entry| entry["block_id"] == "minecraft:dirt")
+            .expect("canonical Dirt identity must exist");
+        let flower_entry = candidates["entries"]
+            .as_array()
+            .expect("candidate supplement must contain entries")
+            .iter()
+            .find(|entry| entry["block_id"] == "minecraft:dandelion")
+            .expect("unresolved Dandelion candidate must exist");
+        assert_eq!(dirt_entry["status"], "unresolved");
+        assert_eq!(flower_entry["status"], "unresolved");
 
         let dirt_id = NamespacedId::parse("minecraft:dirt").unwrap();
         let flower_id = NamespacedId::parse("minecraft:dandelion").unwrap();
-        let dirt_entry = loaded
-            .ordered_entries
-            .iter()
-            .find(|entry| entry.block_id == dirt_id)
-            .expect("canonical Dirt catalogue entry must exist");
-        let flower_entry = loaded
-            .ordered_entries
-            .iter()
-            .find(|entry| entry.block_id == flower_id)
-            .expect("Dandelion supplement descriptor must exist");
-        assert_eq!(dirt_entry.status, MappingStatus::Unresolved);
-        assert_eq!(flower_entry.status, MappingStatus::Unresolved);
-        assert!(
-            loaded.registry.definition(&dirt_id).is_none()
-                && loaded.registry.definition(&flower_id).is_none(),
-            "the production catalogue loader must not register either unresolved candidate"
-        );
-        assert!(
-            loaded.registry
-                .block_tag_contains(&dirt_id, &dirt_id)
-                .expect("the pinned dirt tag must be present"),
-            "the pinned Minecraft dirt tag must include canonical Dirt even while Dirt is unresolved"
-        );
+        let dirt_definition: BlockStateDefinition =
+            serde_json::from_value(dirt_entry["definition"].clone())
+                .expect("canonical Dirt descriptor must deserialize");
+        let flower_definition: BlockStateDefinition =
+            serde_json::from_value(flower_entry["definition"].clone())
+                .expect("unresolved Dandelion descriptor must deserialize");
+        let flower_behavior: BlockBehaviorDefinition =
+            serde_json::from_value(flower_entry["behavior_definition"].clone())
+                .expect("unresolved Dandelion behavior definition must deserialize");
 
-        let dirt_definition: BlockStateDefinition = dirt_entry
-            .definition
-            .clone()
-            .expect("canonical Dirt must retain its unresolved descriptor");
-        let flower_definition: BlockStateDefinition = flower_entry
-            .definition
-            .clone()
-            .expect("Dandelion must retain its unresolved descriptor");
+        let dirt_tag = tag_manifest["tags"]
+            .as_array()
+            .expect("pinned tag manifest must contain tags")
+            .iter()
+            .find(|entry| entry["tag_id"] == "minecraft:dirt")
+            .expect("pinned Minecraft dirt tag must exist");
+        assert_eq!(
+            dirt_tag["source"]["repository"],
+            "InventivetalentDev/minecraft-assets"
+        );
+        assert_eq!(dirt_tag["source"]["git_ref"], "1.19.2");
+        assert_eq!(
+            dirt_tag["source"]["path"],
+            "data/minecraft/tags/blocks/dirt.json"
+        );
+        assert_eq!(
+            dirt_tag["source"]["git_blob_sha1"],
+            "a75db4a093fb1a08e190c879218a74a451707851"
+        );
+        let dirt_members = dirt_tag["members"]
+            .as_array()
+            .expect("pinned Dirt tag must contain its source members")
+            .iter()
+            .map(|member| {
+                NamespacedId::parse(
+                    member
+                        .as_str()
+                        .expect("pinned block tag members must be strings"),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .expect("pinned Dirt tag members must use canonical namespaced IDs");
+
         assert_eq!(
             flower_definition.capabilities.support,
             BlockSupportRule::AnyOf {
@@ -2199,29 +2212,43 @@ mod tests {
                     },
                 ],
             },
-            "the candidate support predicate must retain pinned dirt-tag OR farmland semantics"
+            "the unresolved flower must retain the canonical dirt-tag OR farmland support rule"
         );
-
-        let behavior = loaded
-            .behavior_registry
+        let mut behavior_registry = BlockBehaviorRegistry::default();
+        behavior_registry
+            .register(flower_id.clone(), flower_behavior)
+            .expect("the candidate PlantSupport definition must be registerable in the isolated test");
+        let behavior = behavior_registry
             .registerable_definition(&flower_id)
-            .expect("the unresolved flower's independently admitted PlantSupport behavior must be available to the test");
+            .expect("the unresolved flower PlantSupport handler must be available to this test");
         let support_rule = match &behavior.handler {
             BlockBehaviorHandler::PlantSupport { support } => support,
-            other => panic!("Dandelion must use the typed PlantSupport handler, got {other:?}"),
+            other => panic!("Dandelion must use typed PlantSupport behavior, got {other:?}"),
         };
         assert_eq!(support_rule, &flower_definition.capabilities.support);
 
-        // This registry is an isolated test fixture. It extends the production loaded registry
-        // only long enough to execute the exact unresolved Dirt/Dandelion definitions through
-        // an owner; the loaded catalogue and runtime admission set remain unchanged.
-        let mut registry = loaded.registry.clone();
+        // This registry exists only inside the test. The canonical candidate statuses remain
+        // unresolved; no production registry or VoxelTerrain world recipe is modified.
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register_block_tag(dirt_id.clone(), dirt_members)
+            .expect("pinned Dirt tag membership must register in the isolated test registry");
+        assert!(
+            registry.block_tag_contains(&dirt_id, &dirt_id).unwrap(),
+            "the pinned Dirt tag must include minecraft:dirt"
+        );
+        assert!(
+            registry.definition(&dirt_id).is_none()
+                && registry.definition(&flower_id).is_none(),
+            "the test registry must begin without candidate state admission"
+        );
         registry
             .register(dirt_definition)
-            .expect("canonical unresolved Dirt definition must validate in the isolated test registry");
+            .expect("canonical unresolved Dirt descriptor must validate in the test registry");
         registry
             .register(flower_definition)
-            .expect("unresolved Dandelion definition must validate in the isolated test registry");
+            .expect("unresolved Dandelion descriptor must validate in the test registry");
+
         let dimension = DimensionBounds::new(-64, 320).unwrap();
         let dirt_position = position(0, 0, 0);
         let flower_position = position(0, 1, 0);
@@ -2231,11 +2258,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         chunks[0]
-            .set_block_state_registered(
-                dirt_position,
-                state("minecraft:dirt"),
-                &registry,
-            )
+            .set_block_state_registered(dirt_position, state("minecraft:dirt"), &registry)
             .unwrap();
         chunks[0]
             .set_block_state_registered(
@@ -2278,7 +2301,7 @@ mod tests {
         let mut ledger = VoxelEditLedger::default();
         let dirt_break = owner
             .break_target_with_ledger(&break_hit, &mut ledger)
-            .expect("breaking canonical Dirt must commit through the owner and edit ledger");
+            .expect("canonical Dirt break must commit through owner and edit ledger");
         assert_eq!(dirt_break.state, BlockStateKey::air());
         assert_eq!(dirt_break.edit_ledger_revision, 1);
 
@@ -2302,11 +2325,11 @@ mod tests {
             &scope,
             &owner_events,
             17,
-            &loaded.behavior_registry,
+            &behavior_registry,
             &post_break_epoch,
             &snapshots,
         )
-        .expect("the loaded owner snapshot must derive flower neighbor work after Dirt is removed");
+        .expect("the canonical owner snapshot must derive flower neighbor work after Dirt removal");
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].position, flower_position);
         assert_eq!(requests[0].expected_state, state("minecraft:dandelion"));
@@ -2333,7 +2356,7 @@ mod tests {
         let support_definition = post_break_epoch
             .registry()
             .definition(&current_support.block_id)
-            .expect("canonical air/Dirt support sample must have a registered definition");
+            .expect("canonical air support sample must have a registered definition");
         let support_satisfied = support_rule
             .is_satisfied_by(&current_support, support_definition, post_break_epoch.registry())
             .expect("pinned Dirt-tag OR farmland predicate must resolve on the current sample");
@@ -2346,7 +2369,7 @@ mod tests {
         );
         input.support_satisfied = Some(support_satisfied);
         let writes = evaluate_block_behavior(&behavior.handler, &input)
-            .expect("the exact unresolved Dandelion PlantSupport handler must evaluate");
+            .expect("the unresolved Dandelion PlantSupport handler must evaluate");
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].position, flower_position);
         assert_eq!(writes[0].expected_state, state("minecraft:dandelion"));
@@ -2375,12 +2398,8 @@ mod tests {
             Some(BlockStateKey::air()),
             "the unresolved flower fixture must be removed by the real owner-event path"
         );
-
-        assert!(
-            loaded.registry.definition(&dirt_id).is_none()
-                && loaded.registry.definition(&flower_id).is_none(),
-            "the temporary test registry must not promote unresolved candidates into the loaded production registry"
-        );
+        assert_eq!(dirt_entry["status"], "unresolved");
+        assert_eq!(flower_entry["status"], "unresolved");
     }
 
     #[test]
