@@ -117,5 +117,8 @@ jobs:
       - name: Test DDA selection uses the absolute XZ position offset
         run: cargo test --locked --profile ci --jobs 2 dda_selection_uses_the_pinned_absolute_xz_position_offset
 
+      - name: Test registry fingerprint includes position-offset capability
+        run: cargo test --locked --profile ci --jobs 2 registry_fingerprint_includes_position_offset_capability
+
       - name: Test deterministic procedural plant silhouettes
         run: cargo test --locked --profile ci --jobs 2 procedural_alpha_shapes_produce_nonempty_and_transparent_plant_silhouettes
