@@ -165,7 +165,7 @@ pub struct MinecraftBlockModel {
     pub parent: Option<String>,
     #[serde(default)]
     pub textures: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_elements")]
     pub elements: Option<Vec<MinecraftModelElement>>,
     #[serde(default, rename = "ambientocclusion")]
     pub ambient_occlusion: Option<bool>,
@@ -175,6 +175,18 @@ pub struct MinecraftBlockModel {
     pub display: Option<serde_json::Value>,
     #[serde(default)]
     pub overrides: Vec<serde_json::Value>,
+}
+
+fn deserialize_present_elements<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<MinecraftModelElement>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Serde's Option<T> accepts explicit JSON null as None. Minecraft's model schema
+    // expects an array when the member is present, so reject null rather than treating it
+    // as an omitted/inherited member.
+    Vec::<MinecraftModelElement>::deserialize(deserializer).map(Some)
 }
 
 impl MinecraftBlockModel {
@@ -330,7 +342,10 @@ impl MinecraftModelSet {
         let mut elements = Vec::new();
         let mut texture_variables = BTreeMap::new();
         for (_, model) in chain.iter().rev() {
-            if let Some(source_elements) = &model.elements {
+            // Minecraft's JsonUnbakedModel.getElements() inherits from the parent when
+            // the current model's element list is empty. Keep Option in the parsed AST
+            // for source diagnostics, but preserve the runtime fallback semantics here.
+            if let Some(source_elements) = model.elements.as_ref().filter(|items| !items.is_empty()) {
                 elements.clone_from(source_elements);
             }
             for (name, value) in &model.textures {
@@ -549,6 +564,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_null_elements_member_instead_of_treating_it_as_omitted() {
+        assert!(
+            MinecraftBlockModel::parse(r#"{"parent":"minecraft:block/cross","elements":null}"#)
+                .unwrap_err()
+                .contains("invalid type: null")
+        );
+    }
+
+    #[test]
     fn distinguishes_inherited_elements_from_an_explicitly_empty_element_list() {
         let inherited = MinecraftBlockModel::parse(
             r##"{"parent":"minecraft:block/cross"}"##,
@@ -614,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_empty_child_elements_override_parent_geometry() {
+    fn empty_child_elements_inherit_parent_geometry_like_vanilla() {
         let mut models = MinecraftModelSet::default();
         models.insert(
             model_id("base:block/plant"),
@@ -633,7 +657,7 @@ mod tests {
         );
 
         let resolved = models.resolve(&model_id("owner:block/empty")).unwrap();
-        assert!(resolved.elements.is_empty());
+        assert_eq!(resolved.elements.len(), 1);
     }
 
     #[test]
@@ -660,6 +684,36 @@ mod tests {
         assert_eq!(
             resolved.parent_chain[1],
             model_id("minecraft:block/cross")
+        );
+    }
+
+    #[test]
+    fn non_empty_child_elements_replace_parent_geometry_instead_of_appending() {
+        let mut models = MinecraftModelSet::default();
+        models.insert(
+            model_id("base:block/plant"),
+            MinecraftBlockModel {
+                elements: Some(vec![
+                    simple_element("base:block/parent_a"),
+                    simple_element("base:block/parent_b"),
+                ]),
+                ..Default::default()
+            },
+        );
+        models.insert(
+            model_id("owner:block/plant"),
+            MinecraftBlockModel {
+                parent: Some("base:block/plant".to_owned()),
+                elements: Some(vec![simple_element("owner:block/child")]),
+                ..Default::default()
+            },
+        );
+
+        let resolved = models.resolve(&model_id("owner:block/plant")).unwrap();
+        assert_eq!(resolved.elements.len(), 1);
+        assert_eq!(
+            resolved.elements[0].faces[&MinecraftModelFace::North].texture,
+            "owner:block/child"
         );
     }
 
