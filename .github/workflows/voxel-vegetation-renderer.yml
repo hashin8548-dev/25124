@@ -105,6 +105,9 @@ jobs:
       - name: Test canonical support-rule resolution
         run: cargo test --locked --profile ci --jobs 2 support_rules_resolve_only_from_canonical_support_faces_and_ids
 
+      - name: Test canonical support-aware voxel surface sampling
+        run: cargo test --locked --profile ci --jobs 2 voxel_surface
+
       - name: Test unresolved FlowerBlock candidate supplement stays unregistered
         run: cargo test --locked --profile ci --jobs 2 unresolved_flower_supplement_loads_source_backed_descriptors_without_registration
 

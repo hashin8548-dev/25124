@@ -2,6 +2,7 @@ mod generation;
 mod voxel_collision;
 mod voxel_mesh;
 mod voxel_state_cache;
+pub(crate) mod voxel_surface;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
