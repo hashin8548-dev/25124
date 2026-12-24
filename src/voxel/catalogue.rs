@@ -3719,7 +3719,7 @@ mod tests {
             assert_eq!(capabilities.collision, CollisionShape::None);
             assert!(capabilities.interactions.breakable);
             assert!(!capabilities.interactions.replaceable);
-            assert_eq!(capabilities.mining.hardness, 0.0);
+            assert_eq!(capabilities.mining.hardness, Some(0.0));
             assert_eq!(
                 capabilities.selection,
                 crate::voxel::SelectionShape::Boxes {
