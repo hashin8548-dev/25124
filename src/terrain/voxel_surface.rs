@@ -401,6 +401,27 @@ mod tests {
     }
 
     #[test]
+    fn uses_euclidean_chunk_ownership_for_negative_z_coordinates() {
+        let registry = support_registry();
+        let region = region_with_blocks(
+            [0, -8],
+            &[(BlockPosition { x: 3, y: 7, z: -1 }, "minecraft:dirt")],
+            &[],
+        );
+        let address = block_chunk_address(3, -1);
+        assert_eq!([address.chunk_x, address.chunk_z], [0, -1]);
+
+        let result =
+            sample_supported_surface_column(&region, &registry, 3, -1, &flower_support_rule())
+                .unwrap();
+        let VoxelSurfaceQueryResult::Supported(sample) = result else {
+            panic!("expected negative-Z Dirt surface");
+        };
+        assert_eq!(sample.source_chunk_coord, [0, -1]);
+        assert_eq!(sample.support_position, BlockPosition { x: 3, y: 7, z: -1 });
+    }
+
+    #[test]
     fn rejects_no_support_policy_and_cells_without_room_for_placement() {
         let registry = support_registry();
         let region = region_with_blocks(
