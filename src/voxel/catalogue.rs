@@ -3692,10 +3692,34 @@ mod tests {
             assert_eq!(entry.material_handle.as_deref(), Some(material_handle));
             let definition = entry.definition.as_ref().unwrap();
             let capabilities = &definition.capabilities;
+            assert!(
+                entry.reason.contains("pinned 1.19.2 FlowerBlock descriptor")
+                    && entry.reason.contains("outline is 5/16..11/16 in X/Z and 0..10/16 in Y")
+                    && entry.reason.contains("noCollission()")
+                    && entry.reason.contains("Material.PLANT (non-replaceable)")
+                    && entry.reason.contains("instabreak()")
+                    && entry.reason.contains("GRASS sound and XZ offset"),
+                "{block_id} supplement must retain the complete pinned FlowerBlock source reconciliation"
+            );
+            let target = entry
+                .target_semantics
+                .as_ref()
+                .expect("pinned flower target semantics");
+            assert_eq!(target.material, "plant");
+            assert_eq!(target.hardness, 0.0);
+            assert!(target.diggable);
+            assert_eq!(
+                target.collision_selection_status,
+                "not_resolved_from_coarse_boundingBox_value",
+                "the optional supplement must not override the base catalogue's coarse-source status"
+            );
             assert_eq!(capabilities.render_class, RenderClass::DoubleSidedCutout);
             assert_eq!(capabilities.model.geometry, ModelGeometry::CrossedPlanes);
             assert_eq!(capabilities.model.culling, crate::voxel::FaceCullingRule::Never);
             assert_eq!(capabilities.collision, CollisionShape::None);
+            assert!(capabilities.interactions.breakable);
+            assert!(!capabilities.interactions.replaceable);
+            assert_eq!(capabilities.mining.hardness, 0.0);
             assert_eq!(
                 capabilities.selection,
                 crate::voxel::SelectionShape::Boxes {
