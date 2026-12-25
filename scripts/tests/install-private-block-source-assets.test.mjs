@@ -340,6 +340,6 @@ test("Oak Leaves configured albedo matches exact owner source path", () => {
   assert.ok(sourceTexture, "the exact owner Oak Leaves texture must remain allowlisted");
   assert.equal(
     config.blocks.oak_leaves.textures.albedo,
-    sourceTexture.destination_path.replace(/^assets\\//, ""),
+    sourceTexture.destination_path.slice("assets/".length),
   );
 });
