@@ -1,5 +1,3 @@
-[Reading 36 lines from start (total: 36 lines, 0 remaining)]
-
 /target/
 /dist/
 *.pdb
@@ -37,4 +35,3 @@ worlds/**/state.json.bak
 /assets/textures/block/wet_sponge_n.png
 /assets/textures/block/wet_sponge_s.png
 
-[executed on device: ACER (3296f2bb-3fc7-421b-990b-ab1f19b316d5)]

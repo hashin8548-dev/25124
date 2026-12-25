@@ -1,5 +1,3 @@
-[Reading 536 lines from start (total: 536 lines, 0 remaining)]
-
 #!/usr/bin/env node
 /**
  * Stage exact owner v1.16 block model/texture files into Git-ignored local paths.
@@ -537,4 +535,3 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   });
 }
 
-[executed on device: ACER (3296f2bb-3fc7-421b-990b-ab1f19b316d5)]

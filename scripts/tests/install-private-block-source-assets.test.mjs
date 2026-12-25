@@ -1,5 +1,3 @@
-[Reading 331 lines from start (total: 331 lines, 0 remaining)]
-
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -332,4 +330,3 @@ test("Oak Leaves model parent or texture identity drift is rejected", () => {
   }
 });
 
-[executed on device: ACER (3296f2bb-3fc7-421b-990b-ab1f19b316d5)]
