@@ -330,3 +330,16 @@ test("Oak Leaves model parent or texture identity drift is rejected", () => {
   }
 });
 
+test("Oak Leaves configured albedo matches exact owner source path", () => {
+  const config = JSON.parse(
+    fs.readFileSync(new URL("../../data/blocks.json", import.meta.url), "utf8"),
+  );
+  const sourceTexture = OWNER_SOURCE_BLOCK_ASSETS.find(
+    asset => asset.source_path === "assets/textures/block/oak_leave.png",
+  );
+  assert.ok(sourceTexture, "the exact owner Oak Leaves texture must remain allowlisted");
+  assert.equal(
+    config.blocks.oak_leaves.textures.albedo,
+    sourceTexture.destination_path.replace(/^assets\\//, ""),
+  );
+});
