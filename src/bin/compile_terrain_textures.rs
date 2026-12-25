@@ -1248,7 +1248,7 @@ mod tests {
     use std::{env, fs, process};
 
     use super::{
-        BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
+        compile_block, BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
         bevy_depth_from_old_pbr_height, block_outputs_are_current, compile_semantic_png_to_ktx2,
         depth_map_from_normal_map, load_optional_map, old_pbr_specular_to_roughness_metallic,
         safe_relative_path, source_fingerprint, verify_ktx2,
@@ -1365,6 +1365,177 @@ mod tests {
         let emissive_ktx2 = directory.join("emissive.ktx2");
         compile_semantic_png_to_ktx2(&emissive_source, &emissive_ktx2, "emissive").unwrap();
         assert_eq!(verify_ktx2(&emissive_ktx2).unwrap(), (4, 4, 3, 145));
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn compiled_pbr_path_accepts_rgba16_source_maps_and_emits_complete_cacheable_set() {
+        use image::{ImageBuffer, Rgba};
+        use serde_json::json;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after UNIX epoch")
+            .as_nanos();
+        let directory = env::temp_dir().join(format!(
+            "terrain-texture-rgba16-compile-{}-{nonce}",
+            process::id()
+        ));
+        let source_root = directory.join("source");
+        let block_root = source_root.join("textures/block");
+        let asset_root = directory.join("runtime-assets");
+        fs::create_dir_all(&block_root).unwrap();
+
+        let edge = 16_u32;
+        let albedo_path = block_root.join("oak_planks_albedo_16bit_fixture.png");
+        let normal_path = block_root.join("oak_planks_normal_16bit_fixture.png");
+        let specular_path = block_root.join("oak_planks_specular_16bit_fixture.png");
+
+        let albedo = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(edge, edge, |x, y| {
+            Rgba([
+                (x * 8 * 257) as u16,
+                (y * 8 * 257) as u16,
+                200 * 257,
+                u16::MAX,
+            ])
+        });
+        albedo.save(&albedo_path).unwrap();
+
+        let height_at = |x: f32, y: f32| {
+            let tau = std::f32::consts::TAU;
+            0.28 * (tau * x / edge as f32).sin()
+                + 0.19 * (tau * y / edge as f32).cos()
+        };
+        let encode = |value: f32| {
+            ((value * 0.5 + 0.5) * f32::from(u16::MAX))
+                .round()
+                .clamp(0.0, f32::from(u16::MAX)) as u16
+        };
+        let normal = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(edge, edge, |x, y| {
+            let x = x as f32;
+            let y = y as f32;
+            let dx = 0.5 * (height_at(x + 1.0, y) - height_at(x - 1.0, y));
+            let dy = 0.5 * (height_at(x, y + 1.0) - height_at(x, y - 1.0));
+            let length = (dx * dx + dy * dy + 1.0).sqrt();
+            Rgba([
+                encode(-dx / length),
+                encode(-dy / length),
+                encode(1.0 / length),
+                u16::MAX,
+            ])
+        });
+        normal.save(&normal_path).unwrap();
+
+        let specular =
+            ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(edge, edge, |x, y| {
+                let smoothness = (56_000_u32 - x * 1_200) as u16;
+                let metalness = (y * 3_500) as u16;
+                Rgba([smoothness, metalness, 0, u16::MAX])
+            });
+        specular.save(&specular_path).unwrap();
+
+        for path in [&albedo_path, &normal_path, &specular_path] {
+            assert!(
+                matches!(
+                    image::open(path).unwrap(),
+                    image::DynamicImage::ImageRgba16(_)
+                ),
+                "fixture must be stored as a native 16-bit RGBA PNG"
+            );
+        }
+
+        let original_bytes = [
+            fs::read(&albedo_path).unwrap(),
+            fs::read(&normal_path).unwrap(),
+            fs::read(&specular_path).unwrap(),
+        ];
+        let source_root = source_root.canonicalize().unwrap();
+        let settings = json!({
+            "albedo": "textures/block/oak_planks_albedo_16bit_fixture.png",
+            "normal": "textures/block/oak_planks_normal_16bit_fixture.png",
+            "specular": "textures/block/oak_planks_specular_16bit_fixture.png",
+            "pbr_format": "old_pbr",
+            "normal_map_y_flip": false,
+            "parallax_depth_scale": 0.025,
+            "parallax_relief_steps": 8
+        });
+
+        assert!(
+            compile_block("oak_planks_rgba16_fixture", &settings, &source_root, &asset_root)
+                .unwrap(),
+            "first compile should create the derived KTX2 product"
+        );
+
+        // The same loader used by compile_block must accept RGBA16 companions and
+        // return the explicitly quantized 8-bit representation used by BC formats.
+        let loaded_normal = load_optional_map(
+            Some(&normal_path),
+            "16-bit fixture normal",
+            (edge, edge),
+        )
+        .expect("the 16-bit normal PNG should be accepted by the offline compiler");
+        let decoded_normal = image::open(&normal_path).unwrap().to_rgba8();
+        assert_eq!(loaded_normal, decoded_normal);
+        assert_eq!(loaded_normal.dimensions(), (edge, edge));
+
+        let output = asset_root
+            .join("textures")
+            .join("compiled")
+            .join("oak_planks_rgba16_fixture");
+        let expected_outputs = [
+            ("albedo", "albedo.ktx2", 146_u32, 5_u32),
+            ("normal", "normal_rg.ktx2", 141_u32, 5_u32),
+            ("depth", "depth.ktx2", 139_u32, 1_u32),
+            (
+                "metallic_roughness",
+                "metallic_roughness_rg.ktx2",
+                141_u32,
+                5_u32,
+            ),
+        ];
+        for (key, filename, vk_format, mip_levels) in expected_outputs {
+            let output_path = output.join(filename);
+            assert!(output_path.is_file(), "missing compiled runtime output {filename}");
+            assert_eq!(
+                verify_ktx2(&output_path).unwrap(),
+                (edge, edge, mip_levels, vk_format),
+                "unexpected KTX2 encoding for {filename}"
+            );
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(output.join("manifest.json")).unwrap()).unwrap();
+            assert_eq!(manifest["outputs"][key], filename);
+        }
+
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["normal_compiled"], true);
+        assert_eq!(manifest["specular_compiled"], true);
+        assert_eq!(manifest["depth_source"], "normal-gradient reconstruction");
+        assert_eq!(manifest["dimensions"], json!([edge, edge]));
+        assert_eq!(
+            manifest["source_fingerprints"]["albedo"],
+            source_fingerprint(&albedo_path).unwrap()
+        );
+        assert_eq!(
+            manifest["source_fingerprints"]["normal"],
+            source_fingerprint(&normal_path).unwrap()
+        );
+        assert_eq!(
+            manifest["source_fingerprints"]["specular"],
+            source_fingerprint(&specular_path).unwrap()
+        );
+
+        assert_eq!(fs::read(&albedo_path).unwrap(), original_bytes[0]);
+        assert_eq!(fs::read(&normal_path).unwrap(), original_bytes[1]);
+        assert_eq!(fs::read(&specular_path).unwrap(), original_bytes[2]);
+
+        assert!(
+            !compile_block("oak_planks_rgba16_fixture", &settings, &source_root, &asset_root)
+                .unwrap(),
+            "identical source fingerprints/settings and verified outputs should hit the compiler cache"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }
