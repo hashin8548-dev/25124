@@ -1,3 +1,5 @@
+[Reading 36 lines from start (total: 36 lines, 0 remaining)]
+
 /target/
 /dist/
 *.pdb
@@ -15,3 +17,24 @@ worlds/**/state.json.bak
 /assets/textures/block/dandelion*.png
 /assets/textures/block/poppy*.png
 /assets/textures/block/grass.png
+
+# Owner-authorized private source-only block artwork: exact files stay local and unpublished.
+/assets/models/block/oak_leaves.json
+/assets/textures/block/oak_leave.png
+/assets/textures/block/oak_log.png
+/assets/textures/block/oak_log_n.png
+/assets/textures/block/oak_log_s.png
+/assets/textures/block/oak_log_top.png
+/assets/textures/block/oak_log_top_n.png
+/assets/textures/block/oak_log_top_s.png
+/assets/textures/block/oak_planks.png
+/assets/textures/block/oak_planks_n.png
+/assets/textures/block/oak_planks_s.png
+/assets/textures/block/sponge.png
+/assets/textures/block/sponge_n.png
+/assets/textures/block/sponge_s.png
+/assets/textures/block/wet_sponge.png
+/assets/textures/block/wet_sponge_n.png
+/assets/textures/block/wet_sponge_s.png
+
+[executed on device: ACER (3296f2bb-3fc7-421b-990b-ab1f19b316d5)]
