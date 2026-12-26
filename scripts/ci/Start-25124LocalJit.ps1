@@ -113,6 +113,19 @@ try {
         throw "The active GitHub CLI identity must be $ExpectedLogin; observed '$login'."
     }
 
+    # WSL2 and the Cargo compiler share the host's physical memory. Refuse to
+    # register a JIT runner while the host is under pressure; never kill user apps.
+    $osMemory = Get-CimInstance Win32_OperatingSystem
+    $perfMemory = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
+    $availableMiB = [math]::Max(
+        [double]$perfMemory.AvailableMBytes,
+        [double]$osMemory.FreePhysicalMemory / 1024
+    )
+    $commitHeadroomMiB = ([double]$perfMemory.CommitLimit - [double]$perfMemory.CommittedBytes) / 1MB
+    if ($availableMiB -lt 2048 -or $commitHeadroomMiB -lt 2048) {
+        throw ("Insufficient host memory for isolated WSL build: {0:N0} MiB available, {1:N0} MiB commit headroom. Close or pause other workloads until both exceed 2048 MiB, then retry. No runner was registered." -f $availableMiB, $commitHeadroomMiB)
+    }
+
     $workflow = Invoke-GhJson @("api", "repos/$Repository/actions/workflows/$WorkflowFile")
     if ($workflow.state -ne "active") {
         throw "The owner-only workflow is not active on the repository default branch."
