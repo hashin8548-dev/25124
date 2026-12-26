@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   local-validation:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'hashin8548-dev/25124' && github.actor == 'hashin8548-dev'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'hashin8548-dev/25124' && github.actor == 'hashin8548-dev'
     runs-on: [self-hosted, Linux, X64, 25124-jit]
     timeout-minutes: 240
     env:
