@@ -148,11 +148,11 @@ try {
     Write-Output "Creating one-job JIT runner for $Repository."
     $jitResponse = Invoke-GhJson @("api", "--method", "POST", "--input", $runnerRequestPath, "repos/$Repository/actions/runners/generate-jitconfig")
     $runnerId = [int]$jitResponse.runner.id
+    if ($runnerId -gt 0) { $cleanupRequired = $true }
     $jitConfig = [string]$jitResponse.encoded_jit_config
     if ($runnerId -le 0 -or [string]::IsNullOrWhiteSpace($jitConfig)) {
         throw "GitHub did not return a usable JIT runner configuration."
     }
-    $cleanupRequired = $true
 
     # The one-time config crosses into WSL only over stdin; it is never placed on a
     # Windows command line, written to a host file, echoed, or included in a log.
