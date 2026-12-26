@@ -123,6 +123,7 @@ jit_config="$(cat "$config_file")"
 rm -f "$config_file"
 export HOME=/home/runner
 export RUSTUP_HOME=/opt/rustup
+export CARGO_HOME=/opt/cargo
 export PATH="/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 cd /opt/actions-runner
 exec ./run.sh --jitconfig "$jit_config"
@@ -158,10 +159,37 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Output "Verifying the isolated execution boundary."
-& wsl.exe -d $RunnerDistro -u runner -- bash -lc 'set -euo pipefail; id; ! id -nG | tr " " "
-" | grep -qx sudo; ! mountpoint -q /mnt/c; ! command -v powershell.exe >/dev/null 2>&1; test ! -e /home/ACER; test ! -e /home/runner/.jitconfig; test -x /usr/local/bin/start-25124-jit.sh; test -x /opt/actions-runner/run.sh; test -x /opt/cargo/bin/rustc; RUSTUP_HOME=/opt/rustup /opt/cargo/bin/rustc --version; /opt/actions-runner/bin/Runner.Listener --version'
-if ($LASTEXITCODE -ne 0) {
-    throw "The isolated WSL runner security/readiness checks failed."
+$groups = (& wsl.exe -d $RunnerDistro -u runner -- id -nG 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $groups -match '(^|\s)sudo(\s|$)') {
+    throw "The runner account has sudo privileges or its identity check failed: $groups"
 }
-
+& wsl.exe -d $RunnerDistro -u runner -- mountpoint -q /mnt/c
+if ($LASTEXITCODE -eq 0) {
+    throw "The Windows C: drive is mounted inside the runner distro."
+}
+& wsl.exe -d $RunnerDistro -u runner -- powershell.exe -NoProfile -Command "exit 0"
+if ($LASTEXITCODE -eq 0) {
+    throw "Windows executable interop is available inside the runner distro."
+}
+foreach ($pathToReject in @("/home/ACER", "/home/runner/.jitconfig", "/opt/actions-runner/.runner", "/opt/actions-runner/.credentials")) {
+    & wsl.exe -d $RunnerDistro -u runner -- test ! -e $pathToReject
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unexpected private or persistent state exists in the runner distro: $pathToReject"
+    }
+}
+foreach ($pathToRequire in @("/usr/local/bin/start-25124-jit.sh", "/opt/actions-runner/run.sh", "/opt/actions-runner/bin/Runner.Listener", "/opt/cargo/bin/rustc", "/opt/cargo/bin/cargo")) {
+    & wsl.exe -d $RunnerDistro -u runner -- test -x $pathToRequire
+    if ($LASTEXITCODE -ne 0) {
+        throw "A required runner/toolchain executable is missing: $pathToRequire"
+    }
+}
+& wsl.exe -d $RunnerDistro -u runner -- env RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo /opt/cargo/bin/rustc --version
+if ($LASTEXITCODE -ne 0) {
+    throw "The pinned Rust toolchain did not run from the shared toolchain home."
+}
+& wsl.exe -d $RunnerDistro -u runner -- env RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo /opt/cargo/bin/cargo --version
+if ($LASTEXITCODE -ne 0) {
+    throw "Cargo did not run from the shared toolchain home."
+}
+Write-Output "PASS: runner is non-sudo, has no Windows mount/interop, has no cloned user/credentials, and the verified runner/Rust toolchain is executable."
 Write-Output "Ready: $RunnerDistro is isolated, rootless for jobs, and contains a verified one-job JIT runner."
