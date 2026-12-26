@@ -1,0 +1,113 @@
+name: 25124 ACER JIT Validation
+run-name: 25124 ACER JIT / ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Unique launcher invocation identifier
+        required: true
+        type: string
+      target_ref:
+        description: Trusted branch to validate
+        required: true
+        type: choice
+        options:
+          - integration/natural-terrain-vegetation-wip
+          - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 25124-acer-jit-${{ inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  local-validation:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hashin8548-dev/25124' && github.actor == 'hashin8548-dev'
+    runs-on: [self-hosted, Linux, X64, 25124-jit]
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: ${{ runner.temp }}/25124-cargo-target
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Validate owner request and trusted ref
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_ID" =~ ^[0-9a-f]{12}$ ]] || {
+            echo "Invalid request identifier."
+            exit 1
+          }
+          case "$TARGET_REF" in
+            "integration/natural-terrain-vegetation-wip"|"main") ;;
+            *)
+              echo "Target ref is outside the owner-approved allowlist."
+              exit 1
+              ;;
+          esac
+
+      - name: Check out trusted source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref }}
+          lfs: true
+          persist-credentials: false
+          clean: true
+
+      - name: Record source revision
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git status --short
+          git lfs status
+
+      - name: Configure headless software Vulkan
+        shell: bash
+        run: |
+          set -euo pipefail
+          ICD="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -type f -iname '*lvp*.json' -print -quit 2>/dev/null || true)"
+          if [ -z "$ICD" ]; then
+            echo "Mesa Lavapipe Vulkan ICD was not installed."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/xdg-runtime"
+          chmod 700 "$RUNNER_TEMP/xdg-runtime"
+          {
+            echo "VK_ICD_FILENAMES=$ICD"
+            echo "WGPU_BACKEND=vulkan"
+            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime"
+          } >> "$GITHUB_ENV"
+          vulkaninfo --summary | tee "$RUNNER_TEMP/vulkan-summary.txt"
+          grep -Eiq 'llvmpipe|lavapipe' "$RUNNER_TEMP/vulkan-summary.txt"
+
+      - name: Verify Rust toolchain
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          rustfmt --version
+          cargo clippy --version
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Compile all targets
+        run: cargo check --locked --all-targets --profile ci --jobs 2
+
+      - name: Run all tests
+        run: cargo test --locked --all-targets --profile ci --jobs 2
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --locked --all-targets --profile ci --jobs 2 -- -D warnings
+
+      - name: Remove per-job Cargo build output
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$CARGO_TARGET_DIR"
