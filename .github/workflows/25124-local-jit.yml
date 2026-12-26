@@ -1,5 +1,5 @@
-name: 25124 ACER JIT Validation
-run-name: 25124 ACER JIT / ${{ inputs.request_id }}
+name: 25124 Colab JIT Validation
+run-name: 25124 Colab JIT / ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: 25124-acer-jit-${{ inputs.request_id }}
+  group: 25124-colab-jit-${{ inputs.request_id }}
   cancel-in-progress: false
 
 jobs:
