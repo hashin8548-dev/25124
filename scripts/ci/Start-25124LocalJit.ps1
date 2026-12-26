@@ -141,7 +141,8 @@ try {
         throw "The isolated WSL runner is not clean or failed its no-sudo/no-Windows-access checks."
     }
 
-    $targetSha = (& gh api "repos/$Repository/commits/$TargetRef" --jq .sha 2>&1 | Out-String).Trim()
+    $encodedTargetRef = [Uri]::EscapeDataString($TargetRef)
+    $targetSha = (& gh api "repos/$Repository/git/ref/heads/$encodedTargetRef" --jq .object.sha 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $targetSha -notmatch "^[0-9a-f]{40}$") {
         throw "Could not resolve the approved target ref '$TargetRef'."
     }
