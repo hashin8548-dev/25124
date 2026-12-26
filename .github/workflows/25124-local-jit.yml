@@ -30,7 +30,9 @@ jobs:
     timeout-minutes: 240
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_HOME: ${{ runner.temp }}/cargo-home
       CARGO_TARGET_DIR: ${{ runner.temp }}/25124-cargo-target
+      RUSTUP_HOME: /opt/rustup
       CARGO_TERM_COLOR: always
 
     steps:
@@ -110,4 +112,4 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$CARGO_TARGET_DIR"
+          rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_HOME"
