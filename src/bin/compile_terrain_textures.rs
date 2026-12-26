@@ -1,3 +1,6 @@
+#[path = "../texture_utils.rs"]
+mod texture_utils;
+
 use std::{
     env, fs,
     io::Read,
@@ -34,7 +37,9 @@ struct BlockTextureSources<'a> {
     albedo: &'a str,
     normal: Option<&'a Path>,
     specular: Option<&'a Path>,
+    source_settings: &'a Value,
     texture_settings: &'a Value,
+    face: Option<&'a str>,
     fingerprints: &'a BlockTextureFingerprints,
 }
 
@@ -70,8 +75,10 @@ fn main() -> Result<()> {
 
     let mut compiled = 0usize;
     let mut cached = 0usize;
-    let mut skipped_faces = 0usize;
+    let mut compiled_faces = 0usize;
+    let mut cached_faces = 0usize;
     let mut skipped_missing_albedo = 0usize;
+    let mut skipped_face_albedos = 0usize;
     for (block_id, definition) in blocks {
         let textures = definition
             .get("textures")
@@ -86,44 +93,58 @@ fn main() -> Result<()> {
             "block '{block_id}' uses unsupported compiler format '{format}'"
         );
 
-        let has_face_variants = textures
-            .get("face_variants")
-            .and_then(Value::as_object)
-            .is_some_and(|variants| !variants.is_empty());
-        if has_face_variants {
-            println!(
-                "Block '{block_id}': face variants are loaded by the runtime face-material path; source PNGs were left untouched"
-            );
-            skipped_faces += 1;
-            continue;
-        }
-
         let albedo_relative = safe_relative_path(texture_path(textures, "albedo")?)?;
-        if !source_root.join(&albedo_relative).is_file() {
+        if source_root.join(&albedo_relative).is_file() {
+            if compile_block(block_id, textures, &source_root, &asset_root)
+                .with_context(|| format!("failed to compile block '{block_id}'"))?
+            {
+                compiled += 1;
+            } else {
+                cached += 1;
+            }
+        } else {
             println!(
-                "Block '{block_id}': local albedo '{}' is absent; procedural/runtime fallback remains active",
+                "Block '{block_id}': local base albedo '{}' is absent; base material remains unresolved",
                 albedo_relative.display()
             );
             skipped_missing_albedo += 1;
-            continue;
         }
 
-        if compile_block(block_id, textures, &source_root, &asset_root)
-            .with_context(|| format!("failed to compile block '{block_id}'"))?
-        {
-            compiled += 1;
-        } else {
-            cached += 1;
+        let Some(face_variants) = textures.get("face_variants").and_then(Value::as_object) else {
+            continue;
+        };
+        for (face, variant) in face_variants {
+            let face_albedo_relative = safe_relative_path(texture_path(variant, "albedo")?)?;
+            if !source_root.join(&face_albedo_relative).is_file() {
+                println!(
+                    "Block '{block_id}' face '{face}': local albedo '{}' is absent; face material remains unresolved",
+                    face_albedo_relative.display()
+                );
+                skipped_face_albedos += 1;
+                continue;
+            }
+
+            if compile_face_variant(block_id, face, textures, variant, &source_root, &asset_root)
+                .with_context(|| format!("failed to compile block '{block_id}' face '{face}'"))?
+            {
+                compiled_faces += 1;
+            } else {
+                cached_faces += 1;
+            }
         }
     }
 
     let verified = verify_compiled_textures(&asset_root)?;
     println!(
-        "Compiled {compiled} terrain material set(s); reused {cached} unchanged set(s); verified {verified} offline BCn KTX2 texture(s) in {}",
+        "Compiled {} base material set(s) and {} face material set(s); reused {} base and {} face set(s); verified {verified} offline BCn KTX2 texture(s) in {}",
+        compiled,
+        compiled_faces,
+        cached,
+        cached_faces,
         asset_root.join("textures").join("compiled").display()
     );
     println!(
-        "Skipped {skipped_faces} face-variant block(s) for runtime face loading and {skipped_missing_albedo} block(s) without a local albedo source."
+        "Skipped {skipped_missing_albedo} base set(s) and {skipped_face_albedos} face set(s) without a local albedo source."
     );
     println!(
         "Source PNGs were read-only; local KTX2 derivatives were written under the configured asset root."
@@ -144,16 +165,30 @@ fn verify_compiled_textures(asset_root: &Path) -> Result<usize> {
         );
     }
 
-    let mut verified = 0usize;
-    for entry in fs::read_dir(&compiled_root)
-        .with_context(|| format!("could not enumerate {}", compiled_root.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+    let mut product_directories = Vec::new();
+    let mut pending_directories = vec![compiled_root.clone()];
+    while let Some(directory) = pending_directories.pop() {
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("could not enumerate {}", directory.display()))?
+        {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending_directories.push(entry.path());
+            }
         }
-        let block_id = entry.file_name().to_string_lossy().into_owned();
-        let manifest_path = entry.path().join("manifest.json");
+        if directory.join("manifest.json").is_file() {
+            product_directories.push(directory);
+        }
+    }
+
+    let mut verified = 0usize;
+    for product_directory in product_directories {
+        let product_id = product_directory
+            .strip_prefix(&compiled_root)
+            .unwrap_or(&product_directory)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let manifest_path = product_directory.join("manifest.json");
         let manifest: Value = serde_json::from_slice(
             &fs::read(&manifest_path)
                 .with_context(|| format!("could not read {}", manifest_path.display()))?,
@@ -182,12 +217,12 @@ fn verify_compiled_textures(asset_root: &Path) -> Result<usize> {
                 .as_str()
                 .with_context(|| format!("manifest output '{semantic}' must be a path"))?;
             let relative = safe_relative_path(relative)?;
-            let path = entry.path().join(relative);
+            let path = product_directory.join(relative);
             let (width, height, mip_levels, vk_format) = verify_ktx2(&path)
-                .with_context(|| format!("failed to verify {block_id} {semantic} output"))?;
+                .with_context(|| format!("failed to verify {product_id} {semantic} output"))?;
             ensure!(
                 (width, height) == (expected_width, expected_height),
-                "{block_id} {semantic} KTX2 is {width}x{height}, expected {expected_width}x{expected_height}"
+                "{product_id} {semantic} KTX2 is {width}x{height}, expected {expected_width}x{expected_height}"
             );
             let expected_format = match semantic.as_str() {
                 "albedo" => 146,                        // VK_FORMAT_BC7_SRGB_BLOCK.
@@ -198,27 +233,26 @@ fn verify_compiled_textures(asset_root: &Path) -> Result<usize> {
             };
             ensure!(
                 vk_format == expected_format,
-                "{block_id} {semantic} KTX2 uses Vulkan format {vk_format}, expected {expected_format}"
+                "{product_id} {semantic} KTX2 uses Vulkan format {vk_format}, expected {expected_format}"
             );
             if semantic == "depth" {
                 ensure!(
                     mip_levels == 1,
-                    "{block_id} depth must have exactly one mip level because Relief samples LOD 0"
+                    "{product_id} depth must have exactly one mip level because Relief samples LOD 0"
                 );
             } else {
                 ensure!(
                     mip_levels > 1,
-                    "{block_id} {semantic} KTX2 is missing its mip chain"
+                    "{product_id} {semantic} KTX2 is missing its mip chain"
                 );
             }
             println!(
-                "Verified {block_id}/{semantic}: {width}x{height}, KTX2 vkFormat={vk_format}, mips={mip_levels}, file={} bytes",
+                "Verified {product_id}/{semantic}: {width}x{height}, KTX2 vkFormat={vk_format}, mips={mip_levels}, file={} bytes",
                 fs::metadata(&path)?.len()
             );
             verified += 1;
         }
     }
-
     ensure!(
         verified > 0,
         "no compiled KTX2 outputs were found under {}",
@@ -334,6 +368,47 @@ fn compile_block(
     source_root: &Path,
     asset_root: &Path,
 ) -> Result<bool> {
+    compile_texture_product(block_id, None, textures, textures, source_root, asset_root)
+}
+
+fn compile_face_variant(
+    block_id: &str,
+    face: &str,
+    block_texture_settings: &Value,
+    face_texture_settings: &Value,
+    source_root: &Path,
+    asset_root: &Path,
+) -> Result<bool> {
+    ensure!(
+        !face.is_empty()
+            && face
+                .bytes()
+                .all(|byte| { byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' }),
+        "face variant contains unsupported path characters: {face}"
+    );
+    let manifest_settings = json!({
+        "block_texture_settings": block_texture_settings,
+        "face": face,
+        "face_texture_settings": face_texture_settings,
+    });
+    compile_texture_product(
+        block_id,
+        Some(face),
+        face_texture_settings,
+        &manifest_settings,
+        source_root,
+        asset_root,
+    )
+}
+
+fn compile_texture_product(
+    block_id: &str,
+    face: Option<&str>,
+    source_maps: &Value,
+    manifest_settings: &Value,
+    source_root: &Path,
+    asset_root: &Path,
+) -> Result<bool> {
     ensure!(
         !block_id.is_empty()
             && block_id
@@ -342,14 +417,14 @@ fn compile_block(
         "block id contains unsupported path characters: {block_id}"
     );
 
-    let albedo_rel = texture_path(textures, "albedo")?;
+    let albedo_rel = texture_path(source_maps, "albedo")?;
     let albedo_source = source_file(source_root, albedo_rel)?;
     let (normal_source, normal_fingerprint) = optional_source_fingerprint(
-        optional_source_file(textures, "normal", source_root)?,
+        optional_source_file(source_maps, "normal", source_root)?,
         "normal/height",
     );
     let (specular_source, specular_fingerprint) = optional_source_fingerprint(
-        optional_source_file(textures, "specular", source_root)?,
+        optional_source_file(source_maps, "specular", source_root)?,
         "specular",
     );
     let fingerprints = BlockTextureFingerprints {
@@ -358,15 +433,25 @@ fn compile_block(
         specular: specular_fingerprint,
     };
 
-    let final_dir = asset_root.join("textures").join("compiled").join(block_id);
-    if block_outputs_are_current(&final_dir, &fingerprints, textures)? {
-        println!("Block '{block_id}': source hashes and compiled outputs are unchanged; skipped");
+    let mut final_dir = asset_root.join("textures").join("compiled").join(block_id);
+    let material_id = if let Some(face) = face {
+        final_dir.push("faces");
+        final_dir.push(face);
+        format!("{block_id}::{face}")
+    } else {
+        block_id.to_owned()
+    };
+    if block_outputs_are_current(&final_dir, &fingerprints, manifest_settings)? {
+        println!(
+            "Material '{material_id}': source hashes and compiled outputs are unchanged; skipped"
+        );
         return Ok(false);
     }
 
-    let albedo = image::open(&albedo_source)
-        .with_context(|| format!("could not decode albedo {}", albedo_source.display()))?
-        .to_rgba8();
+    let albedo = texture_utils::dynamic_image_to_rgba8_unorm(
+        image::open(&albedo_source)
+            .with_context(|| format!("could not decode albedo {}", albedo_source.display()))?,
+    );
     let (width, height) = albedo.dimensions();
     ensure!(width > 0 && height > 0, "albedo texture is empty");
     let normal = load_optional_map(normal_source.as_deref(), "normal/height", (width, height));
@@ -377,8 +462,16 @@ fn compile_block(
         .context("compiled output directory has no parent")?;
     fs::create_dir_all(parent)?;
 
-    let staging = parent.join(format!(".{block_id}.staging-{}", process::id()));
-    let backup = parent.join(format!(".{block_id}.previous-{}", process::id()));
+    let staging = parent.join(format!(
+        ".{}-staging-{}",
+        face.unwrap_or(block_id),
+        process::id()
+    ));
+    let backup = parent.join(format!(
+        ".{}-previous-{}",
+        face.unwrap_or(block_id),
+        process::id()
+    ));
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
     }
@@ -398,7 +491,9 @@ fn compile_block(
             albedo: albedo_rel,
             normal: normal_source.as_deref(),
             specular: specular_source.as_deref(),
-            texture_settings: textures,
+            source_settings: source_maps,
+            texture_settings: manifest_settings,
+            face,
             fingerprints: &fingerprints,
         },
         &staging,
@@ -426,7 +521,7 @@ fn compile_block(
     }
 
     println!(
-        "{block_id}: {width}x{height}, normal={}, specular={}, output={}",
+        "{material_id}: {width}x{height}, normal={}, specular={}, output={}",
         normal.is_some(),
         specular.is_some(),
         final_dir.display()
@@ -460,7 +555,7 @@ fn load_optional_map(
 ) -> Option<image::RgbaImage> {
     let path = path?;
     let source = match image::open(path) {
-        Ok(image) => image.to_rgba8(),
+        Ok(image) => texture_utils::dynamic_image_to_rgba8_unorm(image),
         Err(error) => {
             eprintln!(
                 "Warning: optional {map_name} map '{}' could not be decoded ({error}); omitting only this map",
@@ -694,6 +789,12 @@ fn write_block_outputs(
         "schema_version": 1,
         "compiler_version": COMPILER_VERSION,
         "block_id": block_id,
+        "face": sources.face,
+        "material_id": if let Some(face) = sources.face {
+            format!("{block_id}::{face}")
+        } else {
+            block_id.to_owned()
+        },
         "texture_settings": sources.texture_settings,
         "source_fingerprints": {
             "albedo": sources.fingerprints.albedo,
@@ -702,8 +803,8 @@ fn write_block_outputs(
         },
         "source": {
             "albedo": sources.albedo,
-            "normal": sources.normal.and_then(|_| sources.texture_settings.get("normal")).and_then(Value::as_str),
-            "specular": sources.specular.and_then(|_| sources.texture_settings.get("specular")).and_then(Value::as_str),
+            "normal": sources.normal.and_then(|_| sources.source_settings.get("normal")).and_then(Value::as_str),
+            "specular": sources.specular.and_then(|_| sources.source_settings.get("specular")).and_then(Value::as_str),
         },
         "dimensions": [width, height],
         "normal_compiled": normal.is_some(),
@@ -1247,11 +1348,14 @@ mod tests {
 
     use std::{env, fs, process};
 
+    use serde_json::Value;
+
     use super::{
-        compile_block, BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
-        bevy_depth_from_old_pbr_height, block_outputs_are_current, compile_semantic_png_to_ktx2,
-        depth_map_from_normal_map, load_optional_map, old_pbr_specular_to_roughness_metallic,
-        safe_relative_path, source_fingerprint, verify_ktx2,
+        BlockTextureFingerprints, COMPILER_VERSION, KTX2_IDENTIFIER,
+        bevy_depth_from_old_pbr_height, block_outputs_are_current, compile_block,
+        compile_face_variant, compile_semantic_png_to_ktx2, depth_map_from_normal_map,
+        load_optional_map, old_pbr_specular_to_roughness_metallic, safe_relative_path,
+        source_fingerprint, verify_ktx2,
     };
 
     #[test]
@@ -1536,6 +1640,123 @@ mod tests {
                 .unwrap(),
             "identical source fingerprints/settings and verified outputs should hit the compiler cache"
         );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn face_variant_products_have_independent_manifests_fingerprints_and_cache_entries() {
+        use image::Rgba;
+        use serde_json::json;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            env::temp_dir().join(format!("terrain-texture-face-{}-{nonce}", process::id()));
+        let source_root = directory.join("source");
+        let block_root = source_root.join("textures/block");
+        let asset_root = directory.join("runtime-assets");
+        fs::create_dir_all(&block_root).unwrap();
+
+        let albedo_path = block_root.join("grass_block_side_fixture.png");
+        image::RgbaImage::from_fn(8, 8, |x, y| Rgba([(x * 21) as u8, (y * 19) as u8, 64, 255]))
+            .save(&albedo_path)
+            .unwrap();
+        let source_bytes = fs::read(&albedo_path).unwrap();
+
+        let block_settings = json!({
+            "albedo": "textures/block/grass_block_top.png",
+            "pbr_format": "old_pbr",
+            "texture_scale_m": 1.0,
+            "parallax_depth_scale": 0.055,
+            "parallax_relief_steps": 12,
+            "face_variants": {
+                "side": {
+                    "albedo": "textures/block/grass_block_side_fixture.png",
+                    "normal": null,
+                    "specular": null
+                }
+            }
+        });
+        let face_settings = &block_settings["face_variants"]["side"];
+        let source_root = source_root.canonicalize().unwrap();
+
+        assert!(
+            compile_face_variant(
+                "grass_block",
+                "side",
+                &block_settings,
+                face_settings,
+                &source_root,
+                &asset_root
+            )
+            .unwrap(),
+            "first face compile must create a separate product"
+        );
+
+        let output = asset_root.join("textures/compiled/grass_block/faces/side");
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["block_id"], "grass_block");
+        assert_eq!(manifest["face"], "side");
+        assert_eq!(manifest["material_id"], "grass_block::side");
+        assert_eq!(
+            manifest["source"]["albedo"],
+            "textures/block/grass_block_side_fixture.png"
+        );
+        assert_eq!(
+            manifest["source_fingerprints"]["albedo"],
+            source_fingerprint(&albedo_path).unwrap()
+        );
+        assert_eq!(
+            manifest["texture_settings"]["block_texture_settings"],
+            block_settings
+        );
+        assert_eq!(manifest["outputs"]["albedo"], "albedo.ktx2");
+        assert_eq!(
+            verify_ktx2(&output.join("albedo.ktx2")).unwrap(),
+            (8, 8, 4, 146)
+        );
+        assert_eq!(fs::read(&albedo_path).unwrap(), source_bytes);
+
+        assert!(
+            !compile_face_variant(
+                "grass_block",
+                "side",
+                &block_settings,
+                face_settings,
+                &source_root,
+                &asset_root
+            )
+            .unwrap(),
+            "matching source fingerprints/settings and verified face products must reuse the cache"
+        );
+
+        let changed_face = json!({
+            "albedo": "textures/block/grass_block_side_fixture.png",
+            "normal": null,
+            "specular": "textures/block/missing_specular.png"
+        });
+        assert!(
+            compile_face_variant(
+                "grass_block",
+                "side",
+                &block_settings,
+                &changed_face,
+                &source_root,
+                &asset_root
+            )
+            .unwrap(),
+            "changing only the face map configuration invalidates its independent cache entry"
+        );
+        let changed_manifest: Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(changed_manifest["specular_compiled"], false);
+        assert!(changed_manifest["source_fingerprints"]["specular"].is_null());
+        assert_eq!(fs::read(&albedo_path).unwrap(), source_bytes);
 
         fs::remove_dir_all(directory).unwrap();
     }

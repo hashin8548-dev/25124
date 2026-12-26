@@ -1,6 +1,8 @@
 mod generation;
 mod voxel_collision;
 mod voxel_mesh;
+#[cfg(test)]
+mod voxel_mesh_source_state_tests;
 mod voxel_state_cache;
 pub(crate) mod voxel_surface;
 
@@ -32,7 +34,7 @@ use crate::{
         BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorOwnerScope, BlockBehaviorTrigger,
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
-        MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, RenderClass,
+        MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, RenderClass,
         minecraft_model_material_key, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION,
         SelectionShape, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
@@ -265,6 +267,70 @@ struct VoxelChunkInstalledChildren {
     render_meshes: Vec<Handle<Mesh>>,
     render_identity: Option<VoxelChunkBuildIdentity>,
     collision_identity: Option<VoxelChunkBuildIdentity>,
+}
+
+fn install_voxel_chunk_render_meshes(
+    commands: &mut Commands<'_, '_>,
+    meshes: &mut Assets<Mesh>,
+    block_materials: &BlockMaterials,
+    parent: Entity,
+    terrain_coord: [i64; 2],
+    source_coord: [i64; 2],
+    render_meshes: Vec<(String, Mesh)>,
+    installed: &mut VoxelChunkInstalledChildren,
+) -> Result<usize, String> {
+    if let Some((missing_key, _)) = render_meshes
+        .iter()
+        .find(|(material_key, _)| !block_materials.materials.contains_key(material_key))
+    {
+        return Err(format!(
+            "cannot install source chunk {source_coord:?} in terrain region {terrain_coord:?}: material key '{missing_key}' is not loaded"
+        ));
+    }
+
+    let mut vertex_count = 0usize;
+    for (material_key, mesh) in render_meshes {
+        let material = block_materials
+            .materials
+            .get(&material_key)
+            .expect("all render material keys were preflighted before installation");
+        vertex_count = vertex_count.saturating_add(mesh.count_vertices());
+        let mesh_handle = meshes.add(mesh);
+        let child = commands
+            .spawn((
+                Name::new(format!(
+                    "terrain-voxel:{}:{}:{}:{}:{material_key}",
+                    terrain_coord[0], terrain_coord[1], source_coord[0], source_coord[1]
+                )),
+                Mesh3d(mesh_handle.clone()),
+                MeshMaterial3d(material.clone()),
+                Visibility::Inherited,
+                Transform::default(),
+                ChildOf(parent),
+            ))
+            .id();
+        installed.render_entities.push(child);
+        installed.render_meshes.push(mesh_handle);
+    }
+    Ok(vertex_count)
+}
+
+fn publish_voxel_chunk_installed_product(
+    installed_chunks: &mut BTreeMap<[i64; 2], VoxelChunkInstalledChildren>,
+    products: &mut VoxelChunkProductRegistry,
+    region_origin: [i64; 2],
+    source_chunk: [i64; 2],
+    mut installed: VoxelChunkInstalledChildren,
+    identity: VoxelChunkBuildIdentity,
+) {
+    installed.render_identity = Some(identity.clone());
+    installed.collision_identity = Some(identity.clone());
+    installed_chunks.insert(source_chunk, installed);
+    products.set(
+        region_origin,
+        source_chunk,
+        VoxelChunkProductStatus::Current { identity },
+    );
 }
 
 /// A region is collision-ready only when every *currently loaded* owned source chunk has a
@@ -1379,8 +1445,16 @@ struct MinecraftModelAssetRuntime {
     errors: BTreeMap<String, String>,
 }
 
+#[derive(Resource, Default)]
+struct MinecraftBlockStateAssetRuntime {
+    loaded: bool,
+    catalog: Option<Arc<MinecraftBlockStateAssetCatalog>>,
+    error: Option<String>,
+}
+
 struct PendingMinecraftModelMaterial {
-    image: Handle<Image>,
+    image: Option<Handle<Image>>,
+    owner_pbr_key: Option<String>,
     render_class: RenderClass,
     alpha_cutoff: Option<f32>,
 }
@@ -1536,13 +1610,19 @@ impl Plugin for TerrainPlugin {
         app.init_resource::<TerrainStreamingState>()
             .init_resource::<VoxelCatalogueRuntime>()
             .init_resource::<MinecraftModelAssetRuntime>()
+            .init_resource::<MinecraftBlockStateAssetRuntime>()
             .init_resource::<VoxelItemCatalogueRuntime>()
             .init_resource::<crate::voxel::VoxelInventory>()
             .init_resource::<crate::voxel::VoxelMiningSession>()
             .init_resource::<VoxelHotbar>()
             .add_systems(
                 Startup,
-                (load_voxel_block_catalogue, spawn_voxel_hotbar_hud),
+                (
+                    load_voxel_block_catalogue,
+                    load_minecraft_source_blockstates,
+                    spawn_voxel_hotbar_hud,
+                )
+                    .chain(),
             )
             .init_resource::<VoxelChunkEventFeed>()
             .init_resource::<VoxelChunkReadStore>()
@@ -2054,11 +2134,12 @@ fn sync_voxel_item_catalogue(
 
 fn prepare_minecraft_model_assets(
     config: Res<RuntimeConfig>,
+    block_materials: Res<BlockMaterials>,
     catalogue_runtime: Res<VoxelCatalogueRuntime>,
     asset_server: Res<AssetServer>,
     mut runtime: ResMut<MinecraftModelAssetRuntime>,
 ) {
-    if runtime.started || !catalogue_runtime.loaded {
+    if runtime.started || !catalogue_runtime.loaded || !block_materials.is_ready() {
         return;
     }
     runtime.started = true;
@@ -2128,18 +2209,48 @@ fn prepare_minecraft_model_assets(
                     model_id,
                     &batch.texture_id,
                 );
-                let image = asset_server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
-                        settings.is_srgb = true;
-                        settings.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD
-                            | bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(batch.asset_path.clone());
+                let owner_pbr_key = match resolve_model_owner_pbr_material_key(
+                    &definition.block_id,
+                    &batch.asset_path,
+                    &config,
+                ) {
+                    Ok(owner_key) => owner_key,
+                    Err(error) => {
+                        error!(
+                            "Voxel custom-model material '{key}' has an ambiguous owner PBR binding: {error}"
+                        );
+                        runtime.errors.insert(key, error);
+                        continue;
+                    }
+                };
+                let image = if let Some(owner_key) = &owner_pbr_key {
+                    if let Err(message) = validate_model_owner_pbr_material_available(
+                        &block_materials,
+                        owner_key,
+                        &batch.asset_path,
+                    ) {
+                        error!("{message}; no albedo-only material fallback will be created");
+                        runtime.errors.insert(key, message);
+                        continue;
+                    }
+                    None
+                } else {
+                    Some(
+                        asset_server
+                            .load_builder()
+                            .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                                settings.is_srgb = true;
+                                settings.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD
+                                    | bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                            })
+                            .load(batch.asset_path.clone()),
+                    )
+                };
                 pending.insert(
                     key,
                     PendingMinecraftModelMaterial {
                         image,
+                        owner_pbr_key,
                         render_class: capabilities.render_class,
                         alpha_cutoff,
                     },
@@ -2162,6 +2273,58 @@ fn prepare_minecraft_model_assets(
     runtime.catalog = Some(Arc::new(catalog));
     runtime.pending = pending;
     runtime.ready = runtime.pending.is_empty();
+}
+
+fn validate_model_owner_pbr_material_available(
+    block_materials: &BlockMaterials,
+    owner_key: &str,
+    asset_path: &str,
+) -> Result<(), String> {
+    if let Some(failure) = block_materials.failures.get(owner_key) {
+        return Err(format!(
+            "configured owner PBR material '{owner_key}' failed before custom-model binding: {failure}"
+        ));
+    }
+    if !block_materials.materials.contains_key(owner_key) {
+        return Err(format!(
+            "configured owner PBR material '{owner_key}' is missing for source texture '{asset_path}'"
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_model_owner_pbr_material_key(
+    block_id: &NamespacedId,
+    asset_path: &str,
+    config: &RuntimeConfig,
+) -> Result<Option<String>, String> {
+    if block_id.namespace() != "minecraft" {
+        return Ok(None);
+    }
+    let Some(definition) = config.blocks.blocks.get(block_id.path()) else {
+        return Ok(None);
+    };
+
+    let face_matches = definition
+        .textures
+        .face_variants
+        .iter()
+        .filter(|(_, variant)| variant.albedo == asset_path)
+        .map(|(face, _)| format!("{}::{face}", block_id.path()))
+        .collect::<Vec<_>>();
+
+    match face_matches.as_slice() {
+        // A source path shared by the base texture and exactly one explicit face variant is
+        // intentionally face-scoped. C47 established this precedence for Oak Log side.
+        [face_key] => Ok(Some(face_key.clone())),
+        [] if definition.textures.albedo == asset_path => {
+            Ok(Some(block_id.path().to_owned()))
+        }
+        [] => Ok(None),
+        _ => Err(format!(
+            "asset path '{asset_path}' matches multiple configured face PBR slots for '{block_id}'"
+        )),
+    }
 }
 
 fn custom_model_alpha_contract(
@@ -2206,19 +2369,54 @@ fn complete_minecraft_model_material_loads(
     mut block_materials: ResMut<BlockMaterials>,
     mut runtime: ResMut<MinecraftModelAssetRuntime>,
 ) {
-    if !runtime.started || runtime.ready {
+    if !runtime.started || runtime.ready || !block_materials.is_ready() {
         return;
     }
 
     let mut waiting_for_assets = false;
     let mut failures = BTreeMap::<String, String>::new();
     for (key, pending) in &runtime.pending {
-        match asset_server.load_state(pending.image.id()) {
+        if let Some(owner_key) = &pending.owner_pbr_key {
+            match block_materials.materials.get(owner_key) {
+                Some(owner_handle) if standard_materials.get(owner_handle).is_some() => {}
+                Some(_) => {
+                    failures.insert(
+                        key.clone(),
+                        format!(
+                            "configured owner PBR material '{owner_key}' has no resident StandardMaterial asset"
+                        ),
+                    );
+                }
+                None => {
+                    let detail = block_materials
+                        .failures
+                        .get(owner_key)
+                        .map(String::as_str)
+                        .unwrap_or("owner PBR handle is absent");
+                    failures.insert(
+                        key.clone(),
+                        format!(
+                            "configured owner PBR material '{owner_key}' is unavailable: {detail}"
+                        ),
+                    );
+                }
+            }
+            continue;
+        }
+
+        let Some(image) = pending.image.as_ref() else {
+            failures.insert(
+                key.clone(),
+                "pending custom-model material has neither an owner PBR alias nor an image".to_owned(),
+            );
+            continue;
+        };
+        match asset_server.load_state(image.id()) {
             bevy::asset::LoadState::Failed(error) => {
                 failures.insert(key.clone(), format!("model texture load failed: {error}"));
             }
             bevy::asset::LoadState::Loaded => {
-                match asset_server.recursive_dependency_load_state(pending.image.id()) {
+                match asset_server.recursive_dependency_load_state(image.id()) {
                     bevy::asset::RecursiveDependencyLoadState::Loaded => {}
                     bevy::asset::RecursiveDependencyLoadState::Failed(error) => {
                         failures.insert(
@@ -2245,7 +2443,39 @@ fn complete_minecraft_model_material_loads(
             runtime.errors.insert(key, error);
             continue;
         }
-        let Some(mut image) = image_assets.get_mut(&pending.image) else {
+
+        if let Some(owner_key) = pending.owner_pbr_key {
+            let Some(owner_handle) = block_materials.materials.get(&owner_key).cloned() else {
+                let error = format!(
+                    "configured owner PBR material '{owner_key}' disappeared before model-key alias installation"
+                );
+                block_materials.failures.insert(key.clone(), error.clone());
+                runtime.errors.insert(key.clone(), error.clone());
+                warn!("Voxel custom-model material '{key}' rejected: {error}");
+                continue;
+            };
+            if standard_materials.get(&owner_handle).is_none() {
+                let error = format!(
+                    "configured owner PBR material '{owner_key}' lost its resident StandardMaterial asset before alias installation"
+                );
+                block_materials.failures.insert(key.clone(), error.clone());
+                runtime.errors.insert(key.clone(), error.clone());
+                warn!("Voxel custom-model material '{key}' rejected: {error}");
+                continue;
+            }
+            block_materials.materials.insert(key, owner_handle);
+            continue;
+        }
+
+        let Some(image_handle) = pending.image else {
+            let error =
+                "pending custom-model material has neither an owner PBR alias nor an image".to_owned();
+            block_materials.failures.insert(key.clone(), error.clone());
+            runtime.errors.insert(key.clone(), error.clone());
+            warn!("Voxel custom-model material '{key}' rejected: {error}");
+            continue;
+        };
+        let Some(mut image) = image_assets.get_mut(&image_handle) else {
             let error = "AssetServer reported a loaded custom-model texture without an Image asset".to_owned();
             warn!("Voxel custom-model material '{key}' rejected: {error}");
             block_materials.failures.insert(key.clone(), error.clone());
@@ -2275,7 +2505,7 @@ fn complete_minecraft_model_material_loads(
         let double_sided = pending.render_class == RenderClass::DoubleSidedCutout;
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
-            base_color_texture: Some(pending.image),
+            base_color_texture: Some(image_handle),
             alpha_mode,
             double_sided,
             cull_mode: if double_sided {
@@ -2361,6 +2591,55 @@ fn load_voxel_block_catalogue(
         Err(error) => {
             let message = format!("production voxel catalogue validation failed: {error}");
             error!("{message}; no block mapping was registered");
+            runtime.error = Some(message);
+        }
+    }
+}
+
+fn load_minecraft_source_blockstates(
+    config: Res<RuntimeConfig>,
+    catalogue_runtime: Res<VoxelCatalogueRuntime>,
+    mut runtime: ResMut<MinecraftBlockStateAssetRuntime>,
+) {
+    if runtime.loaded {
+        return;
+    }
+    runtime.loaded = true;
+    let Some(catalogue) = catalogue_runtime.catalogue.as_ref() else {
+        let reason = catalogue_runtime
+            .error
+            .as_deref()
+            .unwrap_or("the canonical voxel catalogue is unavailable");
+        let message = format!(
+            "pinned Minecraft source blockstates were not loaded because {reason}"
+        );
+        warn!("{message}; no candidate definitions or fallback models were created");
+        runtime.error = Some(message);
+        return;
+    };
+
+    match MinecraftBlockStateAssetCatalog::load(
+        &config.paths.data_dir,
+        &config.paths.assets_dir,
+        catalogue,
+    ) {
+        Ok(source_catalog) => {
+            let block_count = source_catalog.blockstates().count();
+            let variant_count = source_catalog
+                .blockstates()
+                .map(|(_, definition)| definition.variants.len())
+                .sum::<usize>();
+            let model_count = source_catalog.model_dependencies().count();
+            let owner_texture_count = source_catalog.owner_texture_paths().count();
+            let owner_map_count = source_catalog.owner_map_paths().count();
+            info!(
+                "[VOXEL SOURCE BLOCKSTATES] loaded source-only records: blocks={block_count}, variants={variant_count}, pinned_model_documents={model_count}, owner_albedos={owner_texture_count}, owner_pbr_maps={owner_map_count}; canonical BlockStateRegistry and candidate status are unchanged"
+            );
+            runtime.catalog = Some(Arc::new(source_catalog));
+        }
+        Err(error) => {
+            let message = format!("pinned Minecraft source blockstate load failed: {error}");
+            warn!("{message}; source candidates remain unresolved and unregistered");
             runtime.error = Some(message);
         }
     }
@@ -2960,29 +3239,19 @@ fn stream_terrain_chunks(
                 installed.collision_entities.push(child);
             }
 
-            for (material_key, mesh) in chunk_build.render_meshes {
-                let material = block_materials
-                    .materials
-                    .get(&material_key)
-                    .expect("voxel material keys were validated before entity creation");
-                render_vertex_count = render_vertex_count.saturating_add(mesh.count_vertices());
-                let mesh_handle = meshes.add(mesh);
-                let child = commands
-                    .spawn((
-                        Name::new(format!(
-                            "terrain-voxel:{}:{}:{}:{}:{material_key}",
-                            coord[0], coord[1], source_coord[0], source_coord[1]
-                        )),
-                        Mesh3d(mesh_handle.clone()),
-                        MeshMaterial3d(material.clone()),
-                        Visibility::Inherited,
-                        Transform::default(),
-                        ChildOf(root),
-                    ))
-                    .id();
-                installed.render_entities.push(child);
-                installed.render_meshes.push(mesh_handle);
-            }
+            render_vertex_count = render_vertex_count.saturating_add(
+                install_voxel_chunk_render_meshes(
+                    &mut commands,
+                    &mut meshes,
+                    &block_materials,
+                    root,
+                    coord,
+                    source_coord,
+                    chunk_build.render_meshes,
+                    &mut installed,
+                )
+                .expect("voxel material keys were validated before entity creation"),
+            );
             installed.render_identity = Some(installed_identity.clone());
             installed.collision_identity = Some(installed_identity);
             installed_chunks.insert(source_coord, installed);
@@ -4350,44 +4619,29 @@ fn rebuild_voxel_region_snapshots(
             installed.collision_entities.push(child);
         }
 
-        let mut render_vertex_count = 0_usize;
-        for (material_key, mesh) in chunk_build.render_meshes {
-            let material = block_materials
-                .materials
-                .get(&material_key)
-                .expect("voxel material keys were preflighted before chunk replacement");
-            render_vertex_count = render_vertex_count.saturating_add(mesh.count_vertices());
-            let mesh_handle = meshes.add(mesh);
-            let child = commands
-                .spawn((
-                    Name::new(format!(
-                        "terrain-voxel:{}:{}:{}:{}:{material_key}",
-                        root.coord[0], root.coord[1], target_chunk[0], target_chunk[1]
-                    )),
-                    Mesh3d(mesh_handle.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Visibility::Inherited,
-                    Transform::default(),
-                    ChildOf(request.snapshot.root_entity),
-                ))
-                .id();
-            installed.render_entities.push(child);
-            installed.render_meshes.push(mesh_handle);
-        }
+        let render_vertex_count = install_voxel_chunk_render_meshes(
+            &mut commands,
+            &mut meshes,
+            &block_materials,
+            request.snapshot.root_entity,
+            root.coord,
+            target_chunk,
+            chunk_build.render_meshes,
+            &mut installed,
+        )
+        .expect("voxel material keys were preflighted before chunk replacement");
 
         let installed_identity = VoxelChunkBuildIdentity::from_product_identity(
             chunk_build.product_identity.clone(),
         )
         .expect("revision-aware rebuild output contains an owner-bound product identity");
-        installed.render_identity = Some(installed_identity.clone());
-        installed.collision_identity = Some(installed_identity.clone());
-        root.voxel_chunks.insert(target_chunk, installed);
-        products.set(
+        publish_voxel_chunk_installed_product(
+            &mut root.voxel_chunks,
+            &mut products,
             region_origin,
             target_chunk,
-            VoxelChunkProductStatus::Current {
-                identity: installed_identity,
-            },
+            installed,
+            installed_identity,
         );
         root.data.voxel_region = Some(install_snapshot.build_region.clone());
         root.voxel_registry = Some(install_snapshot.registry.clone());

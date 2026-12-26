@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::{Component, Path, PathBuf}};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -283,7 +283,7 @@ enum BlockTextureHandles {
 #[derive(Resource, Default)]
 pub(crate) struct PendingBlockTextures {
     sources: BTreeMap<String, BlockTextureHandles>,
-    face_sources: BTreeMap<String, SourceTextureHandles>,
+    face_sources: BTreeMap<String, BlockTextureHandles>,
     failures: BTreeMap<String, String>,
     started: bool,
     completed: bool,
@@ -332,78 +332,228 @@ fn begin_texture_loads(
             .join("textures")
             .join("compiled")
             .join(id);
-        let compiled_albedo_path = compiled_root.join("albedo.ktx2");
 
-        let has_face_variants = !definition.textures.face_variants.is_empty();
-        let handles = if compiled_albedo_path.is_file() && !has_face_variants {
-            let asset_path = |filename: &str| format!("textures/compiled/{id}/{filename}");
-            let load_map = |filename: &str| {
-                compiled_root
-                    .join(filename)
-                    .is_file()
-                    .then(|| asset_server.load(asset_path(filename)))
-            };
-
-            // A compiled material is an indivisible product of its configured source maps.
-            // Missing required derivatives are terminal failures, not a cue to silently drop
-            // normal/parallax or metallic/roughness and not a cue to use procedural textures.
-            let mut missing = Vec::new();
-            for (required, filename, role) in [
-                (
-                    definition.textures.normal.is_some(),
-                    "normal_rg.ktx2",
-                    "normal",
-                ),
-                (definition.textures.normal.is_some(), "depth.ktx2", "depth"),
-                (
-                    definition.textures.specular.is_some(),
-                    "metallic_roughness_rg.ktx2",
-                    "metallic/roughness",
-                ),
-            ] {
-                if required && !compiled_root.join(filename).is_file() {
-                    missing.push(format!(
-                        "required compiled {role} output is missing: {filename}"
-                    ));
-                }
-            }
-            if !missing.is_empty() {
-                pending.failures.insert(id.clone(), missing.join("; "));
-            }
-
-            BlockTextureHandles::Compiled(CompiledTextureHandles {
-                albedo: asset_server.load(asset_path("albedo.ktx2")),
-                normal: load_map("normal_rg.ktx2"),
-                depth: load_map("depth.ktx2"),
-                metallic_roughness: load_map("metallic_roughness_rg.ktx2"),
-                emissive: load_map("emissive.ktx2"),
-            })
-        } else {
-            BlockTextureHandles::Source(load_source_texture_handles(
+        let handles = match resolve_compiled_texture_paths(
+            &compiled_root,
+            id,
+            None,
+            definition.textures.normal.is_some(),
+            definition.textures.specular.is_some(),
+        ) {
+            Ok(Some(paths)) => Some(BlockTextureHandles::Compiled(compiled_texture_handles(
+                &asset_server,
+                id,
+                None,
+                &paths,
+            ))),
+            Ok(None) => Some(BlockTextureHandles::Source(load_source_texture_handles(
                 &asset_server,
                 &definition.textures.albedo,
                 definition.textures.normal.as_deref(),
                 definition.textures.specular.as_deref(),
                 definition.textures.occlusion.as_deref(),
-            ))
+            ))),
+            Err(error) => {
+                // A present invalid manifest is terminal. Do not enqueue source-PNG handles:
+                // complete_texture_loads has a shared readiness barrier, so unused fallback
+                // loads would delay every otherwise-valid block material.
+                pending.failures.insert(id.clone(), error);
+                None
+            }
         };
-        pending.sources.insert(id.clone(), handles);
+        if let Some(handles) = handles {
+            pending.sources.insert(id.clone(), handles);
+        }
 
         for (face, variant) in &definition.textures.face_variants {
             let key = format!("{id}::{face}");
-            pending.face_sources.insert(
-                key,
-                load_source_texture_handles(
+            let face_root = compiled_root.join("faces").join(face);
+            let handles = match resolve_compiled_texture_paths(
+                &face_root,
+                id,
+                Some(face),
+                variant.normal.is_some(),
+                variant.specular.is_some(),
+            ) {
+                Ok(Some(paths)) => Some(BlockTextureHandles::Compiled(compiled_texture_handles(
+                    &asset_server,
+                    id,
+                    Some(face),
+                    &paths,
+                ))),
+                Ok(None) => Some(BlockTextureHandles::Source(load_source_texture_handles(
                     &asset_server,
                     &variant.albedo,
                     variant.normal.as_deref(),
                     variant.specular.as_deref(),
                     None,
-                ),
-            );
+                ))),
+                Err(error) => {
+                    pending.failures.insert(key.clone(), error);
+                    None
+                }
+            };
+            if let Some(handles) = handles {
+                pending.face_sources.insert(key, handles);
+            }
         }
     }
     pending.started = true;
+}
+
+/// Resolves manifest-relative KTX2 paths inside one product directory. No PNG fallback is
+/// allowed once a manifest exists: a malformed or incomplete product is a terminal loader error.
+fn resolve_compiled_texture_paths(
+    product_root: &Path,
+    block_id: &str,
+    face: Option<&str>,
+    normal_required: bool,
+    specular_required: bool,
+) -> Result<Option<BTreeMap<String, PathBuf>>, String> {
+    let manifest_path = product_root.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+
+    let bytes = fs::read(&manifest_path).map_err(|error| {
+        format!(
+            "compiled material '{block_id}{}' manifest could not be read: {error}",
+            face.map(|face| format!("::{face}")).unwrap_or_default()
+        )
+    })?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "compiled material '{block_id}{}' manifest is invalid JSON: {error}",
+            face.map(|face| format!("::{face}")).unwrap_or_default()
+        )
+    })?;
+    let label = face
+        .map(|face| format!("{block_id}::{face}"))
+        .unwrap_or_else(|| block_id.to_owned());
+
+    if manifest.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err(format!(
+            "compiled material '{label}' has an unsupported manifest schema"
+        ));
+    }
+    if manifest.get("block_id").and_then(serde_json::Value::as_str) != Some(block_id) {
+        return Err(format!(
+            "compiled material '{label}' manifest identifies a different block"
+        ));
+    }
+    let manifest_face = manifest
+        .get("face")
+        .and_then(serde_json::Value::as_str);
+    if manifest_face != face {
+        return Err(format!(
+            "compiled material '{label}' manifest face identity does not match its product path"
+        ));
+    }
+    let dimensions = manifest
+        .get("dimensions")
+        .and_then(serde_json::Value::as_array)
+        .filter(|dimensions| {
+            dimensions.len() == 2
+                && dimensions.iter().all(|value| value.as_u64().is_some_and(|v| v > 0))
+        })
+        .ok_or_else(|| format!("compiled material '{label}' manifest dimensions are invalid"))?;
+    let _dimensions = (dimensions[0].as_u64(), dimensions[1].as_u64());
+
+    let outputs = manifest
+        .get("outputs")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("compiled material '{label}' manifest has no outputs object"))?;
+    if !outputs.contains_key("albedo") {
+        return Err(format!(
+            "compiled material '{label}' manifest is missing required albedo output"
+        ));
+    }
+    if normal_required
+        && (manifest.get("normal_compiled").and_then(serde_json::Value::as_bool) != Some(true)
+            || !outputs.contains_key("normal")
+            || !outputs.contains_key("depth"))
+    {
+        return Err(format!(
+            "compiled material '{label}' is missing a configured normal/depth product"
+        ));
+    }
+    if specular_required
+        && (manifest.get("specular_compiled").and_then(serde_json::Value::as_bool) != Some(true)
+            || !outputs.contains_key("metallic_roughness"))
+    {
+        return Err(format!(
+            "compiled material '{label}' is missing a configured metallic/roughness product"
+        ));
+    }
+
+    let canonical_root = product_root.canonicalize().map_err(|error| {
+        format!("compiled material '{label}' directory is unavailable: {error}")
+    })?;
+    let mut resolved = BTreeMap::new();
+    for (role, output) in outputs {
+        if !matches!(
+            role.as_str(),
+            "albedo" | "normal" | "depth" | "metallic_roughness" | "emissive"
+        ) {
+            return Err(format!(
+                "compiled material '{label}' manifest contains unsupported output role '{role}'"
+            ));
+        }
+        let relative = output.as_str().ok_or_else(|| {
+            format!("compiled material '{label}' output '{role}' is not a path string")
+        })?;
+        let relative_path = Path::new(relative);
+        if relative.is_empty()
+            || relative.contains(':')
+            || relative_path.is_absolute()
+            || relative_path.components().any(|component| {
+                !matches!(component, Component::Normal(_))
+            })
+            || relative_path.extension().and_then(|extension| extension.to_str()) != Some("ktx2")
+        {
+            return Err(format!(
+                "compiled material '{label}' output '{role}' has an unsafe or non-KTX2 path"
+            ));
+        }
+        let output_path = product_root.join(relative_path);
+        let canonical_output = output_path.canonicalize().map_err(|error| {
+            format!("compiled material '{label}' output '{role}' is missing: {error}")
+        })?;
+        if !canonical_output.starts_with(&canonical_root) || !canonical_output.is_file() {
+            return Err(format!(
+                "compiled material '{label}' output '{role}' escapes its product directory"
+            ));
+        }
+        resolved.insert(role.clone(), relative_path.to_path_buf());
+    }
+
+    Ok(Some(resolved))
+}
+
+fn compiled_texture_handles(
+    asset_server: &AssetServer,
+    block_id: &str,
+    face: Option<&str>,
+    outputs: &BTreeMap<String, PathBuf>,
+) -> CompiledTextureHandles {
+    let mut product_root = PathBuf::from("textures").join("compiled").join(block_id);
+    if let Some(face) = face {
+        product_root.push("faces");
+        product_root.push(face);
+    }
+    let load = |role: &str| {
+        outputs.get(role).map(|relative| {
+            let path = product_root.join(relative);
+            asset_server.load(path.to_string_lossy().replace('\\', "/"))
+        })
+    };
+    CompiledTextureHandles {
+        albedo: load("albedo").expect("manifest resolver requires albedo"),
+        normal: load("normal"),
+        depth: load("depth"),
+        metallic_roughness: load("metallic_roughness"),
+        emissive: load("emissive"),
+    }
 }
 
 fn load_source_texture_handles(
@@ -526,12 +676,31 @@ pub(crate) fn complete_texture_loads(
         }
     }
     for (key, handles) in &pending.face_sources {
-        inspect_image(key, "face albedo", &handles.albedo);
-        if let Some(handle) = &handles.normal {
-            inspect_image(key, "face normal", handle);
-        }
-        if let Some(handle) = &handles.specular {
-            inspect_image(key, "face specular", handle);
+        match handles {
+            BlockTextureHandles::Compiled(handles) => {
+                inspect_image(key, "face albedo", &handles.albedo);
+                if let Some(handle) = &handles.normal {
+                    inspect_image(key, "face normal", handle);
+                }
+                if let Some(handle) = &handles.depth {
+                    inspect_image(key, "face depth", handle);
+                }
+                if let Some(handle) = &handles.metallic_roughness {
+                    inspect_image(key, "face metallic/roughness", handle);
+                }
+                if let Some(handle) = &handles.emissive {
+                    inspect_image(key, "face emissive", handle);
+                }
+            }
+            BlockTextureHandles::Source(handles) => {
+                inspect_image(key, "face albedo", &handles.albedo);
+                if let Some(handle) = &handles.normal {
+                    inspect_image(key, "face normal", handle);
+                }
+                if let Some(handle) = &handles.specular {
+                    inspect_image(key, "face specular", handle);
+                }
+            }
         }
     }
     drop(inspect_image);
@@ -540,10 +709,12 @@ pub(crate) fn complete_texture_loads(
     }
     output.failures.extend(pending.failures.clone());
     for (id, error) in dependency_failures {
-        if matches!(
-            pending.sources.get(&id),
-            Some(BlockTextureHandles::Compiled(_))
-        ) {
+        let compiled_product = pending
+            .sources
+            .get(&id)
+            .or_else(|| pending.face_sources.get(&id))
+            .is_some_and(|handles| matches!(handles, BlockTextureHandles::Compiled(_)));
+        if compiled_product {
             output.failures.insert(id, error);
         } else {
             // Preserve the existing source-PNG fallback/degradation policy. Strict fail-closed
@@ -568,6 +739,8 @@ pub(crate) fn complete_texture_loads(
                 id,
                 definition,
                 handles,
+                definition.textures.normal.is_some(),
+                definition.textures.specular.is_some(),
                 &mut image_assets,
                 &mut standard_materials,
             ) {
@@ -591,13 +764,9 @@ pub(crate) fn complete_texture_loads(
                 warn!("Block '{id}' albedo texture could not be loaded; using fallback PBR");
                 continue;
             };
-            if !ensure_rgba8_mip_chain(
-                &mut albedo,
-                MipSemantic::SrgbColor,
-                TextureFormat::Rgba8UnormSrgb,
-            ) {
+            if !prepare_srgb_albedo_mip_chain(&mut albedo) {
                 warn!(
-                    "Block '{id}' albedo texture does not expose supported RGBA8 sRGB data; using linear filtering without generated mipmaps"
+                    "Block '{id}' albedo texture is not a supported single-layer RGBA8/RGBA16 source; using the terrain sampler without generated mipmaps"
                 );
                 albedo.sampler = terrain_texture_sampler();
             }
@@ -824,20 +993,50 @@ pub(crate) fn complete_texture_loads(
         let Some(definition) = config.blocks.blocks.get(block_id) else {
             continue;
         };
-        let material = source_face_standard_material(
-            block_id,
-            face,
-            definition,
-            handles,
-            &mut image_assets,
-            &mut standard_materials,
-        )
-        .or_else(|| {
-            warn!(
-                "Block '{block_id}' {face} face texture is unavailable; using the block's base material"
-            );
-            output.materials.get(block_id).cloned()
-        });
+        let Some(face_definition) = definition.textures.face_variants.get(face) else {
+            continue;
+        };
+
+        let material = match handles {
+            BlockTextureHandles::Compiled(handles) => {
+                match compiled_standard_material(
+                    block_id,
+                    definition,
+                    handles,
+                    face_definition.normal.is_some(),
+                    face_definition.specular.is_some(),
+                    &mut image_assets,
+                    &mut standard_materials,
+                ) {
+                    Ok(material) => Some(material),
+                    Err(error) => {
+                        output.failures.insert(key.clone(), error.clone());
+                        warn!(
+                            "Block '{block_id}' {face} compiled face material rejected without PNG fallback: {error}"
+                        );
+                        None
+                    }
+                }
+            }
+            BlockTextureHandles::Source(handles) => {
+                let material = source_face_standard_material(
+                    block_id,
+                    face,
+                    definition,
+                    handles,
+                    &mut image_assets,
+                    &mut standard_materials,
+                );
+                if material.is_none() {
+                    let error = format!(
+                        "Block '{block_id}' {face} face albedo is unavailable; no other face material was substituted"
+                    );
+                    warn!("{error}");
+                    output.failures.insert(key.clone(), error);
+                }
+                material
+            },
+        };
         if let Some(material) = material {
             output.materials.insert(key.clone(), material);
         }
@@ -874,33 +1073,51 @@ fn source_rgba8_map(
         );
         return None;
     };
-    if image.texture_descriptor.format != TextureFormat::Rgba8Unorm
+    if image.texture_descriptor.dimension != TextureDimension::D2
         || image.texture_descriptor.size.width != expected_dimensions.0
         || image.texture_descriptor.size.height != expected_dimensions.1
         || image.texture_descriptor.size.depth_or_array_layers != 1
+        || image.texture_descriptor.mip_level_count != 1
     {
         warn!(
-            "Block '{block_id}' authored {map_name} map must be matching {}x{} linear RGBA8; that material input is omitted",
+            "Block '{block_id}' authored {map_name} map must be a matching single-layer {}x{} 2D image; that material input is omitted",
             expected_dimensions.0, expected_dimensions.1
         );
         return None;
     }
-    let expected_bytes = (expected_dimensions.0 as usize)
-        .checked_mul(expected_dimensions.1 as usize)
-        .and_then(|pixels| pixels.checked_mul(4));
+
+    let expected_pixels =
+        (expected_dimensions.0 as usize).checked_mul(expected_dimensions.1 as usize)?;
+    let expected_rgba8_bytes = expected_pixels.checked_mul(4)?;
+    let expected_rgba16_bytes = expected_pixels.checked_mul(8)?;
     let Some(bytes) = image.data.as_ref() else {
         warn!(
             "Block '{block_id}' authored {map_name} map has no CPU-readable image data; that material input is omitted"
         );
         return None;
     };
-    if expected_bytes != Some(bytes.len()) {
-        warn!(
-            "Block '{block_id}' authored {map_name} map has an invalid RGBA8 byte count; that material input is omitted"
-        );
-        return None;
+
+    match image.texture_descriptor.format {
+        TextureFormat::Rgba8Unorm if bytes.len() == expected_rgba8_bytes => Some(bytes.clone()),
+        TextureFormat::Rgba16Unorm if bytes.len() == expected_rgba16_bytes => {
+            info!(
+                "Block '{block_id}' authored {map_name} map uses RGBA16 UNORM; quantizing to RGBA8 at the renderer's semantic-buffer boundary"
+            );
+            crate::texture_utils::rgba16_unorm_bytes_to_rgba8(bytes)
+        }
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba16Unorm => {
+            warn!(
+                "Block '{block_id}' authored {map_name} map has an invalid RGBA byte count; that material input is omitted"
+            );
+            None
+        }
+        _ => {
+            warn!(
+                "Block '{block_id}' authored {map_name} map must be linear RGBA8 or RGBA16 UNORM; that material input is omitted"
+            );
+            None
+        }
     }
-    Some(bytes.clone())
 }
 
 fn source_face_standard_material(
@@ -913,13 +1130,9 @@ fn source_face_standard_material(
 ) -> Option<Handle<StandardMaterial>> {
     {
         let mut albedo = image_assets.get_mut(&handles.albedo)?;
-        if !ensure_rgba8_mip_chain(
-            &mut albedo,
-            MipSemantic::SrgbColor,
-            TextureFormat::Rgba8UnormSrgb,
-        ) {
+        if !prepare_srgb_albedo_mip_chain(&mut albedo) {
             warn!(
-                "Block '{block_id}' {face} face albedo is not RGBA8 sRGB; retaining authored image without generated mipmaps"
+                "Block '{block_id}' {face} face albedo is not a supported single-layer RGBA8/RGBA16 source; retaining authored image without generated mipmaps"
             );
             albedo.sampler = terrain_texture_sampler();
         }
@@ -1056,6 +1269,8 @@ fn compiled_standard_material(
     id: &str,
     definition: &BlockDefinition,
     handles: &CompiledTextureHandles,
+    normal_required: bool,
+    specular_required: bool,
     image_assets: &mut Assets<Image>,
     standard_materials: &mut Assets<StandardMaterial>,
 ) -> Result<Handle<StandardMaterial>, String> {
@@ -1095,7 +1310,7 @@ fn compiled_standard_material(
         Some(dimensions),
         TextureFormat::Bc5RgUnorm,
         Some(full_mip_levels),
-        definition.textures.normal.is_some(),
+        normal_required,
         id,
         "normal",
     )?;
@@ -1105,7 +1320,7 @@ fn compiled_standard_material(
         Some(dimensions),
         TextureFormat::Bc4RUnorm,
         Some(1),
-        definition.textures.normal.is_some(),
+        normal_required,
         id,
         "depth",
     )?;
@@ -1115,7 +1330,7 @@ fn compiled_standard_material(
         Some(dimensions),
         TextureFormat::Bc5RgUnorm,
         Some(full_mip_levels),
-        definition.textures.specular.is_some(),
+        specular_required,
         id,
         "metallic/roughness",
     )?;
@@ -1695,15 +1910,50 @@ fn ensure_rgba8_mip_chain(
     true
 }
 
+/// Convert RGBA16 encoded albedo samples at the renderer boundary, then generate sRGB mips.
+///
+/// Bevy 0.20.1 loads PNG RGBA16 as linear Rgba16Unorm even when is_srgb=true. Preserve
+/// the encoded code values during quantization and restore sRGB GPU sampling with RGBA8.
+fn prepare_srgb_albedo_mip_chain(image: &mut Image) -> bool {
+    if image.texture_descriptor.format == TextureFormat::Rgba16Unorm {
+        let size = image.texture_descriptor.size;
+        if image.texture_descriptor.dimension != TextureDimension::D2
+            || size.depth_or_array_layers != 1
+            || image.texture_descriptor.mip_level_count != 1
+        {
+            return false;
+        }
+
+        let Some(expected_bytes) = (size.width as usize)
+            .checked_mul(size.height as usize)
+            .and_then(|pixels| pixels.checked_mul(8))
+        else {
+            return false;
+        };
+        let Some(source_bytes) = image.data.as_ref() else {
+            return false;
+        };
+        if source_bytes.len() != expected_bytes {
+            return false;
+        }
+        let Some(quantized) = crate::texture_utils::rgba16_unorm_bytes_to_rgba8(source_bytes)
+        else {
+            return false;
+        };
+
+        image.data = Some(quantized);
+        image.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+        image.texture_descriptor.mip_level_count = 1;
+    }
+
+    ensure_rgba8_mip_chain(image, MipSemantic::SrgbColor, TextureFormat::Rgba8UnormSrgb)
+}
+
 /// Prepare an externally loaded voxel albedo image with the exact sampler and mip-chain
 /// contract used by configured block source textures. Unsupported pixel layouts remain usable
 /// with the terrain sampler, but are reported to the caller so it can record degraded filtering.
 pub(crate) fn prepare_terrain_albedo_image(image: &mut Image) -> bool {
-    let prepared = ensure_rgba8_mip_chain(
-        image,
-        MipSemantic::SrgbColor,
-        TextureFormat::Rgba8UnormSrgb,
-    );
+    let prepared = prepare_srgb_albedo_mip_chain(image);
     if !prepared {
         image.sampler = terrain_texture_sampler();
     }
@@ -1958,6 +2208,82 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(mips.len(), 20);
         assert!((i16::from(mips[16]) - 188).abs() <= 1);
+    }
+
+    /// Decode a generated 16-bit PNG through Bevy's same Image::from_buffer path used by
+    /// ImageLoader::load. This pins PNG decoder -> DynamicImage -> Bevy Image conversion.
+    fn bevy_decode_rgba16_png(width: u32, height: u32, samples: Vec<u16>, is_srgb: bool) -> Image {
+        use std::io::Cursor;
+
+        let source =
+            image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(width, height, samples)
+                .expect("fixture dimensions must match the RGBA16 samples");
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba16(source)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .expect("RGBA16 fixture should encode as PNG");
+
+        Image::from_buffer(
+            encoded.get_ref(),
+            bevy::image::ImageType::Extension("png"),
+            bevy::image::CompressedImageFormats::default(),
+            is_srgb,
+            ImageSampler::Default,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .expect("Bevy should decode the generated RGBA16 PNG")
+    }
+
+    #[test]
+    fn bevy_png_decode_keeps_rgba16_linear_companion_samples_for_little_endian_quantization() {
+        let samples = vec![0_u16, 128, 32_768, 65_535];
+        let image = bevy_decode_rgba16_png(1, 1, samples.clone(), false);
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba16Unorm);
+        assert_eq!(image.texture_descriptor.mip_level_count, 1);
+        let expected_bytes = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect::<Vec<_>>();
+        assert_eq!(image.data.as_deref(), Some(expected_bytes.as_slice()));
+
+        let mut images = Assets::<Image>::default();
+        let handle = images.add(image);
+        let decoded =
+            source_rgba8_map(&images, Some(&handle), (1, 1), "unit-test", "normal/height")
+                .expect("well-formed RGBA16 PNG companion should be accepted");
+        assert_eq!(decoded, [0, 0, 128, 255]);
+    }
+
+    #[test]
+    fn bevy_png_rgba16_srgb_albedo_quantizes_before_linear_light_mip_generation() {
+        let samples = vec![
+            0_u16, 0, 0, 65_535, 65_535, 65_535, 65_535, 65_535, 0, 0, 0, 65_535, 65_535, 65_535,
+            65_535, 65_535,
+        ];
+        let mut image = bevy_decode_rgba16_png(2, 2, samples, true);
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba16Unorm,
+            "Bevy 0.20.1 keeps 16-bit PNG storage linear even with is_srgb=true"
+        );
+
+        assert!(prepare_srgb_albedo_mip_chain(&mut image));
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        let data = image
+            .data
+            .as_ref()
+            .expect("prepared image retains CPU mip data");
+        assert_eq!(
+            &data[..16],
+            &[
+                0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+            ]
+        );
+        assert_eq!(&data[16..20], &[188, 188, 188, 255]);
     }
 
     #[test]
@@ -2468,5 +2794,755 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].coordinate_xz, [10, -4]);
         assert!((records[0].mass_units - 4.0).abs() < f64::EPSILON);
+    }
+}
+
+
+#[cfg(debug_assertions)]
+pub(crate) mod owner_pbr_windowed_review {
+    use super::*;
+    use bevy::{pbr::ParallaxMappingMethod, window::PrimaryWindow};
+    use std::path::PathBuf;
+
+    #[derive(Resource, Default)]
+    struct ReviewSceneState {
+        scene_ready: bool,
+        parallax_enabled: bool,
+    }
+
+    #[derive(Resource)]
+    struct ReviewOrbit {
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+        target: Vec3,
+    }
+
+    impl Default for ReviewOrbit {
+        fn default() -> Self {
+            Self {
+                yaw: 0.95,
+                pitch: 0.10,
+                distance: 4.35,
+                target: Vec3::new(0.0, 0.52, 0.0),
+            }
+        }
+    }
+
+    #[derive(Component)]
+    struct ReviewCamera;
+
+    #[derive(Component, Clone)]
+    struct ReviewFaceMaterial {
+        parallax_on: Handle<StandardMaterial>,
+        parallax_off: Handle<StandardMaterial>,
+    }
+
+    fn without_parallax(
+        source: &Handle<StandardMaterial>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let mut material = materials
+            .get(source)
+            .unwrap_or_else(|| panic!("review source material {:?} is missing", source.id()))
+            .clone();
+        // Keep normal mapping and all material channels; remove only the height-map POM path.
+        material.depth_map = None;
+        material.parallax_depth_scale = 0.0;
+        material.parallax_mapping_method = ParallaxMappingMethod::default();
+        materials.add(material)
+    }
+
+    fn spawn_review_block(
+        commands: &mut Commands,
+        face_mesh: &Handle<Mesh>,
+        center: Vec3,
+        size: f32,
+        label: &str,
+        side_on: &Handle<StandardMaterial>,
+        side_off: &Handle<StandardMaterial>,
+        top_on: &Handle<StandardMaterial>,
+        top_off: &Handle<StandardMaterial>,
+    ) {
+        let half = size * 0.5;
+        let side_faces = [
+            ("north", Vec3::new(0.0, 0.0, half), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            ("south", Vec3::new(0.0, 0.0, -half), Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+            ("east", Vec3::new(half, 0.0, 0.0), Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
+            ("west", Vec3::new(-half, 0.0, 0.0), Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+        ];
+        for (face, offset, rotation) in side_faces {
+            commands.spawn((
+                Name::new(format!("{label} {face} face")),
+                Mesh3d(face_mesh.clone()),
+                MeshMaterial3d(side_on.clone()),
+                ReviewFaceMaterial {
+                    parallax_on: side_on.clone(),
+                    parallax_off: side_off.clone(),
+                },
+                Transform::from_translation(center + offset).with_rotation(rotation),
+            ));
+        }
+
+        for (face, offset, rotation) in [
+            ("top", Vec3::new(0.0, half, 0.0), Quat::IDENTITY),
+            ("bottom", Vec3::new(0.0, -half, 0.0), Quat::from_rotation_x(std::f32::consts::PI)),
+        ] {
+            commands.spawn((
+                Name::new(format!("{label} {face} face")),
+                Mesh3d(face_mesh.clone()),
+                MeshMaterial3d(top_on.clone()),
+                ReviewFaceMaterial {
+                    parallax_on: top_on.clone(),
+                    parallax_off: top_off.clone(),
+                },
+                Transform::from_translation(center + offset).with_rotation(rotation),
+            ));
+        }
+    }
+
+    fn setup_review_scene(
+        mut commands: Commands,
+        config: Res<RuntimeConfig>,
+        block_materials: Res<BlockMaterials>,
+        mut standard_materials: ResMut<Assets<StandardMaterial>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut state: ResMut<ReviewSceneState>,
+    ) {
+        if state.scene_ready || !block_materials.is_ready() {
+            return;
+        }
+
+        assert!(
+            block_materials.failures.is_empty(),
+            "review build must not hide source material failures: {:?}",
+            block_materials.failures
+        );
+        assert_eq!(
+            config.blocks.blocks.len(),
+            4,
+            "review config must contain only Oak Log, Oak Planks, Sponge and test-only Wet Sponge"
+        );
+
+        let require_material = |key: &str| {
+            block_materials
+                .materials
+                .get(key)
+                .unwrap_or_else(|| panic!("production source-PBR loader omitted '{key}'"))
+                .clone()
+        };
+
+        let oak_side_on = require_material("oak_log::side");
+        let oak_top_on = require_material("oak_log::top");
+        let planks_on = require_material("oak_planks");
+        let sponge_on = require_material("sponge");
+        let wet_sponge_on = require_material("wet_sponge");
+
+        for (key, handle) in [
+            ("oak_log::side", &oak_side_on),
+            ("oak_log::top", &oak_top_on),
+            ("oak_planks", &planks_on),
+            ("sponge", &sponge_on),
+            ("wet_sponge", &wet_sponge_on),
+        ] {
+            let material = standard_materials
+                .get(handle)
+                .unwrap_or_else(|| panic!("production StandardMaterial '{key}' is not resident"));
+            assert!(material.depth_map.is_some(), "{key} has no bound height map");
+            assert!(
+                material.parallax_depth_scale > 0.0,
+                "{key} has zero effective parallax depth"
+            );
+            assert!(
+                matches!(material.parallax_mapping_method, ParallaxMappingMethod::Relief { .. }),
+                "{key} is not configured for Relief parallax"
+            );
+            info!(
+                "Review material {key}: POM depth={:.5}, max layers={:.1}, Relief={:?}",
+                material.parallax_depth_scale,
+                material.max_parallax_layer_count,
+                material.parallax_mapping_method
+            );
+        }
+
+        let oak_side_off = without_parallax(&oak_side_on, &mut standard_materials);
+        let oak_top_off = without_parallax(&oak_top_on, &mut standard_materials);
+        let planks_off = without_parallax(&planks_on, &mut standard_materials);
+        let sponge_off = without_parallax(&sponge_on, &mut standard_materials);
+        let wet_sponge_off = without_parallax(&wet_sponge_on, &mut standard_materials);
+        let sponge_material = standard_materials
+            .get(&sponge_on)
+            .expect("Sponge production material must be resident");
+        let wet_sponge_material = standard_materials
+            .get(&wet_sponge_on)
+            .expect("test-only Wet Sponge material must be resident");
+        assert!(
+            sponge_material.emissive_texture.is_none(),
+            "Sponge must not acquire an emissive texture from the Wet Sponge map set"
+        );
+        assert!(
+            wet_sponge_material.emissive_texture.is_some(),
+            "Wet Sponge must retain the emission texture derived from its owner specular blue channel"
+        );
+
+        let block_size = 1.0;
+        let mut face_mesh_data = Plane3d::default().mesh().size(block_size, block_size).build();
+        assert!(
+            face_mesh_data.attribute(Mesh::ATTRIBUTE_NORMAL).is_some()
+                && face_mesh_data.attribute(Mesh::ATTRIBUTE_UV_0).is_some(),
+            "review face mesh requires normals and UV0 before tangent construction"
+        );
+        // Plane3d's local UV basis is U=+X, V=+Z with normal=+Y.
+        // Bevy computes B = tangent.w * cross(N, T), so w=-1 yields B=+Z.
+        // The shader's Relief parallax path is compiled only for meshes with tangents.
+        let tangent_count = face_mesh_data.count_vertices();
+        face_mesh_data.insert_attribute(
+            Mesh::ATTRIBUTE_TANGENT,
+            vec![[1.0_f32, 0.0, 0.0, -1.0]; tangent_count],
+        );
+        assert!(
+            face_mesh_data.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+            "review face mesh must expose vertex tangents to Bevy's PBR shader"
+        );
+        let face_mesh = meshes.add(face_mesh_data);
+
+        let ground_mesh = meshes.add(Plane3d::default().mesh().size(9.0, 9.0).build());
+        let ground_material = standard_materials.add(StandardMaterial {
+            base_color: Color::srgb(0.045, 0.055, 0.07),
+            perceptual_roughness: 1.0,
+            metallic: 0.0,
+            ..default()
+        });
+        commands.spawn((
+            Name::new("Owner PBR review floor — test-only"),
+            Mesh3d(ground_mesh),
+            MeshMaterial3d(ground_material),
+            Transform::from_xyz(0.0, -0.015, 0.0),
+        ));
+
+        spawn_review_block(
+            &mut commands,
+            &face_mesh,
+            Vec3::new(-1.8, block_size * 0.5, 0.0),
+            block_size,
+            "Oak Log — source side + end-grain",
+            &oak_side_on,
+            &oak_side_off,
+            &oak_top_on,
+            &oak_top_off,
+        );
+        spawn_review_block(
+            &mut commands,
+            &face_mesh,
+            Vec3::new(-0.6, block_size * 0.5, 0.0),
+            block_size,
+            "Oak Planks",
+            &planks_on,
+            &planks_off,
+            &planks_on,
+            &planks_off,
+        );
+        spawn_review_block(
+            &mut commands,
+            &face_mesh,
+            Vec3::new(0.6, block_size * 0.5, 0.0),
+            block_size,
+            "Sponge",
+            &sponge_on,
+            &sponge_off,
+            &sponge_on,
+            &sponge_off,
+        );
+        spawn_review_block(
+            &mut commands,
+            &face_mesh,
+            Vec3::new(1.8, block_size * 0.5, 0.0),
+            block_size,
+            "Wet Sponge — test-only material clone using owner Wet Sponge maps",
+            &wet_sponge_on,
+            &wet_sponge_off,
+            &wet_sponge_on,
+            &wet_sponge_off,
+        );
+
+        commands.spawn((
+            Name::new("Owner PBR review camera"),
+            Camera3d::default(),
+            bevy::camera::Exposure { ev100: 14.0 },
+            AmbientLight { color: Color::WHITE, brightness: 100.0, ..default() },
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
+                ..default()
+            },
+            Msaa::Off,
+            bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
+            bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+            ReviewCamera,
+            Transform::IDENTITY,
+        ));
+        commands.spawn((
+            Name::new("Owner PBR review key light"),
+            DirectionalLight {
+                illuminance: 64_000.0,
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(4.5, 2.4, 3.0).looking_at(Vec3::new(0.0, 0.4, 0.0), Vec3::Y),
+        ));
+
+        state.scene_ready = true;
+        state.parallax_enabled = true;
+        info!(
+            "Owner PBR review scene ready: left-to-right Oak Log, Oak Planks, Sponge, Wet Sponge (test-only config clone). P toggles Relief parallax; arrow keys orbit; PageUp/PageDown zoom. Geometry is test-only full-cube preview geometry, not source models or catalogue registrations."
+        );
+    }
+
+    fn review_camera_controls(
+        keys: Res<ButtonInput<KeyCode>>,
+        time: Res<Time>,
+        orbit: ResMut<ReviewOrbit>,
+        mut cameras: Query<&mut Transform, With<ReviewCamera>>,
+    ) {
+        let mut orbit = orbit;
+        let Ok(mut camera) = cameras.single_mut() else {
+            return;
+        };
+        let delta = time.delta_secs();
+        let turn = 0.75 * delta;
+        if keys.pressed(KeyCode::ArrowLeft) {
+            orbit.yaw -= turn;
+        }
+        if keys.pressed(KeyCode::ArrowRight) {
+            orbit.yaw += turn;
+        }
+        if keys.pressed(KeyCode::ArrowUp) {
+            orbit.pitch = (orbit.pitch + turn).clamp(0.08, 0.85);
+        }
+        if keys.pressed(KeyCode::ArrowDown) {
+            orbit.pitch = (orbit.pitch - turn).clamp(0.08, 0.85);
+        }
+        if keys.pressed(KeyCode::PageUp) {
+            orbit.distance = (orbit.distance - 2.0 * delta).clamp(2.8, 8.0);
+        }
+        if keys.pressed(KeyCode::PageDown) {
+            orbit.distance = (orbit.distance + 2.0 * delta).clamp(2.8, 8.0);
+        }
+
+        let horizontal = orbit.distance * orbit.pitch.cos();
+        camera.translation = orbit.target
+            + Vec3::new(
+                horizontal * orbit.yaw.sin(),
+                orbit.distance * orbit.pitch.sin(),
+                horizontal * orbit.yaw.cos(),
+            );
+        camera.look_at(orbit.target, Vec3::Y);
+    }
+
+    fn toggle_review_parallax(
+        keys: Res<ButtonInput<KeyCode>>,
+        mut state: ResMut<ReviewSceneState>,
+        mut faces: Query<(&ReviewFaceMaterial, &mut MeshMaterial3d<StandardMaterial>)>,
+        mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    ) {
+        if !keys.just_pressed(KeyCode::KeyP) || !state.scene_ready {
+            return;
+        }
+        state.parallax_enabled = !state.parallax_enabled;
+        for (choice, mut material) in &mut faces {
+            material.0 = if state.parallax_enabled {
+                choice.parallax_on.clone()
+            } else {
+                choice.parallax_off.clone()
+            };
+        }
+        let mode = if state.parallax_enabled { "ON" } else { "OFF" };
+        for mut window in &mut windows {
+            window.title = format!(
+                "Owner PBR Review — Oak Log / Oak Planks / Sponge / Wet Sponge — Relief Parallax {mode} — P toggles"
+            );
+        }
+        info!("Owner PBR review: Relief parallax {mode}");
+    }
+
+    pub(crate) fn run_owner_pbr_review() -> anyhow::Result<()> {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root.join("assets");
+        let mut config = RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        ?;
+
+        config.blocks.blocks.retain(|key, _| {
+            matches!(key.as_str(), "oak_log" | "oak_planks" | "sponge")
+        });
+        // Wet Sponge is deliberately added only to this in-memory review config clone.
+        let mut wet_sponge = config.blocks.blocks
+            .get("sponge")
+            .expect("Sponge material settings must exist for test-only Wet Sponge review")
+            .clone();
+        wet_sponge.textures.albedo = "textures/block/wet_sponge.png".to_owned();
+        wet_sponge.textures.normal = Some("textures/block/wet_sponge_n.png".to_owned());
+        wet_sponge.textures.specular = Some("textures/block/wet_sponge_s.png".to_owned());
+        wet_sponge.textures.face_variants.clear();
+        config.blocks.blocks.insert("wet_sponge".to_owned(), wet_sponge);
+        config.blocks.selection_order = vec![
+            "oak_log".to_owned(),
+            "oak_planks".to_owned(),
+            "sponge".to_owned(),
+            "wet_sponge".to_owned(),
+        ];
+        assert_eq!(config.blocks.blocks.len(), 4);
+
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets_root.to_string_lossy().into_owned(),
+                    mode: AssetMode::Unprocessed,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Owner PBR Review - Oak Log / Oak Planks / Sponge / Wet Sponge - Relief Parallax ON - P toggles".to_owned(),
+                        resolution: (1600u32, 900u32).into(),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        );
+        app.insert_resource(config)
+            .insert_resource(ReviewSceneState::default())
+            .insert_resource(ReviewOrbit::default())
+            .insert_resource(ClearColor(Color::srgb(0.025, 0.035, 0.05)))
+            .add_systems(
+                Update,
+                (
+                    complete_texture_loads,
+                    setup_review_scene,
+                    review_camera_controls,
+                    toggle_review_parallax,
+                )
+                    .chain(),
+            );
+        register_block_material_texture_loading(&mut app);
+
+        println!(
+            "Opening isolated owner PBR review window. Left-to-right: Oak Log, Oak Planks, Sponge. P toggles Relief parallax; arrow keys orbit; PageUp/PageDown zoom. Close the window to end the review build."
+        );
+        let _exit = app.run();
+        assert!(
+            app.world().resource::<ReviewSceneState>().scene_ready,
+            "review window closed before production source-PBR materials and blocks were prepared"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compiled_texture_manifest_tests {
+    use super::{
+        BlockMaterials, BlockTextureHandles, PendingBlockTextures, complete_texture_loads,
+        register_block_material_texture_loading, resolve_compiled_texture_paths,
+    };
+    use crate::config::RuntimeConfig;
+    use bevy::{
+        asset::{AssetApp, AssetMode, AssetPlugin},
+        image::{ImageLoader, ImagePlugin},
+        prelude::{App, MinimalPlugins, StandardMaterial, Startup, Update},
+    };
+    use serde_json::json;
+    use std::{
+        fs,
+        path::PathBuf,
+        process,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn temp_directory() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock must be after the Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "terrain-runtime-manifest-{}-{nonce}",
+            process::id()
+        ));
+        fs::create_dir_all(&path).expect("temporary fixture directory must be writable");
+        path
+    }
+
+    fn write_product(root: &std::path::Path, block_id: &str, face: Option<&str>) {
+        fs::create_dir_all(root).expect("product directory must be created");
+        for filename in [
+            "albedo.ktx2",
+            "normal_rg.ktx2",
+            "depth.ktx2",
+            "metallic_roughness_rg.ktx2",
+        ] {
+            fs::write(root.join(filename), b"fixture-product")
+                .expect("fixture output must be created");
+        }
+        let outputs = json!({
+            "albedo": "albedo.ktx2",
+            "normal": "normal_rg.ktx2",
+            "depth": "depth.ktx2",
+            "metallic_roughness": "metallic_roughness_rg.ktx2"
+        });
+        let manifest = json!({
+            "schema_version": 1,
+            "compiler_version": 10,
+            "block_id": block_id,
+            "face": face,
+            "material_id": face.map(|face| format!("{block_id}::{face}"))
+                .unwrap_or_else(|| block_id.to_owned()),
+            "dimensions": [16, 16],
+            "normal_compiled": true,
+            "specular_compiled": true,
+            "outputs": outputs
+        });
+        fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn manifest_resolves_independent_base_and_face_products() {
+        let root = temp_directory();
+        let base = root.join("textures/compiled/grass_block");
+        let side = base.join("faces/side");
+        write_product(&base, "grass_block", None);
+        write_product(&side, "grass_block", Some("side"));
+
+        let base_paths = resolve_compiled_texture_paths(&base, "grass_block", None, true, true)
+            .expect("valid base manifest should resolve")
+            .expect("base product manifest should select KTX2");
+        let face_paths =
+            resolve_compiled_texture_paths(&side, "grass_block", Some("side"), true, true)
+                .expect("valid face manifest should resolve")
+                .expect("face product manifest should select KTX2");
+
+        assert_eq!(base_paths["albedo"], PathBuf::from("albedo.ktx2"));
+        assert_eq!(face_paths["albedo"], PathBuf::from("albedo.ktx2"));
+        assert_ne!(base, side, "base and face products have distinct roots");
+        assert_eq!(
+            face_paths.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                "albedo".to_owned(),
+                "depth".to_owned(),
+                "metallic_roughness".to_owned(),
+                "normal".to_owned(),
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_absence_uses_legacy_png_but_invalid_or_incomplete_manifest_fails_closed() {
+        let root = temp_directory();
+        let legacy = root.join("textures/compiled/stone");
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            resolve_compiled_texture_paths(&legacy, "stone", None, false, false).unwrap(),
+            None
+        );
+
+        let face = root.join("textures/compiled/grass_block/faces/top");
+        write_product(&face, "grass_block", Some("top"));
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(face.join("manifest.json")).unwrap()).unwrap();
+        manifest["outputs"]["albedo"] = json!("../../unrelated/albedo.ktx2");
+        fs::write(
+            face.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            resolve_compiled_texture_paths(&face, "grass_block", Some("top"), true, true).is_err(),
+            "traversal paths must not resolve outside the face product"
+        );
+
+        write_product(&face, "grass_block", Some("top"));
+        fs::remove_file(face.join("depth.ktx2")).unwrap();
+        assert!(
+            resolve_compiled_texture_paths(&face, "grass_block", Some("top"), true, true).is_err(),
+            "a present manifest with a missing required output is a hard product failure"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_rejects_invalid_base_manifest_without_queuing_png_handles() {
+        let root = temp_directory();
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = root.join("assets");
+        let invalid_product = assets_root.join("textures/compiled/andesite");
+        fs::create_dir_all(&invalid_product).unwrap();
+        fs::write(invalid_product.join("manifest.json"), b"{invalid json")
+            .expect("the invalid compiled manifest fixture must be writable");
+
+        let mut config = RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("the repository runtime configuration must load");
+        config
+            .blocks
+            .blocks
+            .retain(|id, _| matches!(id.as_str(), "andesite" | "clay"));
+        assert!(config.blocks.blocks.contains_key("andesite"));
+        // This regression verifies source-handle selection, not image decoding. Leave
+        // source PNGs absent so AssetServer cannot retain file handles after the assertions.
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin {
+                file_path: assets_root.to_string_lossy().into_owned(),
+                mode: AssetMode::Unprocessed,
+                ..Default::default()
+            })
+            .add_plugins(ImagePlugin::default())
+            .register_asset_loader(ImageLoader::new(bevy::image::CompressedImageFormats::NONE))
+            .insert_resource(config);
+        register_block_material_texture_loading(&mut app);
+        app.update();
+
+        {
+            let pending = app.world().resource::<PendingBlockTextures>();
+            assert!(
+                pending
+                    .failures
+                    .get("andesite")
+                    .is_some_and(|error| error.contains("invalid JSON")),
+                "a present malformed base manifest must be recorded as a product failure"
+            );
+            assert!(
+                !pending.sources.contains_key("andesite"),
+                "a rejected compiled product must not queue legacy albedo/companion handles"
+            );
+            assert!(
+                matches!(
+                    pending.sources.get("clay"),
+                    Some(BlockTextureHandles::Source(_))
+                ),
+                "absence of a compiled manifest must retain the legacy PNG compatibility path"
+            );
+        }
+
+        drop(app);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_completes_invalid_base_manifest_without_waiting_for_png_fallback_assets() {
+        let root = temp_directory();
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = root.join("assets");
+        let invalid_product = assets_root.join("textures/compiled/andesite");
+        fs::create_dir_all(&invalid_product).unwrap();
+        fs::write(invalid_product.join("manifest.json"), b"{invalid json")
+            .expect("the invalid compiled manifest fixture must be writable");
+
+        let mut config = RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("the repository runtime configuration must load");
+        config.blocks.blocks.retain(|id, _| id == "andesite");
+        let andesite = config
+            .blocks
+            .blocks
+            .get("andesite")
+            .expect("the malformed-manifest block must remain configured");
+        let missing_source_albedo = assets_root.join(&andesite.textures.albedo);
+        assert!(
+            !missing_source_albedo.exists(),
+            "the fixture must not contain a source PNG that could mask a fallback request"
+        );
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin {
+                file_path: assets_root.to_string_lossy().into_owned(),
+                mode: AssetMode::Unprocessed,
+                ..Default::default()
+            })
+            .add_plugins(ImagePlugin::default())
+            .register_asset_loader(ImageLoader::new(bevy::image::CompressedImageFormats::NONE))
+            .init_asset::<StandardMaterial>()
+            .insert_resource(config);
+        register_block_material_texture_loading(&mut app);
+        app.add_systems(Update, complete_texture_loads);
+
+        // Run the real Startup and Update systems directly, without ticking AssetServer's
+        // asset-processing schedules between them. If the rejected product queued a missing
+        // source-PNG handle, complete_texture_loads would observe it as NotLoaded/Loading and
+        // leave the shared readiness barrier pending.
+        app.finish();
+        app.cleanup();
+        app.world_mut().run_schedule(Startup);
+
+        {
+            let pending = app.world().resource::<PendingBlockTextures>();
+            assert!(pending.started, "the production Startup loader must run");
+            assert!(
+                pending
+                    .failures
+                    .get("andesite")
+                    .is_some_and(|error| error.contains("invalid JSON")),
+                "the malformed compiled base product must be rejected at Startup"
+            );
+            assert!(
+                pending.sources.is_empty(),
+                "the rejected base product must not enqueue source PNG handles"
+            );
+            assert!(
+                pending.face_sources.is_empty(),
+                "the isolated base fixture must not enqueue face source handles"
+            );
+        }
+
+        app.world_mut().run_schedule(Update);
+
+        {
+            let pending = app.world().resource::<PendingBlockTextures>();
+            let materials = app.world().resource::<BlockMaterials>();
+            assert!(
+                pending.completed,
+                "the production material-completion system must finish without waiting for unused PNG assets"
+            );
+            assert!(
+                materials.ready,
+                "the material resource must reach its terminal ready state"
+            );
+            assert!(
+                materials.materials.is_empty(),
+                "a rejected compiled product must not install a fallback material"
+            );
+            assert!(
+                materials
+                    .failures
+                    .get("andesite")
+                    .is_some_and(|error| error.contains("invalid JSON")),
+                "the Startup rejection must propagate into the published BlockMaterials failure map"
+            );
+        }
+
+        drop(app);
+        fs::remove_dir_all(root).unwrap();
     }
 }

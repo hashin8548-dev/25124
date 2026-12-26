@@ -12,6 +12,7 @@ mod persistence;
 mod physics;
 mod rendering;
 mod terrain;
+mod texture_utils;
 mod ui;
 pub mod voxel;
 mod world;
@@ -40,6 +41,12 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|argument| argument == "--owner-pbr-review") {
+        blocks::owner_pbr_windowed_review::run_owner_pbr_review()?;
+        return Ok(());
+    }
+
     let human_smoke_test = std::env::args().any(|argument| argument == "--human-smoke-test");
     let Some(config) = RuntimeConfig::from_environment()? else {
         return Ok(());

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "target": {
+    "minecraft_version": "1.19.2",
+    "client_jar_sha1": "055b30d860ead928cba3849ba920c88b6950b654",
+    "client_jar_sha256": "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db",
+    "prismarine_blocks_sha256": "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f"
+  },
+  "blockstates": [
+    {"block_id":"minecraft:oak_log","resource_id":"minecraft:oak_log","blake3":"13fff0e2acc265d008074b1c31c22abf6ce9ce7fb892ce169af4949103bbf3e1"},
+    {"block_id":"minecraft:oak_planks","resource_id":"minecraft:oak_planks","blake3":"3fc7aa303779eaea22ee76d6f3c5bb46e1b89499a96d9c91f7c813f42bc9a364"},
+    {"block_id":"minecraft:sponge","resource_id":"minecraft:sponge","blake3":"1edbaefccfbb1f60193d0d044a327c7dc7284e204b4a7ffff5a0720abe1e0814"},
+    {"block_id":"minecraft:wet_sponge","resource_id":"minecraft:wet_sponge","blake3":"213ee5ded06197a6dc55b820972e695df9a4dab3f4ebe7a166b3d8d249762d66"}
+  ],
+  "model_resources": [
+    {"resource_id":"minecraft:block/block","blake3":"553ec1bc45cd78052404837e46d2d97740da135d73e3d349dbdc35835d4fe3a8"},
+    {"resource_id":"minecraft:block/cube","blake3":"28096b9a58dba2a966b478117c5050ba9c07039f6bc568a8287d36db267fea56"},
+    {"resource_id":"minecraft:block/cube_all","blake3":"bc2d5ef1f28d0b1e30884c9ec3daa1e1d0c99ce01d8e0754c03c699ebc31305d"},
+    {"resource_id":"minecraft:block/cube_column","blake3":"0c2a3a009b885aa80c1ebea0b8bf90e5547a94744388755b55c7cd39f42134b1"},
+    {"resource_id":"minecraft:block/cube_column_horizontal","blake3":"3b6be186478ac11b70d4c234c7cc460dcacdadb6e569a4345f4149fdc6d1b4f8"},
+    {"resource_id":"minecraft:block/oak_log","blake3":"79c392faff132e99f9976291263c2724e7dcd8827c84b5d7b1b5b5de76328066"},
+    {"resource_id":"minecraft:block/oak_log_horizontal","blake3":"dfa97c106bdc7f3f610d576f760495d1422d65ba1c4b57fe0e6fafc57b0e9844"},
+    {"resource_id":"minecraft:block/oak_planks","blake3":"82397d47b200af897fb62d12ffe89d3e6e69b7d8cfca2316bd7ad55c837b6e53"},
+    {"resource_id":"minecraft:block/sponge","blake3":"d50da82dfb41ec81a99903e6e8368c0b3eae4ce6488b29932b2d88c48d6691f2"},
+    {"resource_id":"minecraft:block/wet_sponge","blake3":"270685b1c8bf76722876f1d0a4881b84d5c1f553df4a6f7eb1d173780360446d"}
+  ],
+  "owner_maps": [
+    {"asset_path":"textures/block/oak_log.png","blake3":"a8f2c76ecaf35fd4b66ed30a0b97b37e3342894baebe619a6a23fbab97aa9621"},
+    {"asset_path":"textures/block/oak_log_n.png","blake3":"c9c8e4216bc0631fd7cc0c5d028591dae2b2306497327784cb6e23aaed39704d"},
+    {"asset_path":"textures/block/oak_log_s.png","blake3":"383c9a152ac4720f78cd0384b0d3659707d2e5b6a4cc31c0737ddaa8832dfde6"},
+    {"asset_path":"textures/block/oak_log_top.png","blake3":"1a9bd24be90e7decba144b3fa9974aab1cd26d0288d926d06a2e279696f5fde8"},
+    {"asset_path":"textures/block/oak_log_top_n.png","blake3":"18f0036e0758134088f37f2605f556b083743ac533ffce718b5e1054939d499b"},
+    {"asset_path":"textures/block/oak_log_top_s.png","blake3":"d30a945510d22dcb916d4d7771bf92de05e8cf022814ac5e1653994577b5d1c4"},
+    {"asset_path":"textures/block/oak_planks.png","blake3":"7a14483d8f9aac0eb3a034789b05cc15f7907aa7f68eee4a912aa2d358a46698"},
+    {"asset_path":"textures/block/oak_planks_n.png","blake3":"ac61bfff49d22eb281e6a946f7c111e989f2a2b9a37bf5bcce73cadab23b326c"},
+    {"asset_path":"textures/block/oak_planks_s.png","blake3":"bd8b79c15564c2c9598e01ffe39a331fd0474e4857b07c82837fb6ab48b5d3ad"},
+    {"asset_path":"textures/block/sponge.png","blake3":"0f8e3a9d66c053ff449162411b0d91cdb075fb739e0d97683a8b0895491ed682"},
+    {"asset_path":"textures/block/sponge_n.png","blake3":"cd6ab8ff338b0ec929cb5df82cd3d0e7f48cf5b00b8b4457995eb424d1bc82c5"},
+    {"asset_path":"textures/block/sponge_s.png","blake3":"05c78dcd546d009956acbe452acca03177cef731993fc17eead794e1e0f1a4e2"},
+    {"asset_path":"textures/block/wet_sponge.png","blake3":"5ffd410a902e25c44acc3c0fb16ed16dedb1670f1472d51f38a4807e40884a20"},
+    {"asset_path":"textures/block/wet_sponge_n.png","blake3":"9f757814d2b9ec620d28997adaf602d7ef0b823283f9e9aefd8b8d3f53eb4c20"},
+    {"asset_path":"textures/block/wet_sponge_s.png","blake3":"c48d9ce3d40b756c9b0e2c54c0f4ed32e5b7a627e1b9a29accaf3908fcee4c8d"}
+  ]
+}

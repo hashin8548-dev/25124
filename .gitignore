@@ -9,14 +9,14 @@ worlds/**/state.json.bak
 .25124-preferences.json.tmp
 /imported_assets/
 
-# Owner-authorized private vegetation source assets: local only, never publish.
+# Owner-authorized vegetation source assets; exact current files publicly authorized by owner on 2026-12-26.
 /assets/models/block/dandelion.json
 /assets/models/block/poppy.json
 /assets/textures/block/dandelion*.png
 /assets/textures/block/poppy*.png
 /assets/textures/block/grass.png
 
-# Owner-authorized private source-only block artwork: exact files stay local and unpublished.
+# Owner-authorized source-only block artwork; exact current files publicly authorized by owner on 2026-12-26.
 /assets/models/block/oak_leaves.json
 /assets/textures/block/oak_leave.png
 /assets/textures/block/oak_log.png

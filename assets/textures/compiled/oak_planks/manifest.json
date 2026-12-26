@@ -1,0 +1,52 @@
+{
+  "block_id": "oak_planks",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 10,
+  "depth_source": "normal-gradient reconstruction",
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/oak_planks.png",
+    "normal": "textures/block/oak_planks_n.png",
+    "specular": "textures/block/oak_planks_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "672f26e01fd95ce5:6120117",
+    "normal": "6f817e200bd6d9b8:349224",
+    "specular": "e6a83a82ed22e176:1717233"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/oak_planks.png",
+    "fallback_color_srgba": [
+      0.55,
+      0.36,
+      0.18,
+      1
+    ],
+    "normal": "textures/block/oak_planks_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.025,
+    "parallax_layers": 10,
+    "parallax_relief_steps": 8,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/oak_planks_s.png",
+    "texture_scale_m": 1
+  }
+}

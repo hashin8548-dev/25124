@@ -38,6 +38,132 @@ struct NamespaceRootConfig {
     path: PathBuf,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedMinecraftNamespaceRoot {
+    pub(crate) namespace: String,
+    pub(crate) relative_path: PathBuf,
+    pub(crate) canonical_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LoadedMinecraftResourcePackStack {
+    pub(crate) stack: MinecraftResourcePackStack,
+    pub(crate) canonical_assets_root: PathBuf,
+    pub(crate) roots: Vec<ResolvedMinecraftNamespaceRoot>,
+}
+
+/// Parse one canonical manifest and construct the exact ordered namespace stack shared by
+/// source-blockstate and admitted-custom-model loading.
+pub(crate) fn load_minecraft_resource_pack_stack(
+    data_root: &Path,
+    assets_root: &Path,
+) -> Result<LoadedMinecraftResourcePackStack, String> {
+    let canonical_assets_root = std::fs::canonicalize(assets_root).map_err(|error| {
+        format!(
+            "could not canonicalize active Minecraft model asset root '{}': {error}",
+            assets_root.display()
+        )
+    })?;
+    if !canonical_assets_root.is_dir() {
+        return Err(format!(
+            "active Minecraft model asset root '{}' is not a directory",
+            canonical_assets_root.display()
+        ));
+    }
+
+    let manifest_path = data_root.join(MINECRAFT_RESOURCE_PACK_CONFIG_FILE);
+    let manifest_file = File::open(&manifest_path).map_err(|error| {
+        format!(
+            "could not open explicit Minecraft resource-pack manifest '{}': {error}",
+            manifest_path.display()
+        )
+    })?;
+    let mut manifest_bytes = Vec::new();
+    manifest_file
+        .take(MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES + 1)
+        .read_to_end(&mut manifest_bytes)
+        .map_err(|error| {
+            format!(
+                "could not read Minecraft resource-pack manifest '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+    if manifest_bytes.len() as u64 > MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES {
+        return Err(format!(
+            "Minecraft resource-pack manifest '{}' exceeds the {} byte limit",
+            manifest_path.display(),
+            MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES
+        ));
+    }
+    let manifest_source = String::from_utf8(manifest_bytes).map_err(|error| {
+        format!(
+            "Minecraft resource-pack manifest '{}' is not valid UTF-8: {error}",
+            manifest_path.display()
+        )
+    })?;
+    let manifest: ResourcePackConfig = serde_json::from_str(&manifest_source).map_err(|error| {
+        format!(
+            "Minecraft resource-pack manifest '{}' is invalid: {error}",
+            manifest_path.display()
+        )
+    })?;
+    if manifest.schema_version != MINECRAFT_RESOURCE_PACK_CONFIG_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported Minecraft resource-pack manifest schema_version {}; supported version is {}",
+            manifest.schema_version, MINECRAFT_RESOURCE_PACK_CONFIG_SCHEMA_VERSION
+        ));
+    }
+    if manifest.namespace_roots.is_empty() {
+        return Err("Minecraft resource-pack manifest must declare at least one namespace root when custom models are registered".to_owned());
+    }
+    if manifest.namespace_roots.len() > MAX_MINECRAFT_RESOURCE_ROOTS {
+        return Err(format!(
+            "Minecraft resource-pack manifest declares {} roots; maximum is {}",
+            manifest.namespace_roots.len(),
+            MAX_MINECRAFT_RESOURCE_ROOTS
+        ));
+    }
+
+    let mut stack_roots = Vec::with_capacity(manifest.namespace_roots.len());
+    let mut resolved_roots = Vec::with_capacity(manifest.namespace_roots.len());
+    for entry in manifest.namespace_roots {
+        NamespacedId::new(&entry.namespace, "resource_root").map_err(|error| {
+            format!(
+                "invalid Minecraft resource namespace '{}': {error}",
+                entry.namespace
+            )
+        })?;
+        validate_asset_relative_root(&entry.path)?;
+        let unresolved = canonical_assets_root.join(&entry.path);
+        let canonical_path = std::fs::canonicalize(&unresolved).map_err(|error| {
+            format!(
+                "could not canonicalize configured Minecraft namespace root '{}': {error}",
+                unresolved.display()
+            )
+        })?;
+        if !canonical_path.is_dir() || !canonical_path.starts_with(&canonical_assets_root) {
+            return Err(format!(
+                "configured Minecraft namespace root '{}' must be a directory beneath active AssetServer root '{}'",
+                canonical_path.display(),
+                canonical_assets_root.display()
+            ));
+        }
+        stack_roots.push((entry.namespace.clone(), canonical_path.clone()));
+        resolved_roots.push(ResolvedMinecraftNamespaceRoot {
+            namespace: entry.namespace,
+            relative_path: entry.path,
+            canonical_path,
+        });
+    }
+
+    let stack = MinecraftResourcePackStack::new_with_namespace_roots(stack_roots)?;
+    Ok(LoadedMinecraftResourcePackStack {
+        stack,
+        canonical_assets_root,
+        roots: resolved_roots,
+    })
+}
+
 /// One face-texture batch after model inheritance and resource-path validation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CachedMinecraftModelMaterialBatch {
@@ -79,95 +205,9 @@ impl MinecraftModelAssetCatalog {
             return Ok(Self::default());
         }
 
-        let canonical_assets_root = std::fs::canonicalize(assets_root).map_err(|error| {
-            format!(
-                "could not canonicalize active Minecraft model asset root '{}': {error}",
-                assets_root.display()
-            )
-        })?;
-        if !canonical_assets_root.is_dir() {
-            return Err(format!(
-                "active Minecraft model asset root '{}' is not a directory",
-                canonical_assets_root.display()
-            ));
-        }
-
-        let manifest_path = data_root.join(MINECRAFT_RESOURCE_PACK_CONFIG_FILE);
-        let manifest_file = File::open(&manifest_path).map_err(|error| {
-            format!(
-                "could not open explicit Minecraft resource-pack manifest '{}': {error}",
-                manifest_path.display()
-            )
-        })?;
-        let mut manifest_bytes = Vec::new();
-        manifest_file
-            .take(MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES + 1)
-            .read_to_end(&mut manifest_bytes)
-            .map_err(|error| {
-                format!(
-                    "could not read Minecraft resource-pack manifest '{}': {error}",
-                    manifest_path.display()
-                )
-            })?;
-        if manifest_bytes.len() as u64 > MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES {
-            return Err(format!(
-                "Minecraft resource-pack manifest '{}' exceeds the {} byte limit",
-                manifest_path.display(),
-                MAX_MINECRAFT_RESOURCE_PACK_CONFIG_BYTES
-            ));
-        }
-        let manifest_source = String::from_utf8(manifest_bytes).map_err(|error| {
-            format!(
-                "Minecraft resource-pack manifest '{}' is not valid UTF-8: {error}",
-                manifest_path.display()
-            )
-        })?;
-        let manifest: ResourcePackConfig = serde_json::from_str(&manifest_source).map_err(|error| {
-            format!(
-                "Minecraft resource-pack manifest '{}' is invalid: {error}",
-                manifest_path.display()
-            )
-        })?;
-        if manifest.schema_version != MINECRAFT_RESOURCE_PACK_CONFIG_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported Minecraft resource-pack manifest schema_version {}; supported version is {}",
-                manifest.schema_version, MINECRAFT_RESOURCE_PACK_CONFIG_SCHEMA_VERSION
-            ));
-        }
-        if manifest.namespace_roots.is_empty() {
-            return Err("Minecraft resource-pack manifest must declare at least one namespace root when custom models are registered".to_owned());
-        }
-        if manifest.namespace_roots.len() > MAX_MINECRAFT_RESOURCE_ROOTS {
-            return Err(format!(
-                "Minecraft resource-pack manifest declares {} roots; maximum is {}",
-                manifest.namespace_roots.len(),
-                MAX_MINECRAFT_RESOURCE_ROOTS
-            ));
-        }
-
-        let mut roots = Vec::with_capacity(manifest.namespace_roots.len());
-        for entry in manifest.namespace_roots {
-            NamespacedId::new(&entry.namespace, "resource_root")
-                .map_err(|error| format!("invalid Minecraft resource namespace '{}': {error}", entry.namespace))?;
-            validate_asset_relative_root(&entry.path)?;
-            let unresolved = canonical_assets_root.join(&entry.path);
-            let canonical_root = std::fs::canonicalize(&unresolved).map_err(|error| {
-                format!(
-                    "could not canonicalize configured Minecraft namespace root '{}': {error}",
-                    unresolved.display()
-                )
-            })?;
-            if !canonical_root.is_dir() || !canonical_root.starts_with(&canonical_assets_root) {
-                return Err(format!(
-                    "configured Minecraft namespace root '{}' must be a directory beneath active AssetServer root '{}'",
-                    canonical_root.display(),
-                    canonical_assets_root.display()
-                ));
-            }
-            roots.push((entry.namespace, canonical_root));
-        }
-
-        let resource_stack = MinecraftResourcePackStack::new_with_namespace_roots(roots)?;
+        let loaded_stack = load_minecraft_resource_pack_stack(data_root, assets_root)?;
+        let canonical_assets_root = loaded_stack.canonical_assets_root;
+        let resource_stack = loaded_stack.stack;
         let mut catalog = Self::default();
         for model_id in model_ids {
             match load_one_model(&resource_stack, &canonical_assets_root, &model_id) {
@@ -600,5 +640,56 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("may not escape"));
+    }
+
+    #[test]
+    fn resource_pack_manifest_rejects_malformed_and_duplicate_json_fields() {
+        let directory = TestDirectory::new();
+        write_fixture(directory.path(), TWO_TEXTURE_MODEL, &["leaf", "stem"], ".");
+        let registry = fixture_registry("minecraft:block/test");
+        let manifest_path = directory.path().join("data/minecraft_resource_packs.json");
+
+        fs::write(&manifest_path, b"{").unwrap();
+        let malformed = MinecraftModelAssetCatalog::load(
+            &directory.path().join("data"),
+            &directory.path().join("assets"),
+            &registry,
+        )
+        .unwrap_err();
+        assert!(malformed.contains("manifest") && malformed.contains("invalid"), "{malformed}");
+
+        fs::write(
+            &manifest_path,
+            r#"{"schema_version":1,"schema_version":1,"namespace_roots":[{"namespace":"minecraft","path":"."}]}"#,
+        )
+        .unwrap();
+        let duplicate = MinecraftModelAssetCatalog::load(
+            &directory.path().join("data"),
+            &directory.path().join("assets"),
+            &registry,
+        )
+        .unwrap_err();
+        assert!(duplicate.contains("duplicate field"), "{duplicate}");
+    }
+
+    #[test]
+    fn resource_pack_manifest_rejects_duplicate_root_declarations() {
+        let directory = TestDirectory::new();
+        write_fixture(directory.path(), TWO_TEXTURE_MODEL, &["leaf", "stem"], ".");
+        let registry = fixture_registry("minecraft:block/test");
+        let manifest_path = directory.path().join("data/minecraft_resource_packs.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        let duplicate = manifest["namespace_roots"][0].clone();
+        manifest["namespace_roots"].as_array_mut().unwrap().push(duplicate);
+        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+        let error = MinecraftModelAssetCatalog::load(
+            &directory.path().join("data"),
+            &directory.path().join("assets"),
+            &registry,
+        )
+        .unwrap_err();
+        assert!(error.contains("repeats namespace root"), "{error}");
     }
 }

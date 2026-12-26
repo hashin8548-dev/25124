@@ -1,0 +1,75 @@
+{
+  "block_id": "grass_block",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 10,
+  "depth_source": "authored normal-alpha height",
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "face": "side",
+  "material_id": "grass_block::side",
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "emissive": "emissive.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/grass_block_side.png",
+    "normal": "textures/block/grass_block_side_n.png",
+    "specular": "textures/block/grass_block_side_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "560f202f3f48c44e:2234279",
+    "normal": "7eb6f8441dbfa4e1:2762043",
+    "specular": "8c1f5f83098b2f3e:889803"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "block_texture_settings": {
+      "albedo": "textures/block/grass_block_top.png",
+      "face_variants": {
+        "side": {
+          "albedo": "textures/block/grass_block_side.png",
+          "normal": "textures/block/grass_block_side_n.png",
+          "specular": "textures/block/grass_block_side_s.png"
+        },
+        "top": {
+          "albedo": "textures/block/grass_block_top.png",
+          "normal": "textures/block/grass_block_top_n.png",
+          "specular": "textures/block/grass_block_top_s.png"
+        }
+      },
+      "fallback_color_srgba": [
+        0.32,
+        0.48,
+        0.21,
+        1
+      ],
+      "normal": "textures/block/grass_block_top_n.png",
+      "normal_map_y_flip": false,
+      "parallax_depth_scale": 0.055,
+      "parallax_layers": 12,
+      "parallax_relief_steps": 12,
+      "pbr_format": "old_pbr",
+      "specular": "textures/block/grass_block_top_s.png",
+      "texture_scale_m": 1
+    },
+    "face": "side",
+    "face_texture_settings": {
+      "albedo": "textures/block/grass_block_side.png",
+      "normal": "textures/block/grass_block_side_n.png",
+      "specular": "textures/block/grass_block_side_s.png"
+    }
+  }
+}

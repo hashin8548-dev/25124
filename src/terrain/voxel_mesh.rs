@@ -10,8 +10,8 @@ use bevy::{
 use crate::voxel::{
     BlockFace, BlockModelTransform, BlockPosition, BlockStateKey, BlockStateRegistry,
     CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
-    MinecraftModelFace, ModelGeometry, RenderClass, minecraft_model_material_key,
-    SECTION_EDGE, SECTION_VOLUME, UnitBox, VoxelChunkRegion,
+    MinecraftModelFace, ModelGeometry, RenderClass, SECTION_EDGE, SECTION_VOLUME, UnitBox,
+    VoxelChunkRegion, minecraft_model_material_key,
 };
 
 use super::voxel_state_cache::{
@@ -31,10 +31,7 @@ struct MeshBuffers {
     tangents: Option<Vec<[f32; 4]>>,
 }
 
-fn stable_quad_tangent(
-    points: [[f32; 3]; 4],
-    normal: [f32; 3],
-) -> [f32; 4] {
+fn stable_quad_tangent(points: [[f32; 3]; 4], normal: [f32; 3]) -> [f32; 4] {
     let normal = Vec3::from_array(normal).normalize_or_zero();
     let edge = Vec3::from_array(points[1]) - Vec3::from_array(points[0]);
     let projected = edge - normal * edge.dot(normal);
@@ -76,15 +73,17 @@ impl MeshBuffers {
                 .positions
                 .iter()
                 .enumerate()
-                .map(|(index, _)| stable_quad_tangent(
-                    [
-                        self.positions[index],
-                        self.positions[index],
-                        self.positions[index],
-                        self.positions[index],
-                    ],
-                    self.normals[index],
-                ))
+                .map(|(index, _)| {
+                    stable_quad_tangent(
+                        [
+                            self.positions[index],
+                            self.positions[index],
+                            self.positions[index],
+                            self.positions[index],
+                        ],
+                        self.normals[index],
+                    )
+                })
                 .collect();
             self.tangents = Some(existing);
         }
@@ -124,18 +123,9 @@ impl MeshBuffers {
 
 /// Emit the two vertical diagonal planes used by crossed-plane plants. The material owns
 /// alpha masking and two-sided rasterization; geometry remains canonical block-local data.
-fn append_crossed_planes(
-    buffers: &mut MeshBuffers,
-    block_origin: [f32; 3],
-    rotation: Quat,
-) {
+fn append_crossed_planes(buffers: &mut MeshBuffers, block_origin: [f32; 3], rotation: Quat) {
     const DIAGONAL: f32 = 0.707_106_77;
-    const UVS: [[f32; 2]; 4] = [
-        [0.0, 1.0],
-        [1.0, 1.0],
-        [1.0, 0.0],
-        [0.0, 0.0],
-    ];
+    const UVS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
     // Mirrors Minecraft 1.19.2 assets/minecraft/models/block/cross.json:
     // from/to [0.8, 0, 8]..[15.2, 16, 8] and its perpendicular counterpart,
     // rotated 45 degrees around [8, 8, 8] with rescale=true. After conversion
@@ -260,7 +250,10 @@ pub(super) fn build_voxel_region_products(
     material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
 ) -> Result<VoxelRenderOutput, String> {
     if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
-        return Err("requested voxel render source chunk is unloaded in the captured owner epoch".to_owned());
+        return Err(
+            "requested voxel render source chunk is unloaded in the captured owner epoch"
+                .to_owned(),
+        );
     }
     if include_collision_shapes {
         return Err(
@@ -298,7 +291,10 @@ pub(super) fn build_voxel_region_products_with_models(
     material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
 ) -> Result<VoxelRenderOutput, String> {
     if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
-        return Err("requested voxel render source chunk is unloaded in the captured owner epoch".to_owned());
+        return Err(
+            "requested voxel render source chunk is unloaded in the captured owner epoch"
+                .to_owned(),
+        );
     }
     if include_collision_shapes {
         return Err(
@@ -360,9 +356,8 @@ fn build_voxel_region_internal(
 
     for chunk in region.source_chunks() {
         if target_chunk.is_some_and(|target| target != chunk.chunk_coord)
-            || owner_revision.is_some_and(|owner| {
-                owner.unloaded_chunk_coords.contains(&chunk.chunk_coord)
-            })
+            || owner_revision
+                .is_some_and(|owner| owner.unloaded_chunk_coords.contains(&chunk.chunk_coord))
         {
             continue;
         }
@@ -545,7 +540,8 @@ fn build_voxel_region_internal(
                                     position,
                                     index,
                                     world_cullface,
-                                    owner_revision.map(|owner| owner.unloaded_chunk_coords.as_ref()),
+                                    owner_revision
+                                        .map(|owner| owner.unloaded_chunk_coords.as_ref()),
                                 )?;
                                 let cached_neighbor = match neighbor_state {
                                     Some(neighbor) if std::ptr::eq(neighbor, state) => cached_state,
@@ -731,8 +727,7 @@ fn build_voxel_region_internal(
         }
     }
 
-    let product_identities =
-        build_voxel_product_identities(region, target_chunk, owner_revision)?;
+    let product_identities = build_voxel_product_identities(region, target_chunk, owner_revision)?;
 
     Ok(VoxelRenderOutput {
         meshes: meshes
@@ -799,7 +794,11 @@ fn resolve_minecraft_model_quad_uvs(
             *uv = transform_uv(*uv, correction);
         }
     }
-    if uvs.iter().flatten().any(|coordinate| !coordinate.is_finite()) {
+    if uvs
+        .iter()
+        .flatten()
+        .any(|coordinate| !coordinate.is_finite())
+    {
         return Err("custom Minecraft model produced a non-finite transformed UV".to_owned());
     }
     Ok(uvs)
@@ -1131,7 +1130,7 @@ fn transform_uv(uv: [f32; 2], transform: FaceUvTransform) -> [f32; 2] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
         fs,
@@ -1169,9 +1168,8 @@ mod tests {
     };
 
     use super::{
-        Mesh, build_voxel_region, build_voxel_region_render_only,
-        build_voxel_region_products_with_models, build_voxel_source_chunk_render_only,
-        transform_uv,
+        Mesh, build_voxel_region, build_voxel_region_products_with_models,
+        build_voxel_region_render_only, build_voxel_source_chunk_render_only, transform_uv,
     };
 
     const TARGET_EDGE: u32 = 512;
@@ -2107,7 +2105,14 @@ mod tests {
         assert_eq!(output.block_count, 1);
         assert_eq!(output.meshes.len(), 1);
         assert_eq!(output.meshes[0].1, "cutout");
-        assert_eq!(output.meshes[0].2.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 24);
+        assert_eq!(
+            output.meshes[0]
+                .2
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .len(),
+            24
+        );
     }
 
     #[test]
@@ -3142,7 +3147,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     );
 
     #[derive(Clone, Copy, Debug, Default)]
-    struct VoxelGpuOpaquePhaseFrame {
+    pub(super) struct VoxelGpuOpaquePhaseFrame {
         views: usize,
         view_targets: usize,
         multidrawable_batch_sets: usize,
@@ -3166,10 +3171,10 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         camera_world_position: [f32; 3],
         camera_world_forward: [f32; 3],
         red_control_clip: [f32; 4],
-        ready_pipelines: usize,
-        queued_pipelines: usize,
-        creating_pipelines: usize,
-        failed_pipelines: usize,
+        pub(super) ready_pipelines: usize,
+        pub(super) queued_pipelines: usize,
+        pub(super) creating_pipelines: usize,
+        pub(super) failed_pipelines: usize,
         opaque_phase_views: usize,
         alpha_mask_phase_views: usize,
         extracted_camera_views: usize,
@@ -3196,9 +3201,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         visible_render_meshes: usize,
         visible_vertex_slices: usize,
         visible_index_slices: usize,
-        visible_material_instances: usize,
-        visible_prepared_materials: usize,
-        visible_material_bind_groups: usize,
+        pub(super) visible_material_instances: usize,
+        pub(super) visible_prepared_materials: usize,
+        pub(super) visible_material_bind_groups: usize,
         queued_entities: usize,
         entities_with_mesh_asset: usize,
         entities_with_render_mesh: usize,
@@ -3224,10 +3229,12 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     }
 
     #[derive(Resource, Clone)]
-    struct VoxelGpuOpaquePhaseDiagnostics(Arc<Mutex<Vec<VoxelGpuOpaquePhaseFrame>>>);
+    pub(super) struct VoxelGpuOpaquePhaseDiagnostics(
+        pub(super) Arc<Mutex<Vec<VoxelGpuOpaquePhaseFrame>>>,
+    );
 
     #[derive(bevy::ecs::system::SystemParam)]
-    struct VoxelGpuMaterialDiagnosticParams<'w> {
+    pub(super) struct VoxelGpuMaterialDiagnosticParams<'w> {
         instances: Res<'w, bevy::pbr::RenderMaterialInstances>,
         prepared: Res<
             'w,
@@ -3237,7 +3244,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     }
 
     #[derive(bevy::ecs::system::SystemParam)]
-    struct VoxelGpuMeshDiagnosticParams<'w> {
+    pub(super) struct VoxelGpuMeshDiagnosticParams<'w> {
         instances: Res<'w, bevy::pbr::RenderMeshInstances>,
         assets: Res<'w, bevy::render::render_asset::RenderAssets<bevy::render::mesh::RenderMesh>>,
         allocator: Res<'w, bevy::render::mesh::allocator::MeshAllocator>,
@@ -3245,7 +3252,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     }
 
     #[derive(bevy::ecs::system::SystemParam)]
-    struct VoxelGpuPreprocessDiagnosticParams<'w> {
+    pub(super) struct VoxelGpuPreprocessDiagnosticParams<'w> {
         instance_buffers: Option<
             Res<
                 'w,
@@ -3408,7 +3415,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         );
     }
 
-    fn capture_voxel_opaque_phase_diagnostics(
+    pub(super) fn capture_voxel_opaque_phase_diagnostics(
         phases: Res<
             bevy::render::render_phase::ViewBinnedRenderPhases<
                 bevy::core_pipeline::core_3d::Opaque3d,
@@ -5032,8 +5039,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
     struct CandidatePbrPhaseFrames(Arc<Mutex<Vec<VoxelGpuOpaquePhaseFrame>>>);
 
     #[derive(Resource, Clone)]
-    struct CandidatePbrAdapterInfo(
-        Arc<Mutex<Option<bevy::render::renderer::RenderAdapterInfo>>>,
+    pub(super) struct CandidatePbrAdapterInfo(
+        pub(super) Arc<Mutex<Option<bevy::render::renderer::RenderAdapterInfo>>>,
     );
 
     fn capture_candidate_pbr_readback(
@@ -5260,18 +5267,12 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                     4,
                     "the pinned Dirt blockstate has four model applications"
                 );
-                assert_eq!(
-                    definition.capabilities.collision,
-                    CollisionShape::FullCube
-                );
+                assert_eq!(definition.capabilities.collision, CollisionShape::FullCube);
                 assert_eq!(
                     definition.capabilities.selection,
                     crate::voxel::SelectionShape::SameAsCollision
                 );
-                assert_eq!(
-                    definition.capabilities.occlusion.full_faces.len(),
-                    6
-                );
+                assert_eq!(definition.capabilities.occlusion.full_faces.len(), 6);
                 assert_eq!(
                     definition.capabilities.mining.drop_item_numeric_ids,
                     vec![15]
@@ -5583,9 +5584,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 .materials
                 .get(block_id)
                 .unwrap_or_else(|| panic!("flower StandardMaterial missing for '{block_id}'"));
-            let material = standard_materials
-                .get(material_handle)
-                .unwrap_or_else(|| panic!("flower StandardMaterial asset missing for '{block_id}'"));
+            let material = standard_materials.get(material_handle).unwrap_or_else(|| {
+                panic!("flower StandardMaterial asset missing for '{block_id}'")
+            });
             assert!(
                 matches!(material.alpha_mode, bevy::prelude::AlphaMode::Mask(_)),
                 "{block_id} must render as alpha-masked cutout"
@@ -5614,9 +5615,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 match pixel[3] {
                     0 => transparent += 1,
                     255 => opaque += 1,
-                    alpha => panic!(
-                        "{block_id} flower alpha mask must be binary, found alpha={alpha}"
-                    ),
+                    alpha => {
+                        panic!("{block_id} flower alpha mask must be binary, found alpha={alpha}")
+                    }
                 }
             }
             assert!(opaque > 0 && transparent > 0);
@@ -5667,9 +5668,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
 
         let dimension = DimensionBounds::new(-64, 320).unwrap();
         let mut chunks = (0..8)
-            .flat_map(|z| {
-                (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap())
-            })
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap()))
             .collect::<Vec<_>>();
         for (block_id, x) in CANDIDATES.into_iter().zip([4_i64, 12_i64]) {
             chunks[0]
@@ -5689,7 +5688,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 crate::terrain::resolve_voxel_material_key(state, face, maps, &config)
             },
         )
-        .expect("unresolved flower descriptors must build through the production crossed-plane mesher");
+        .expect(
+            "unresolved flower descriptors must build through the production crossed-plane mesher",
+        );
         assert_eq!(render.block_count, CANDIDATES.len());
         assert_eq!(render.meshes.len(), CANDIDATES.len());
         for (_chunk_coordinate, material_key, mesh) in render.meshes {
@@ -5703,7 +5704,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             let material = block_materials
                 .materials
                 .get(&material_key)
-                .unwrap_or_else(|| panic!("no procedural flower PBR material for '{material_key}'"));
+                .unwrap_or_else(|| {
+                    panic!("no procedural flower PBR material for '{material_key}'")
+                });
             commands.spawn((
                 Name::new(format!("unresolved-flower-render-{material_key}")),
                 Mesh3d(meshes.add(mesh)),
@@ -5925,10 +5928,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
             .expect("ignored flower GPU review directory must be creatable");
         let oblique_path = evidence_root.join("oblique.rgba");
         let grazing_path = evidence_root.join("grazing.rgba");
-        std::fs::write(&oblique_path, oblique)
-            .expect("oblique flower GPU readback must persist");
-        std::fs::write(&grazing_path, grazing)
-            .expect("grazing flower GPU readback must persist");
+        std::fs::write(&oblique_path, oblique).expect("oblique flower GPU readback must persist");
+        std::fs::write(&grazing_path, grazing).expect("grazing flower GPU readback must persist");
         let supplement_bytes = std::fs::read(project_root.join("data/voxel_block_candidates.json"))
             .expect("flower supplement bytes must remain readable");
         let material_bytes = std::fs::read(project_root.join("data/blocks.json"))
@@ -5997,11 +5998,422 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         std::fs::write(
             evidence_root.join("pending-review.json"),
             serde_json::to_vec_pretty(&manifest)
-                .expect("flower GPU review manifest must serialize")
+                .expect("flower GPU review manifest must serialize"),
         )
         .expect("flower GPU review manifest must persist");
     }
 
+    fn setup_rgba16_source_pbr_scene(
+        mut commands: Commands,
+        config: Res<crate::config::RuntimeConfig>,
+        block_materials: Res<crate::blocks::BlockMaterials>,
+        mut standard_materials: ResMut<Assets<StandardMaterial>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut images: ResMut<Assets<Image>>,
+        mut readbacks: ResMut<CandidatePbrReadbackState>,
+    ) {
+        if readbacks.scene_ready || !block_materials.is_ready() {
+            return;
+        }
+
+        const FIXTURE_ID: &str = "rgba16_fixture";
+        assert!(
+            block_materials.failures.is_empty(),
+            "RGBA16 source material load failures: {:?}",
+            block_materials.failures
+        );
+        assert_eq!(config.blocks.blocks.len(), 1);
+        assert_eq!(block_materials.materials.len(), 1);
+
+        let material_handle = block_materials
+            .materials
+            .get(FIXTURE_ID)
+            .expect("production source loader must create the RGBA16 fixture StandardMaterial");
+        let material = standard_materials
+            .get(material_handle)
+            .expect("RGBA16 fixture StandardMaterial must be available");
+
+        let albedo_handle = material
+            .base_color_texture
+            .as_ref()
+            .expect("RGBA16 albedo must remain bound to StandardMaterial");
+        let albedo = images
+            .get(albedo_handle)
+            .expect("quantized RGBA16 albedo image must be resident");
+        assert_eq!(
+            albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(albedo.texture_descriptor.size.width, 64);
+        assert_eq!(albedo.texture_descriptor.size.height, 64);
+        assert_eq!(albedo.texture_descriptor.mip_level_count, 7);
+        let albedo_data = albedo
+            .data
+            .as_deref()
+            .expect("albedo mip chain must retain CPU data");
+        assert!(albedo_data.len() > 64 * 64 * 4);
+
+        let normal_handle = material
+            .normal_map_texture
+            .as_ref()
+            .expect("RGBA16 normal source must produce a normal texture");
+        let normal = images
+            .get(normal_handle)
+            .expect("decoded normal image must be resident");
+        assert_eq!(normal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(normal.texture_descriptor.mip_level_count, 7);
+
+        let depth_handle = material
+            .depth_map
+            .as_ref()
+            .expect("normal-alpha height must produce a depth texture");
+        let depth = images
+            .get(depth_handle)
+            .expect("decoded depth image must be resident");
+        assert_eq!(depth.texture_descriptor.format, TextureFormat::R8Unorm);
+        assert_eq!(depth.texture_descriptor.mip_level_count, 1);
+
+        let metal_handle = material
+            .metallic_roughness_texture
+            .as_ref()
+            .expect("RGBA16 specular source must produce metallic/roughness");
+        let metal = images
+            .get(metal_handle)
+            .expect("decoded metallic/roughness image must be resident");
+        assert_eq!(metal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(metal.texture_descriptor.mip_level_count, 7);
+        assert!(
+            material.emissive_texture.is_some(),
+            "non-zero specular blue must preserve emissive data"
+        );
+
+        let mut registry = fixture_registry();
+        let stone_id = NamespacedId::parse("minecraft:stone").unwrap();
+        let mut capabilities = registry
+            .definition(&stone_id)
+            .expect("full-cube fixture template must exist")
+            .capabilities
+            .clone();
+        capabilities.model.default_texture = Some(FaceTextureMaps {
+            albedo: Some("textures/block/rgba16_fixture_albedo.png".to_owned()),
+            normal: Some("textures/block/rgba16_fixture_normal.png".to_owned()),
+            specular: Some("textures/block/rgba16_fixture_specular.png".to_owned()),
+            ..default()
+        });
+        registry.register(BlockStateDefinition {
+            block_id: NamespacedId::parse("test:rgba16_fixture").unwrap(),
+            properties: BTreeMap::new(),
+            capabilities,
+        }).expect("test-only RGBA16 render descriptor must register in its disposable fixture registry");
+
+        let dimension = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap()))
+            .collect::<Vec<_>>();
+        chunks[0]
+            .set_block_state_registered(
+                BlockPosition { x: 8, y: 0, z: 8 },
+                BlockStateKey::simple("test:rgba16_fixture").unwrap(),
+                &registry,
+            )
+            .unwrap();
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let render = build_voxel_region_render_only(
+            &region,
+            &registry,
+            DVec3::ZERO,
+            |_state, _face, _maps| Ok(FIXTURE_ID.to_owned()),
+        )
+        .expect("synthetic RGBA16 fixture must pass production voxel mesh construction");
+        assert_eq!(render.block_count, 1);
+        assert_eq!(render.visible_face_count, 6);
+        assert_eq!(render.meshes.len(), 1);
+        for (_chunk, material_key, mesh) in render.meshes {
+            assert_eq!(material_key, FIXTURE_ID);
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+            commands.spawn((
+                Name::new("rgba16-source-pbr-offscreen-fixture"),
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material_handle.clone()),
+                Transform::default(),
+                Visibility::Visible,
+            ));
+        }
+
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 32_000.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(-5.0, 8.0, 15.0).looking_at(Vec3::new(8.5, 0.5, 8.5), Vec3::Y),
+        ));
+
+        let mut targets = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let mut target = Image::new_target_texture(
+                TARGET_EDGE,
+                TARGET_EDGE,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            );
+            target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            targets.push(images.add(target));
+        }
+        let transforms = [
+            Transform::from_translation(Vec3::new(11.0, 7.0, 16.0))
+                .looking_at(Vec3::new(8.5, 0.5, 8.5), Vec3::Y),
+            Transform::from_translation(Vec3::new(8.0, 1.5, 15.0))
+                .looking_at(Vec3::new(8.5, 0.5, 8.5), Vec3::Y),
+        ];
+        let mut entities = Vec::with_capacity(2);
+        for (target, transform) in targets.into_iter().zip(transforms) {
+            commands.spawn((
+                Camera3d::default(),
+                bevy::camera::Exposure::SUNLIGHT,
+                Camera {
+                    clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
+                    ..default()
+                },
+                RenderTarget::Image(target.clone().into()),
+                Projection::Orthographic(OrthographicProjection {
+                    scale: 4.0 / TARGET_EDGE as f32,
+                    ..OrthographicProjection::default_3d()
+                }),
+                Msaa::Off,
+                bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
+                bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+                transform,
+            ));
+            entities.push(commands.spawn(Readback::texture(target)).id());
+        }
+        readbacks.entities = Some([entities[0], entities[1]]);
+        readbacks.scene_ready = true;
+    }
+
+    fn finish_rgba16_source_pbr_readback(
+        readbacks: Res<CandidatePbrReadbackState>,
+        phase_frames: Res<CandidatePbrPhaseFrames>,
+        mut exit: MessageWriter<AppExit>,
+        mut frames: Local<u32>,
+    ) {
+        *frames += 1;
+        let readback_ready = readbacks.scene_ready
+            && readbacks
+                .data
+                .lock()
+                .expect("RGBA16 readback mutex poisoned")
+                .iter()
+                .all(Option::is_some);
+        let phase_ready = phase_frames
+            .0
+            .lock()
+            .expect("RGBA16 phase diagnostics mutex poisoned")
+            .iter()
+            .any(|frame| {
+                frame.visible_material_instances >= 1
+                    && frame.visible_prepared_materials >= 1
+                    && frame.visible_material_bind_groups >= 1
+                    && frame.ready_pipelines > 0
+                    && frame.failed_pipelines == 0
+                    && frame.queued_pipelines == 0
+                    && frame.creating_pipelines == 0
+            });
+        if (readback_ready && phase_ready) || *frames >= 240 {
+            exit.write(AppExit::Success);
+        }
+    }
+
+    #[test]
+    fn rgba16_source_pbr_material_renders_offscreen_after_production_ingestion() {
+        use std::path::PathBuf;
+
+        use bevy::{
+            app::ScheduleRunnerPlugin,
+            asset::{AssetMode, AssetPlugin},
+            window::{ExitCondition, WindowPlugin},
+        };
+
+        const EDGE: u32 = 64;
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root
+            .join("target")
+            .join(format!("rgba16-source-pbr-{}", std::process::id()));
+        let block_root = assets_root.join("textures").join("block");
+        std::fs::create_dir_all(&block_root)
+            .expect("ignored RGBA16 fixture directory must be creatable");
+
+        let albedo =
+            image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_fn(EDGE, EDGE, |x, y| {
+                let r = (x * u32::from(u16::MAX) / (EDGE - 1)) as u16;
+                let g = (y * u32::from(u16::MAX) / (EDGE - 1)) as u16;
+                let b = ((x + y) * u32::from(u16::MAX) / (2 * (EDGE - 1))) as u16;
+                image::Rgba([r, g, b, u16::MAX])
+            });
+        let normal =
+            image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_fn(EDGE, EDGE, |x, y| {
+                let height = ((x + y) * u32::from(u16::MAX) / (2 * (EDGE - 1))) as u16;
+                image::Rgba([32_768, 32_768, u16::MAX, height])
+            });
+        let specular =
+            image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_fn(EDGE, EDGE, |x, y| {
+                let smoothness = (x * u32::from(u16::MAX) / (EDGE - 1)) as u16;
+                let metalness = (y * u32::from(u16::MAX) / (EDGE - 1)) as u16;
+                let emission = ((x + y) * u32::from(u16::MAX) / (2 * (EDGE - 1))) as u16;
+                image::Rgba([smoothness, metalness, emission, u16::MAX])
+            });
+        image::DynamicImage::ImageRgba16(albedo)
+            .save(block_root.join("rgba16_fixture_albedo.png"))
+            .expect("synthetic RGBA16 albedo PNG must save");
+        image::DynamicImage::ImageRgba16(normal)
+            .save(block_root.join("rgba16_fixture_normal.png"))
+            .expect("synthetic RGBA16 normal PNG must save");
+        image::DynamicImage::ImageRgba16(specular)
+            .save(block_root.join("rgba16_fixture_specular.png"))
+            .expect("synthetic RGBA16 specular PNG must save");
+
+        let mut config = crate::config::RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project runtime config must load before RGBA16 source material fixture");
+        let mut definition = config
+            .blocks
+            .blocks
+            .get("dirt")
+            .expect("Dirt texture settings provide a source-backed oldPBR template")
+            .clone();
+        definition.textures.albedo = "textures/block/rgba16_fixture_albedo.png".to_owned();
+        definition.textures.normal = Some("textures/block/rgba16_fixture_normal.png".to_owned());
+        definition.textures.specular =
+            Some("textures/block/rgba16_fixture_specular.png".to_owned());
+        definition.textures.occlusion = None;
+        definition.textures.face_variants.clear();
+        definition.textures.alpha_cutoff = None;
+        definition.textures.procedural_alpha_shape = None;
+        definition.textures.pbr_format = crate::config::PbrTextureFormat::OldPbr;
+        config.blocks.blocks.clear();
+        config
+            .blocks
+            .blocks
+            .insert("rgba16_fixture".to_owned(), definition);
+        config.blocks.selection_order = vec!["rgba16_fixture".to_owned()];
+
+        let readback_data = Arc::new(Mutex::new([None, None]));
+        let phase_frames = Arc::new(Mutex::new(Vec::new()));
+        let adapter_capture = Arc::new(Mutex::new(None));
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets_root.to_string_lossy().into_owned(),
+                    mode: AssetMode::Unprocessed,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    debug_flags:
+                        bevy::render::RenderDebugFlags::ALLOW_COPIES_FROM_INDIRECT_PARAMETERS,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>(),
+        );
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
+        app.insert_resource(config)
+            .insert_resource(CandidatePbrReadbackState {
+                data: readback_data.clone(),
+                ..default()
+            })
+            .insert_resource(CandidatePbrPhaseFrames(phase_frames.clone()))
+            .add_observer(capture_candidate_pbr_readback)
+            .add_systems(
+                Update,
+                (
+                    crate::blocks::complete_texture_loads,
+                    setup_rgba16_source_pbr_scene,
+                    finish_rgba16_source_pbr_readback,
+                )
+                    .chain(),
+            );
+
+        let render_app = app
+            .get_sub_app_mut(bevy::render::RenderApp)
+            .expect("DefaultPlugins must install Bevy RenderApp");
+        render_app
+            .insert_resource(VoxelGpuOpaquePhaseDiagnostics(phase_frames.clone()))
+            .insert_resource(CandidatePbrAdapterInfo(adapter_capture.clone()))
+            .add_systems(
+                bevy::render::Render,
+                capture_voxel_opaque_phase_diagnostics
+                    .after(bevy::render::RenderSystems::Prepare)
+                    .before(bevy::render::RenderSystems::Render),
+            );
+        crate::blocks::register_block_material_texture_loading(&mut app);
+        assert!(
+            matches!(app.run(), AppExit::Success),
+            "RGBA16 PBR offscreen app must exit through its readback watchdog"
+        );
+
+        let captures = readback_data
+            .lock()
+            .expect("RGBA16 readback mutex poisoned")
+            .clone();
+        let oblique = captures[0]
+            .as_ref()
+            .expect("oblique RGBA16 PBR view must read back");
+        let grazing = captures[1]
+            .as_ref()
+            .expect("grazing RGBA16 PBR view must read back");
+        let phase = phase_frames
+            .lock()
+            .expect("RGBA16 phase diagnostics mutex poisoned")
+            .iter()
+            .copied()
+            .max_by_key(|frame| frame.visible_prepared_materials)
+            .expect("RGBA16 source material must reach the GPU opaque phase");
+        assert!(phase.visible_material_instances >= 1);
+        assert!(phase.visible_prepared_materials >= 1);
+        assert!(phase.visible_material_bind_groups >= 1);
+        assert!(phase.ready_pipelines > 0);
+        assert_eq!(phase.failed_pipelines, 0);
+        assert_eq!(phase.queued_pipelines, 0);
+        assert_eq!(phase.creating_pipelines, 0);
+        assert!(
+            adapter_capture
+                .lock()
+                .expect("RGBA16 adapter mutex poisoned")
+                .is_some()
+        );
+
+        for (view, capture) in [("oblique", oblique), ("grazing", grazing)] {
+            let (covered, colors) = candidate_pbr_crop_statistics(
+                capture,
+                [TARGET_EDGE as usize / 2, TARGET_EDGE as usize / 2],
+            );
+            assert!(
+                covered > 24,
+                "{view} RGBA16 material view should cover the center crop, found {covered} pixels"
+            );
+            assert!(
+                colors > 4,
+                "{view} RGBA16 material view should preserve authored variation, found {colors} colors"
+            );
+        }
+
+        std::fs::write(assets_root.join("oblique.rgba"), oblique)
+            .expect("oblique GPU evidence must persist under ignored target/");
+        std::fs::write(assets_root.join("grazing.rgba"), grazing)
+            .expect("grazing GPU evidence must persist under ignored target/");
+    }
     #[test]
     fn candidate_production_pbr_materials_render_offscreen_with_compiled_textures() {
         use std::path::PathBuf;
@@ -6236,8 +6648,9 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         {
             let filename = format!("{view_id}.rgba");
             let artifact_path = dirt_evidence_root.join(&filename);
-            fs::write(&artifact_path, capture)
-                .unwrap_or_else(|error| panic!("could not persist Dirt {view_id} readback: {error}"));
+            fs::write(&artifact_path, capture).unwrap_or_else(|error| {
+                panic!("could not persist Dirt {view_id} readback: {error}")
+            });
             assert_eq!(
                 artifact_path.metadata().unwrap().len(),
                 capture.len() as u64,
@@ -6317,7 +6730,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         fs::write(
             dirt_evidence_root.join("pending-review.json"),
             serde_json::to_vec_pretty(&dirt_review_manifest)
-                .expect("Dirt pending-review manifest must serialize")
+                .expect("Dirt pending-review manifest must serialize"),
         )
         .expect("Dirt pending-review manifest must persist");
     }
@@ -6438,7 +6851,10 @@ pub(super) fn build_voxel_partial_collision_products(
         terrain_origin_absolute,
     )?;
     if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
-        return Err("requested partial-collider source chunk is unloaded in the captured owner epoch".to_owned());
+        return Err(
+            "requested partial-collider source chunk is unloaded in the captured owner epoch"
+                .to_owned(),
+        );
     }
     let shapes = build_voxel_partial_collision_shapes_internal(
         region,
@@ -6500,7 +6916,6 @@ mod partial_collision_shape_tests {
         );
     }
 }
-
 
 #[cfg(test)]
 struct OfficialGraniteFixtureModel {
@@ -6648,7 +7063,9 @@ fn build_official_granite_fixture_model(
 
     for _ in 0..8 {
         if !visited.insert(current.clone()) {
-            return Err(format!("official Granite model graph contains a parent cycle at {current}"));
+            return Err(format!(
+                "official Granite model graph contains a parent cycle at {current}"
+            ));
         }
         let source = resources
             .get(current.as_str())
@@ -6657,12 +7074,17 @@ fn build_official_granite_fixture_model(
             .map_err(|error| format!("official Granite model {current} is invalid: {error}"))?;
         parent_chain.push(current.clone());
 
-        if let Some(texture_map) = document.get("textures").and_then(serde_json::Value::as_object) {
+        if let Some(texture_map) = document
+            .get("textures")
+            .and_then(serde_json::Value::as_object)
+        {
             for (role, value) in texture_map {
-                let value = value
-                    .as_str()
-                    .ok_or_else(|| format!("official Granite texture role {role} is not a string"))?;
-                textures.entry(role.clone()).or_insert_with(|| value.to_owned());
+                let value = value.as_str().ok_or_else(|| {
+                    format!("official Granite texture role {role} is not a string")
+                })?;
+                textures
+                    .entry(role.clone())
+                    .or_insert_with(|| value.to_owned());
             }
         }
         if elements.is_none() {
@@ -6691,7 +7113,9 @@ fn build_official_granite_fixture_model(
             .zip(expected_chain)
             .any(|(actual, expected)| actual.as_str() != expected)
     {
-        return Err(format!("official Granite parent closure differs: {parent_chain:?}"));
+        return Err(format!(
+            "official Granite parent closure differs: {parent_chain:?}"
+        ));
     }
 
     let resolve_texture = |reference: &str| -> Result<String, String> {
@@ -6705,7 +7129,9 @@ fn build_official_granite_fixture_model(
                 .cloned()
                 .ok_or_else(|| format!("official Granite texture alias #{alias} is unresolved"))?;
         }
-        Err(format!("official Granite texture alias cycle begins at {reference}"))
+        Err(format!(
+            "official Granite texture alias cycle begins at {reference}"
+        ))
     };
 
     let texture_id = resolve_texture(
@@ -6714,7 +7140,9 @@ fn build_official_granite_fixture_model(
             .ok_or_else(|| "official Granite cube_all parent has no #all texture".to_owned())?,
     )?;
     if texture_id != "minecraft:block/granite" {
-        return Err(format!("official Granite leaf resolved unexpected texture {texture_id}"));
+        return Err(format!(
+            "official Granite leaf resolved unexpected texture {texture_id}"
+        ));
     }
     for role in ["particle", "down", "up", "north", "east", "south", "west"] {
         let resolved = resolve_texture(
@@ -6723,7 +7151,9 @@ fn build_official_granite_fixture_model(
                 .ok_or_else(|| format!("official Granite cube_all parent has no {role} role"))?,
         )?;
         if resolved != texture_id {
-            return Err(format!("official Granite {role} texture resolves to {resolved}"));
+            return Err(format!(
+                "official Granite {role} texture resolves to {resolved}"
+            ));
         }
     }
 
@@ -6765,13 +7195,23 @@ fn build_official_granite_fixture_model(
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| format!("official Granite {face} face has no texture alias"))?;
         if resolve_texture(face_texture)? != texture_id {
-            return Err(format!("official Granite {face} face does not resolve to #all"));
+            return Err(format!(
+                "official Granite {face} face does not resolve to #all"
+            ));
         }
-        if descriptor.get("cullface").and_then(serde_json::Value::as_str) != Some(face) {
-            return Err(format!("official Granite {face} face has an unexpected cullface"));
+        if descriptor
+            .get("cullface")
+            .and_then(serde_json::Value::as_str)
+            != Some(face)
+        {
+            return Err(format!(
+                "official Granite {face} face has an unexpected cullface"
+            ));
         }
         if descriptor.contains_key("uv") {
-            return Err(format!("official Granite {face} face unexpectedly overrides default UVs"));
+            return Err(format!(
+                "official Granite {face} face unexpectedly overrides default UVs"
+            ));
         }
     }
 
@@ -6790,7 +7230,6 @@ fn build_official_granite_fixture_model(
         },
     })
 }
-
 
 #[cfg(test)]
 mod official_granite_fixture_tests {
@@ -6970,7 +7409,11 @@ mod official_granite_fixture_tests {
         }
     }
 
-    fn registered_custom_model_fixture() -> (BlockStateRegistry, MinecraftModelAssetCatalog, MinecraftModelFixtureDirectory) {
+    fn registered_custom_model_fixture() -> (
+        BlockStateRegistry,
+        MinecraftModelAssetCatalog,
+        MinecraftModelFixtureDirectory,
+    ) {
         let directory = MinecraftModelFixtureDirectory::new();
         let assets = directory.0.join("assets");
         let data = directory.0.join("data");
@@ -7071,11 +7514,9 @@ mod official_granite_fixture_tests {
         let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let owner = captured_owner(&region, &registry, 21, 0, BTreeSet::new());
         let epoch = owner.read_epoch().unwrap();
-        let revision = super::super::voxel_state_cache::voxel_product_owner_revision(
-            &epoch,
-            DVec3::ZERO,
-        )
-        .unwrap();
+        let revision =
+            super::super::voxel_state_cache::voxel_product_owner_revision(&epoch, DVec3::ZERO)
+                .unwrap();
         let render = build_voxel_region_products_with_models(
             &region,
             &registry,
@@ -7127,11 +7568,9 @@ mod official_granite_fixture_tests {
         let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let owner = captured_owner(&region, &registry, 19, 3, BTreeSet::new());
         let epoch = owner.read_epoch().unwrap();
-        let revision = super::super::voxel_state_cache::voxel_product_owner_revision(
-            &epoch,
-            DVec3::ZERO,
-        )
-        .unwrap();
+        let revision =
+            super::super::voxel_state_cache::voxel_product_owner_revision(&epoch, DVec3::ZERO)
+                .unwrap();
 
         let render = build_voxel_region_products_with_models(
             &region,
@@ -7161,30 +7600,20 @@ mod official_granite_fixture_tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             source_owners,
-            BTreeSet::from([
-                (top_key, [0, 0]),
-                (top_key, [1, 0]),
-                (edge_key, [1, 0]),
-            ]),
+            BTreeSet::from([(top_key, [0, 0]), (top_key, [1, 0]), (edge_key, [1, 0]),]),
             "custom face batches must remain partitioned by source chunk and namespaced texture"
         );
         assert_eq!(render.visible_face_count, 3);
         assert!(render.collider_shapes.is_empty());
         assert_eq!(render.product_identities.len(), 64);
 
-        let unloaded_epoch = captured_owner_epoch_with_unloaded(
-            &region,
-            &registry,
-            19,
-            3,
-            BTreeSet::from([[1, 0]]),
-        );
-        let unloaded_revision =
-            super::super::voxel_state_cache::voxel_product_owner_revision(
-                &unloaded_epoch,
-                DVec3::ZERO,
-            )
-            .unwrap();
+        let unloaded_epoch =
+            captured_owner_epoch_with_unloaded(&region, &registry, 19, 3, BTreeSet::from([[1, 0]]));
+        let unloaded_revision = super::super::voxel_state_cache::voxel_product_owner_revision(
+            &unloaded_epoch,
+            DVec3::ZERO,
+        )
+        .unwrap();
         let rebuilt = build_voxel_region_products_with_models(
             &region,
             &registry,
@@ -7260,7 +7689,10 @@ mod official_granite_fixture_tests {
         );
         assert!(definition.capabilities.model.face_textures.is_empty());
         assert!(definition.capabilities.model.face_uv.is_empty());
-        assert_eq!(definition.capabilities.render_class, crate::voxel::RenderClass::Opaque);
+        assert_eq!(
+            definition.capabilities.render_class,
+            crate::voxel::RenderClass::Opaque
+        );
         assert!(matches!(
             &definition.capabilities.collision,
             crate::voxel::CollisionShape::FullCube
@@ -7283,10 +7715,7 @@ mod official_granite_fixture_tests {
             definition.capabilities.model.geometry,
             source.model.geometry
         );
-        assert_eq!(
-            definition.capabilities.model.culling,
-            source.model.culling
-        );
+        assert_eq!(definition.capabilities.model.culling, source.model.culling);
 
         let granite = BlockStateKey::simple("minecraft:granite").unwrap();
         let mut registry = BlockStateRegistry::new();
@@ -7308,20 +7737,11 @@ mod official_granite_fixture_tests {
 
         let region = granite_boundary_region(&registry);
         let origin = DVec3::ZERO;
-        let owner = captured_owner(
-            &region,
-            &registry,
-            19,
-            3,
-            BTreeSet::new(),
-        );
+        let owner = captured_owner(&region, &registry, 19, 3, BTreeSet::new());
         let owner_epoch = owner.read_epoch().unwrap();
         let owner_revision =
-            super::super::voxel_state_cache::voxel_product_owner_revision(
-                &owner_epoch,
-                origin,
-            )
-            .unwrap();
+            super::super::voxel_state_cache::voxel_product_owner_revision(&owner_epoch, origin)
+                .unwrap();
         let render = build_voxel_region_products(
             &region,
             &registry,
@@ -7361,7 +7781,10 @@ mod official_granite_fixture_tests {
         assert_eq!(collision.meshes.len(), 3);
         assert_eq!(render.product_identities, collision.product_identities);
         assert_eq!(render.product_identities, partial.product_identities);
-        assert!(partial.shapes.is_empty(), "Granite has no partial collision boxes");
+        assert!(
+            partial.shapes.is_empty(),
+            "Granite has no partial collision boxes"
+        );
         assert_eq!(render.product_identities.len(), 64);
 
         let render_vertices = render
@@ -7402,15 +7825,30 @@ mod official_granite_fixture_tests {
         // while the installed per-chunk key contains only geometry-relevant owner inputs.
         assert_eq!(owner_revision.owner_epoch_sequence, 0);
         assert_eq!(owner_revision.edit_ledger_revision, 3);
-        assert_eq!(geometry_owner.shape_table_revision, owner_revision.shape_table_revision);
-        assert_eq!(geometry_owner.registry_fingerprint, owner_revision.registry_fingerprint);
-        assert_eq!(geometry_owner.terrain_origin_absolute_bits, [0.0_f64.to_bits(); 3]);
+        assert_eq!(
+            geometry_owner.shape_table_revision,
+            owner_revision.shape_table_revision
+        );
+        assert_eq!(
+            geometry_owner.registry_fingerprint,
+            owner_revision.registry_fingerprint
+        );
+        assert_eq!(
+            geometry_owner.terrain_origin_absolute_bits,
+            [0.0_f64.to_bits(); 3]
+        );
         assert_eq!(first.source_region.terrain_coord, [0, 0]);
         assert_eq!(first.source_region.source_chunk_origin, [0, 0]);
         assert_eq!(first.source_region.source_chunk_grid_dimensions, [8, 8]);
         assert_eq!(first.source_region.source_chunk_block_dimensions, [16, 16]);
-        assert_eq!(first.source_region.source_region_block_dimensions, [128, 128]);
-        assert_eq!(first.source_region.dimension_bounds, DimensionBounds::new(-64, 320).unwrap());
+        assert_eq!(
+            first.source_region.source_region_block_dimensions,
+            [128, 128]
+        );
+        assert_eq!(
+            first.source_region.dimension_bounds,
+            DimensionBounds::new(-64, 320).unwrap()
+        );
         assert_eq!(first.source_region.owned_chunk_count, 64);
         assert_eq!(first.cardinal_neighbors[0].chunk_coord, [-1, 0]);
         assert_eq!(
@@ -7486,13 +7924,8 @@ mod official_granite_fixture_tests {
 
         // Owner availability overrides stale bytes still present in the region: the loaded
         // left chunk must expose its east face until the neighbour is republished as loaded.
-        let unloaded_owner_epoch = captured_owner_epoch_with_unloaded(
-            &region,
-            &registry,
-            19,
-            3,
-            BTreeSet::from([[1, 0]]),
-        );
+        let unloaded_owner_epoch =
+            captured_owner_epoch_with_unloaded(&region, &registry, 19, 3, BTreeSet::from([[1, 0]]));
         let unloaded_owner_revision =
             super::super::voxel_state_cache::voxel_product_owner_revision(
                 &unloaded_owner_epoch,
@@ -7536,10 +7969,7 @@ mod official_granite_fixture_tests {
                 .len(),
             24
         );
-        assert_eq!(
-            unloaded_collision.meshes[&[0, 0]].count_vertices(),
-            24
-        );
+        assert_eq!(unloaded_collision.meshes[&[0, 0]].count_vertices(), 24);
         assert!(unloaded_partial.shapes.is_empty());
         assert_eq!(
             unloaded_render.product_identities,
@@ -7554,10 +7984,7 @@ mod official_granite_fixture_tests {
             unloaded_identity.cardinal_neighbors[1].source,
             super::super::voxel_state_cache::VoxelNeighborChunkSource::Unavailable
         );
-        assert_eq!(
-            unloaded_identity.cardinal_neighbors[1].chunk_revision,
-            None
-        );
+        assert_eq!(unloaded_identity.cardinal_neighbors[1].chunk_revision, None);
         assert!(
             super::super::voxel_state_cache::voxel_chunk_product_identity_matches_epoch(
                 unloaded_identity,
@@ -7630,21 +8057,22 @@ mod official_granite_fixture_tests {
         assert_eq!(changed_owner_epoch.owner_epoch_sequence(), 1);
         assert_eq!(changed_owner_epoch.edit_ledger_revision(), 3);
         let changed_region = changed_owner_epoch.region().clone();
-        let changed_owner_revision =
-            super::super::voxel_state_cache::voxel_product_owner_revision(
-                &changed_owner_epoch,
-                origin,
-            )
-            .unwrap();
-        let changed_identities =
-            super::super::voxel_state_cache::build_voxel_product_identities(
-                &changed_region,
-                None,
-                Some(&changed_owner_revision),
-            )
-            .unwrap();
+        let changed_owner_revision = super::super::voxel_state_cache::voxel_product_owner_revision(
+            &changed_owner_epoch,
+            origin,
+        )
+        .unwrap();
+        let changed_identities = super::super::voxel_state_cache::build_voxel_product_identities(
+            &changed_region,
+            None,
+            Some(&changed_owner_revision),
+        )
+        .unwrap();
         let changed_first = &changed_identities[&[0, 0]];
-        assert_eq!(changed_first.source_chunk_revision, first.source_chunk_revision);
+        assert_eq!(
+            changed_first.source_chunk_revision,
+            first.source_chunk_revision
+        );
         assert_eq!(changed_first.cardinal_neighbors[1].chunk_revision, Some(2));
         assert_ne!(changed_first, first);
         assert!(
@@ -7684,8 +8112,7 @@ mod official_granite_fixture_tests {
         // The owner allows equal revisions, so the content fingerprint must detect the new
         // payload even though the local revision counter is unchanged.
         same_revision_wire["chunk_revision"] = serde_json::json!(changed_neighbor_revision);
-        let same_revision_neighbor =
-            serde_json::from_value(same_revision_wire).unwrap();
+        let same_revision_neighbor = serde_json::from_value(same_revision_wire).unwrap();
         let same_revision_epoch = owner.publish_chunk(same_revision_neighbor, 20).unwrap();
         let same_revision_region = same_revision_epoch.region().clone();
         let same_revision_owner_revision =
@@ -7735,7 +8162,11 @@ mod official_granite_fixture_tests {
         let mut unrelated_chunk = changed_region.source_chunk([7, 7]).unwrap().clone();
         unrelated_chunk
             .set_block_state_registered(
-                crate::voxel::BlockPosition { x: 113, y: 0, z: 113 },
+                crate::voxel::BlockPosition {
+                    x: 113,
+                    y: 0,
+                    z: 113,
+                },
                 granite.clone(),
                 &registry,
             )
@@ -7750,17 +8181,20 @@ mod official_granite_fixture_tests {
             )
             .unwrap();
         assert_ne!(
-            unrelated_owner_revision.source_region.owned_chunk_content_fingerprint,
-            same_revision_owner_revision.source_region.owned_chunk_content_fingerprint,
+            unrelated_owner_revision
+                .source_region
+                .owned_chunk_content_fingerprint,
+            same_revision_owner_revision
+                .source_region
+                .owned_chunk_content_fingerprint,
             "the strict builder snapshot fingerprint still detects the unrelated owned edit"
         );
-        let unrelated_identities =
-            super::super::voxel_state_cache::build_voxel_product_identities(
-                &unrelated_region,
-                Some([0, 0]),
-                Some(&unrelated_owner_revision),
-            )
-            .unwrap();
+        let unrelated_identities = super::super::voxel_state_cache::build_voxel_product_identities(
+            &unrelated_region,
+            Some([0, 0]),
+            Some(&unrelated_owner_revision),
+        )
+        .unwrap();
         let unchanged_first = &unrelated_identities[&[0, 0]];
         assert_eq!(unchanged_first, same_revision_first);
         assert!(
@@ -7787,6 +8221,799 @@ mod official_granite_fixture_tests {
         assert!(
             matches!(stale_region, Err(error) if error.contains("region")),
             "a builder must reject an owned source-region revision that differs from its captured owner epoch"
+        );
+    }
+}
+
+#[cfg(test)]
+mod owner_map_source_pbr_gpu_tests {
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        path::PathBuf,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use bevy::{
+        app::{AppExit, ScheduleRunnerPlugin},
+        asset::{AssetMode, AssetPlugin},
+        camera::{ClearColorConfig, RenderTarget},
+        prelude::*,
+        render::{
+            gpu_readback::{Readback, ReadbackComplete},
+            render_resource::{TextureFormat, TextureUsages},
+        },
+        window::{ExitCondition, WindowPlugin},
+    };
+
+    use super::tests::{
+        CandidatePbrAdapterInfo, VoxelGpuOpaquePhaseDiagnostics, VoxelGpuOpaquePhaseFrame,
+        capture_voxel_opaque_phase_diagnostics,
+    };
+
+    const OWNER_EDGE: u32 = 512;
+    const OWNER_MATERIAL_KEYS: [&str; 5] = [
+        "oak_log::side",
+        "oak_log::top",
+        "oak_planks",
+        "sponge",
+        "wet_sponge",
+    ];
+
+    #[derive(Resource, Clone, Default)]
+    struct OwnerMapReadbackState {
+        entity: Option<Entity>,
+        data: Arc<Mutex<Option<Vec<u8>>>>,
+        scene_ready: bool,
+    }
+
+    #[derive(Resource, Clone)]
+    struct OwnerMapPhaseFrames(Arc<Mutex<Vec<VoxelGpuOpaquePhaseFrame>>>);
+    fn capture_owner_map_readback(
+        event: On<ReadbackComplete>,
+        readbacks: Res<OwnerMapReadbackState>,
+    ) {
+        if readbacks.entity == Some(event.entity) {
+            *readbacks
+                .data
+                .lock()
+                .expect("owner-map readback mutex poisoned") = Some(event.data.clone());
+        }
+    }
+
+    fn owner_map_material_images(
+        key: &str,
+        materials: &BTreeMap<String, Handle<StandardMaterial>>,
+        standard_materials: &Assets<StandardMaterial>,
+        images: &Assets<Image>,
+    ) -> (
+        Handle<Image>,
+        Handle<Image>,
+        Handle<Image>,
+        Handle<Image>,
+        Option<Handle<Image>>,
+    ) {
+        let material_handle = materials
+            .get(key)
+            .unwrap_or_else(|| panic!("production source-PBR loader omitted material '{key}'"));
+        let material = standard_materials
+            .get(material_handle)
+            .unwrap_or_else(|| panic!("StandardMaterial '{key}' is not resident"));
+        let albedo = material
+            .base_color_texture
+            .as_ref()
+            .unwrap_or_else(|| panic!("'{key}' did not bind its owner albedo"));
+        let normal = material
+            .normal_map_texture
+            .as_ref()
+            .unwrap_or_else(|| panic!("'{key}' did not bind owner normal RGB"));
+        let depth = material
+            .depth_map
+            .as_ref()
+            .unwrap_or_else(|| panic!("'{key}' did not bind owner normal-alpha height"));
+        let metallic_roughness = material
+            .metallic_roughness_texture
+            .as_ref()
+            .unwrap_or_else(|| panic!("'{key}' did not bind owner specular R/G"));
+        for (role, handle) in [
+            ("albedo", albedo),
+            ("normal", normal),
+            ("height", depth),
+            ("metallic/roughness", metallic_roughness),
+        ] {
+            assert!(
+                images.get(handle).is_some(),
+                "production {role} image for '{key}' must be resident"
+            );
+        }
+        (
+            albedo.clone(),
+            normal.clone(),
+            depth.clone(),
+            metallic_roughness.clone(),
+            material.emissive_texture.clone(),
+        )
+    }
+
+    fn assert_owner_material_formats(
+        key: &str,
+        handles: (
+            Handle<Image>,
+            Handle<Image>,
+            Handle<Image>,
+            Handle<Image>,
+            Option<Handle<Image>>,
+        ),
+        images: &Assets<Image>,
+        expects_emission: bool,
+    ) {
+        let (albedo_handle, normal_handle, depth_handle, metallic_handle, emissive_handle) =
+            handles;
+        let albedo = images.get(&albedo_handle).unwrap();
+        assert_eq!(
+            albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb,
+            "{key} owner albedo must enter the renderer as an sRGB RGBA8 image"
+        );
+        assert_eq!(
+            albedo.texture_descriptor.size.width, 1024,
+            "{key} owner albedo width changed"
+        );
+        assert_eq!(albedo.texture_descriptor.size.height, 1024);
+        assert_eq!(albedo.texture_descriptor.mip_level_count, 11);
+
+        let normal = images.get(&normal_handle).unwrap();
+        assert_eq!(
+            normal.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm,
+            "{key} normal RGB must stay linear"
+        );
+        assert_eq!(normal.texture_descriptor.mip_level_count, 11);
+
+        let depth = images.get(&depth_handle).unwrap();
+        assert_eq!(depth.texture_descriptor.format, TextureFormat::R8Unorm);
+        assert_eq!(depth.texture_descriptor.mip_level_count, 1);
+
+        let metallic = images.get(&metallic_handle).unwrap();
+        assert_eq!(
+            metallic.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm,
+            "{key} oldPBR specular R/G must stay linear"
+        );
+        assert_eq!(metallic.texture_descriptor.mip_level_count, 11);
+
+        assert_eq!(
+            emissive_handle.is_some(),
+            expects_emission,
+            "{key} emission binding must reflect authored specular blue"
+        );
+        if let Some(emissive_handle) = emissive_handle {
+            let emissive = images.get(&emissive_handle).unwrap();
+            assert_eq!(
+                emissive.texture_descriptor.format,
+                TextureFormat::Rgba8Unorm
+            );
+            assert_eq!(emissive.texture_descriptor.mip_level_count, 11);
+        }
+    }
+
+    fn assert_owner_albedo_codes(
+        key: &str,
+        source_path: &std::path::Path,
+        albedo_handle: &Handle<Image>,
+        images: &Assets<Image>,
+    ) {
+        let source = image::open(source_path)
+            .unwrap_or_else(|error| panic!("could not decode {key} source albedo: {error}"))
+            .to_rgba8()
+            .into_raw();
+        let derived = images
+            .get(albedo_handle)
+            .and_then(|image| image.data.as_deref())
+            .unwrap_or_else(|| panic!("{key} prepared albedo must retain CPU-readable mip data"));
+        assert_eq!(
+            &derived[..source.len()],
+            source.as_slice(),
+            "{key} encoded owner albedo bytes must be quantized without an extra gamma transform"
+        );
+    }
+
+    fn assert_owner_normal_rgb_and_height(
+        key: &str,
+        source_path: &std::path::Path,
+        normal_handle: &Handle<Image>,
+        depth_handle: &Handle<Image>,
+        images: &Assets<Image>,
+    ) -> usize {
+        let source = image::open(source_path)
+            .unwrap_or_else(|error| panic!("could not decode {key} source normal: {error}"))
+            .to_rgba8()
+            .into_raw();
+        let derived = images
+            .get(normal_handle)
+            .and_then(|image| image.data.as_deref())
+            .unwrap_or_else(|| panic!("{key} derived normal must retain CPU-readable pixels"));
+        let depth = images
+            .get(depth_handle)
+            .and_then(|image| image.data.as_deref())
+            .unwrap_or_else(|| panic!("{key} derived height must retain CPU-readable pixels"));
+        let pixel_count = 1024_usize * 1024;
+        let pixel_bytes = pixel_count * 4;
+        assert!(source.len() == pixel_bytes && derived.len() >= pixel_bytes);
+        assert!(depth.len() >= pixel_count);
+        let mut outside_xy_unit_disk = 0_usize;
+        for (index, (source_pixel, derived_pixel)) in source
+            .chunks_exact(4)
+            .zip(derived[..pixel_bytes].chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(
+                &derived_pixel[..3],
+                &source_pixel[..3],
+                "{key} normal RGB must not be force-normalized or channel-rewritten"
+            );
+            assert_eq!(
+                derived_pixel[3], 255,
+                "{key} derived tangent normal alpha must be opaque"
+            );
+            assert_eq!(
+                depth[index],
+                255_u8.saturating_sub(source_pixel[3]),
+                "{key} oldPBR normal alpha must remain the inverted relief-height sample"
+            );
+            let x = f32::from(source_pixel[0]) / 127.5 - 1.0;
+            let y = f32::from(source_pixel[1]) / 127.5 - 1.0;
+            outside_xy_unit_disk += usize::from(x * x + y * y > 1.0);
+        }
+        outside_xy_unit_disk
+    }
+
+    fn assert_owner_specular_channels(
+        key: &str,
+        source_path: &std::path::Path,
+        metallic_handle: &Handle<Image>,
+        emissive_handle: Option<&Handle<Image>>,
+        images: &Assets<Image>,
+        expected_paired_emission_samples: usize,
+    ) {
+        let source = image::open(source_path)
+            .unwrap_or_else(|error| panic!("could not decode {key} source specular: {error}"))
+            .to_rgba8()
+            .into_raw();
+        let metallic = images
+            .get(metallic_handle)
+            .and_then(|image| image.data.as_deref())
+            .unwrap_or_else(|| {
+                panic!("{key} metallic/roughness image must retain CPU-readable pixels")
+            });
+        let emissive = emissive_handle.map(|handle| {
+            images
+                .get(handle)
+                .and_then(|image| image.data.as_deref())
+                .unwrap_or_else(|| panic!("{key} emissive image must retain CPU-readable pixels"))
+        });
+        let pixel_bytes = 1024_usize * 1024 * 4;
+        assert_eq!(source.len(), pixel_bytes);
+        assert!(metallic.len() >= pixel_bytes);
+        if let Some(emissive) = emissive {
+            assert!(emissive.len() >= pixel_bytes);
+        }
+        let mut nonzero_emission_samples = 0_usize;
+        let mut paired_gb_samples = 0_usize;
+        for (index, source_pixel) in source.chunks_exact(4).enumerate() {
+            let offset = index * 4;
+            assert_eq!(
+                metallic[offset + 1],
+                255_u8.saturating_sub(source_pixel[0]),
+                "{key} oldPBR specular red must become inverse perceptual roughness"
+            );
+            assert_eq!(
+                metallic[offset + 2],
+                source_pixel[1],
+                "{key} oldPBR specular green must remain metalness"
+            );
+            assert_eq!(metallic[offset], 255);
+            assert_eq!(metallic[offset + 3], 255);
+            if source_pixel[1] != 0 || source_pixel[2] != 0 {
+                assert_eq!(
+                    source_pixel[1] != 0,
+                    source_pixel[2] != 0,
+                    "{key} paired source metalness/emission samples changed"
+                );
+                paired_gb_samples += 1;
+            }
+            if source_pixel[2] != 0 {
+                nonzero_emission_samples += 1;
+            }
+            if let Some(emissive) = emissive {
+                assert_eq!(
+                    &emissive[offset..offset + 3],
+                    &[source_pixel[2]; 3],
+                    "{key} oldPBR specular blue must remain linear emissive intensity"
+                );
+                assert_eq!(emissive[offset + 3], 255);
+            } else {
+                assert_eq!(
+                    source_pixel[2], 0,
+                    "{key} has authored specular blue but no production emissive image"
+                );
+            }
+        }
+        assert_eq!(
+            paired_gb_samples, expected_paired_emission_samples,
+            "{key} paired green/blue samples differ from the owner-reviewed inventory"
+        );
+        assert_eq!(
+            nonzero_emission_samples, expected_paired_emission_samples,
+            "{key} emission samples differ from the owner-reviewed inventory"
+        );
+    }
+    fn setup_owner_map_pbr_scene(
+        mut commands: Commands,
+        config: Res<crate::config::RuntimeConfig>,
+        block_materials: Res<crate::blocks::BlockMaterials>,
+        standard_materials: Res<Assets<StandardMaterial>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut images: ResMut<Assets<Image>>,
+        mut readbacks: ResMut<OwnerMapReadbackState>,
+    ) {
+        if readbacks.scene_ready || !block_materials.is_ready() {
+            return;
+        }
+
+        assert!(
+            block_materials.failures.is_empty(),
+            "owner-map production material failures: {:?}",
+            block_materials.failures
+        );
+        assert_eq!(
+            config.blocks.blocks.len(),
+            4,
+            "owner-map fixture must contain only Oak Log, Oak Planks, Sponge and its test-only Wet Sponge entry"
+        );
+        for key in OWNER_MATERIAL_KEYS {
+            assert!(
+                block_materials.materials.contains_key(key),
+                "production loader did not create required owner-map material '{key}'"
+            );
+        }
+
+        let side_handles = owner_map_material_images(
+            "oak_log::side",
+            &block_materials.materials,
+            &standard_materials,
+            &images,
+        );
+        let top_handles = owner_map_material_images(
+            "oak_log::top",
+            &block_materials.materials,
+            &standard_materials,
+            &images,
+        );
+        let planks_handles = owner_map_material_images(
+            "oak_planks",
+            &block_materials.materials,
+            &standard_materials,
+            &images,
+        );
+        let sponge_handles = owner_map_material_images(
+            "sponge",
+            &block_materials.materials,
+            &standard_materials,
+            &images,
+        );
+        let wet_handles = owner_map_material_images(
+            "wet_sponge",
+            &block_materials.materials,
+            &standard_materials,
+            &images,
+        );
+
+        assert_owner_material_formats("oak_log::side", side_handles.clone(), &images, false);
+        assert_owner_material_formats("oak_log::top", top_handles.clone(), &images, false);
+        assert_owner_material_formats("oak_planks", planks_handles.clone(), &images, false);
+        assert_owner_material_formats("sponge", sponge_handles.clone(), &images, false);
+        assert_owner_material_formats("wet_sponge", wet_handles.clone(), &images, true);
+
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root.join("assets");
+        let owner_map_inputs = [
+            (
+                "oak_log::side",
+                "oak_log.png",
+                "oak_log_n.png",
+                "oak_log_s.png",
+                &side_handles,
+                0_usize,
+            ),
+            (
+                "oak_log::top",
+                "oak_log_top.png",
+                "oak_log_top_n.png",
+                "oak_log_top_s.png",
+                &top_handles,
+                0_usize,
+            ),
+            (
+                "oak_planks",
+                "oak_planks.png",
+                "oak_planks_n.png",
+                "oak_planks_s.png",
+                &planks_handles,
+                0_usize,
+            ),
+            (
+                "sponge",
+                "sponge.png",
+                "sponge_n.png",
+                "sponge_s.png",
+                &sponge_handles,
+                0_usize,
+            ),
+            (
+                "wet_sponge",
+                "wet_sponge.png",
+                "wet_sponge_n.png",
+                "wet_sponge_s.png",
+                &wet_handles,
+                161_usize,
+            ),
+        ];
+        for (key, albedo, normal, specular, handles, expected_sparse_emission) in owner_map_inputs {
+            assert_owner_albedo_codes(
+                key,
+                &assets_root.join("textures/block").join(albedo),
+                &handles.0,
+                &images,
+            );
+            assert_owner_normal_rgb_and_height(
+                key,
+                &assets_root.join("textures/block").join(normal),
+                &handles.1,
+                &handles.2,
+                &images,
+            );
+            assert_owner_specular_channels(
+                key,
+                &assets_root.join("textures/block").join(specular),
+                &handles.3,
+                handles.4.as_ref(),
+                &images,
+                expected_sparse_emission,
+            );
+        }
+
+        let oak_log_side_outliers = {
+            let source = image::open(assets_root.join("textures/block/oak_log_n.png"))
+                .expect("Oak Log Side source normal must decode")
+                .to_rgba8()
+                .into_raw();
+            let mut outliers = 0_usize;
+            for pixel in source.chunks_exact(4) {
+                let x = f32::from(pixel[0]) / 127.5 - 1.0;
+                let y = f32::from(pixel[1]) / 127.5 - 1.0;
+                outliers += usize::from(x * x + y * y > 1.0);
+            }
+            outliers
+        };
+        let oak_log_side_outlier_ratio = oak_log_side_outliers as f64 / (1024.0_f64 * 1024.0);
+        assert!(
+            (0.16..0.17).contains(&oak_log_side_outlier_ratio),
+            "Oak Log Side source XY anomaly changed: {oak_log_side_outlier_ratio:.6}"
+        );
+        info!(
+            "Owner-map fixture preserved {oak_log_side_outliers} Oak Log Side source XY samples outside the unit disk ({:.3}%)",
+            oak_log_side_outlier_ratio * 100.0
+        );
+
+        let sponge_normal = images.get(&sponge_handles.1).unwrap();
+        let wet_normal = images.get(&wet_handles.1).unwrap();
+        assert_ne!(
+            sponge_handles.1.id(),
+            wet_handles.1.id(),
+            "Sponge and Wet Sponge are distinct owner source files and must not alias"
+        );
+        assert_eq!(
+            sponge_normal.data.as_deref(),
+            wet_normal.data.as_deref(),
+            "Sponge and Wet Sponge normal source pixels are expected to decode identically"
+        );
+        info!(
+            "Owner-map fixture preserved distinct Sponge/Wet Sponge normal handles and identical decoded pixels"
+        );
+        let camera_materials = [
+            (
+                "oak_log::side",
+                block_materials
+                    .materials
+                    .get("oak_log::side")
+                    .unwrap()
+                    .clone(),
+                Vec3::new(-1.4, 0.95, 0.0),
+            ),
+            (
+                "oak_log::top",
+                block_materials
+                    .materials
+                    .get("oak_log::top")
+                    .unwrap()
+                    .clone(),
+                Vec3::new(0.0, 0.95, 0.0),
+            ),
+            (
+                "oak_planks",
+                block_materials.materials.get("oak_planks").unwrap().clone(),
+                Vec3::new(1.4, 0.95, 0.0),
+            ),
+            (
+                "sponge",
+                block_materials.materials.get("sponge").unwrap().clone(),
+                Vec3::new(-0.7, -0.95, 0.0),
+            ),
+            (
+                "wet_sponge",
+                block_materials.materials.get("wet_sponge").unwrap().clone(),
+                Vec3::new(0.7, -0.95, 0.0),
+            ),
+        ];
+        let cube = meshes.add(Mesh::from(Cuboid::new(0.86, 0.86, 0.86)));
+        for (key, material, position) in camera_materials {
+            commands.spawn((
+                Name::new(format!("owner-map-pbr-{key}")),
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(position),
+                Visibility::Visible,
+            ));
+        }
+
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 64_000.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(-5.0, 8.0, 15.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+
+        let mut target =
+            Image::new_target_texture(OWNER_EDGE, OWNER_EDGE, TextureFormat::Rgba8UnormSrgb, None);
+        target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let target_handle = images.add(target);
+        commands.spawn((
+            Camera3d::default(),
+            AmbientLight {
+                color: Color::WHITE,
+                brightness: 100.0,
+                ..default()
+            },
+            bevy::camera::Exposure { ev100: 14.0 },
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
+                ..default()
+            },
+            RenderTarget::Image(target_handle.clone().into()),
+            Projection::Orthographic(OrthographicProjection {
+                scale: 5.0 / OWNER_EDGE as f32,
+                ..OrthographicProjection::default_3d()
+            }),
+            Msaa::Off,
+            bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
+            bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+            Transform::from_translation(Vec3::new(3.5, 2.3, 10.0)).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        let readback_entity = commands.spawn(Readback::texture(target_handle)).id();
+        readbacks.entity = Some(readback_entity);
+        readbacks.scene_ready = true;
+    }
+
+    fn finish_owner_map_readback(
+        readbacks: Res<OwnerMapReadbackState>,
+        phase_frames: Res<OwnerMapPhaseFrames>,
+        mut exit: MessageWriter<AppExit>,
+        mut frames: Local<u32>,
+    ) {
+        *frames += 1;
+        let readback_ready = readbacks.scene_ready
+            && readbacks
+                .data
+                .lock()
+                .expect("owner-map readback mutex poisoned")
+                .is_some();
+        let phase_ready = phase_frames
+            .0
+            .lock()
+            .expect("owner-map phase mutex poisoned")
+            .iter()
+            .any(|frame| {
+                frame.visible_material_instances >= OWNER_MATERIAL_KEYS.len()
+                    && frame.visible_prepared_materials >= OWNER_MATERIAL_KEYS.len()
+                    && frame.visible_material_bind_groups >= OWNER_MATERIAL_KEYS.len()
+                    && frame.ready_pipelines > 0
+                    && frame.failed_pipelines == 0
+                    && frame.queued_pipelines == 0
+                    && frame.creating_pipelines == 0
+            });
+        if (readback_ready && phase_ready) || *frames >= 240 {
+            exit.write(AppExit::Success);
+        }
+    }
+
+    #[test]
+    fn owner_oak_sponge_maps_load_bind_and_render_through_production_source_pbr_path() {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_root = project_root.join("assets");
+        let mut config = crate::config::RuntimeConfig::load(
+            project_root.join("data"),
+            assets_root.clone(),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project runtime config must load before owner-map PBR fixture");
+
+        let mut fixture_blocks = BTreeMap::new();
+        for key in ["oak_log", "oak_planks", "sponge"] {
+            fixture_blocks.insert(
+                key.to_owned(),
+                config
+                    .blocks
+                    .blocks
+                    .get(key)
+                    .unwrap_or_else(|| panic!("project config is missing owner block '{key}'"))
+                    .clone(),
+            );
+        }
+        let mut wet_sponge = fixture_blocks
+            .get("sponge")
+            .expect("Sponge material settings must exist")
+            .clone();
+        wet_sponge.textures.albedo = "textures/block/wet_sponge.png".to_owned();
+        wet_sponge.textures.normal = Some("textures/block/wet_sponge_n.png".to_owned());
+        wet_sponge.textures.specular = Some("textures/block/wet_sponge_s.png".to_owned());
+        wet_sponge.textures.face_variants.clear();
+        fixture_blocks.insert("wet_sponge".to_owned(), wet_sponge);
+        config.blocks.blocks = fixture_blocks;
+        config.blocks.selection_order = vec![
+            "oak_log".to_owned(),
+            "oak_planks".to_owned(),
+            "sponge".to_owned(),
+            "wet_sponge".to_owned(),
+        ];
+
+        let readback_data = Arc::new(Mutex::new(None));
+        let phase_frames = Arc::new(Mutex::new(Vec::new()));
+        let adapter_capture = Arc::new(Mutex::new(None));
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets_root.to_string_lossy().into_owned(),
+                    mode: AssetMode::Unprocessed,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    debug_flags:
+                        bevy::render::RenderDebugFlags::ALLOW_COPIES_FROM_INDIRECT_PARAMETERS,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>(),
+        );
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
+        app.insert_resource(config)
+            .insert_resource(OwnerMapReadbackState {
+                data: readback_data.clone(),
+                ..default()
+            })
+            .insert_resource(OwnerMapPhaseFrames(phase_frames.clone()))
+            .add_observer(capture_owner_map_readback)
+            .add_systems(
+                Update,
+                (
+                    crate::blocks::complete_texture_loads,
+                    setup_owner_map_pbr_scene,
+                    finish_owner_map_readback,
+                )
+                    .chain(),
+            );
+
+        let render_app = app
+            .get_sub_app_mut(bevy::render::RenderApp)
+            .expect("DefaultPlugins must install Bevy RenderApp");
+        render_app
+            .insert_resource(VoxelGpuOpaquePhaseDiagnostics(phase_frames.clone()))
+            .insert_resource(CandidatePbrAdapterInfo(adapter_capture.clone()))
+            .add_systems(
+                bevy::render::Render,
+                capture_voxel_opaque_phase_diagnostics
+                    .after(bevy::render::RenderSystems::Prepare)
+                    .before(bevy::render::RenderSystems::Render),
+            );
+        crate::blocks::register_block_material_texture_loading(&mut app);
+        assert!(
+            matches!(app.run(), AppExit::Success),
+            "owner-map PBR preview app must exit through its readback watchdog"
+        );
+
+        let capture = readback_data
+            .lock()
+            .expect("owner-map readback mutex poisoned")
+            .clone()
+            .expect("owner-map PBR preview must complete its offscreen readback");
+        assert_eq!(capture.len(), OWNER_EDGE as usize * OWNER_EDGE as usize * 4);
+        let phase = phase_frames
+            .lock()
+            .expect("owner-map phase mutex poisoned")
+            .iter()
+            .copied()
+            .max_by_key(|frame| frame.visible_prepared_materials)
+            .expect("owner-map materials must reach the GPU opaque phase");
+        assert!(phase.visible_material_instances >= OWNER_MATERIAL_KEYS.len());
+        assert!(phase.visible_prepared_materials >= OWNER_MATERIAL_KEYS.len());
+        assert!(phase.visible_material_bind_groups >= OWNER_MATERIAL_KEYS.len());
+        assert!(phase.ready_pipelines > 0);
+        assert_eq!(phase.failed_pipelines, 0);
+        assert_eq!(phase.queued_pipelines, 0);
+        assert_eq!(phase.creating_pipelines, 0);
+        let adapter = adapter_capture
+            .lock()
+            .expect("owner-map adapter mutex poisoned")
+            .clone()
+            .expect("owner-map preview must capture the active WGPU adapter");
+        info!(
+            "Owner-map preview adapter: {:?}, backend={:?}, driver={}",
+            adapter.name, adapter.backend, adapter.driver_info
+        );
+
+        let background: [u8; 4] = capture[..4].try_into().unwrap();
+        let mut covered_pixels = 0_usize;
+        let mut distinct_colors = BTreeSet::new();
+        for pixel in capture.chunks_exact(4) {
+            let rgba: [u8; 4] = pixel.try_into().unwrap();
+            if rgba != background && rgba[3] != 0 {
+                covered_pixels += 1;
+                if distinct_colors.len() < 4096 {
+                    distinct_colors.insert(rgba);
+                }
+            }
+        }
+        assert!(
+            covered_pixels > 12_000,
+            "owner map preview should render visible materials, found {covered_pixels} pixels"
+        );
+        assert!(
+            distinct_colors.len() > 64,
+            "owner map preview should retain material detail, found {} colors",
+            distinct_colors.len()
+        );
+
+        let output_root = project_root
+            .join("target")
+            .join(format!("owner-map-source-pbr-{}", std::process::id()));
+        std::fs::create_dir_all(&output_root)
+            .expect("ignored owner-map preview output directory must be creatable");
+        std::fs::write(output_root.join("owner-maps.rgba"), &capture)
+            .expect("owner-map GPU readback bytes must persist under ignored target/");
+        image::RgbaImage::from_raw(OWNER_EDGE, OWNER_EDGE, capture.clone())
+            .expect("owner-map readback must have tightly packed RGBA pixels")
+            .save(output_root.join("owner-maps.png"))
+            .expect("owner-map visual preview must save under ignored target/");
+        std::fs::write(
+            output_root.join("legend.txt"),
+            "Top row left-to-right: Oak Log side, Oak Log top, Oak Planks. Bottom row left-to-right: Sponge, Wet Sponge.\nSynthetic full-cube display geometry only; production AssetServer source-PBR loader and StandardMaterial handles. No candidate registration or source modification.\n",
+        )
+        .expect("owner-map preview legend must persist under ignored target/");
+        info!(
+            "Owner-map PBR offscreen preview passed: {covered_pixels} covered pixels, {} distinct colors, output={}",
+            distinct_colors.len(),
+            output_root.display()
         );
     }
 }

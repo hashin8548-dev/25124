@@ -1,0 +1,51 @@
+{
+  "block_id": "dandelion",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 10,
+  "depth_source": "unavailable",
+  "dimensions": [
+    53,
+    53
+  ],
+  "face": null,
+  "material_id": "dandelion",
+  "normal_compiled": false,
+  "outputs": {
+    "albedo": "albedo.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/dandelion.png",
+    "normal": null,
+    "specular": null
+  },
+  "source_fingerprints": {
+    "albedo": "defe968072225340:18365",
+    "normal": null,
+    "specular": null
+  },
+  "specular_compiled": false,
+  "texture_settings": {
+    "albedo": "textures/block/dandelion.png",
+    "alpha_cutoff": 0.45,
+    "fallback_color_srgba": [
+      0.91,
+      0.77,
+      0.12,
+      1
+    ],
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0,
+    "parallax_layers": 8,
+    "parallax_relief_steps": 8,
+    "pbr_format": "old_pbr",
+    "procedural_alpha_shape": "dandelion",
+    "texture_scale_m": 1
+  }
+}

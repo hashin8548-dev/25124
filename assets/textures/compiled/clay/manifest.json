@@ -47,6 +47,6 @@
     "parallax_relief_steps": 12,
     "pbr_format": "old_pbr",
     "specular": "textures/block/clay_s.png",
-    "texture_scale_m": 1.0
+    "texture_scale_m": 1
   }
 }

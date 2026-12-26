@@ -2403,6 +2403,71 @@ mod tests {
     }
 
     #[test]
+    fn dirt_target_outline_collision_selection_evidence_matches_pinned_client() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let catalogue: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.join("data/voxel_block_catalogue.json")).unwrap(),
+        )
+        .unwrap();
+        let dirt = catalogue["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["block_id"] == "minecraft:dirt")
+            .expect("the pinned target catalogue must retain its Dirt row");
+
+        assert_eq!(dirt["status"], "unresolved");
+        assert_eq!(
+            dirt["definition"]["capabilities"]["collision"]["kind"],
+            "full_cube"
+        );
+        assert_eq!(
+            dirt["definition"]["capabilities"]["selection"]["kind"],
+            "same_as_collision"
+        );
+        assert_eq!(
+            dirt["target_semantics"]["collision_selection_status"],
+            "full_cube_outline_and_collision_verified_selection_same_as_collision"
+        );
+        assert_eq!(
+            dirt["target_semantics"]["physical_properties_status"],
+            "not_available_from_this_registry_and_prismarine_block_identity_record"
+        );
+
+        let evidence = dirt["canonical_evidence"].as_str().unwrap();
+        assert_eq!(
+            evidence_field(evidence, "target_outline_shape"),
+            Some("full_cube")
+        );
+        assert_eq!(
+            evidence_field(evidence, "target_outline_shape_source"),
+            Some(
+                "client:e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db#BlockBehaviour.getShape"
+            )
+        );
+        assert_eq!(
+            evidence_field(evidence, "target_collision_shape"),
+            Some("full_cube")
+        );
+        assert_eq!(
+            evidence_field(evidence, "target_collision_shape_source"),
+            Some(
+                "client:e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db#BlockBehaviour.getCollisionShape->BlockStateBase.getShape"
+            )
+        );
+        assert_eq!(
+            evidence_field(evidence, "target_selection_shape"),
+            Some("same_as_collision")
+        );
+        assert_eq!(
+            evidence_field(evidence, "target_selection_shape_source"),
+            Some(
+                "client:e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db#BlockStateBase.getShape"
+            )
+        );
+    }
+
+    #[test]
     fn pinned_target_inventory_matches_all_933_ids_and_complete_state_domains() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let catalogue_source =

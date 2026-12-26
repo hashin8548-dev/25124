@@ -47,6 +47,6 @@
     "parallax_relief_steps": 4,
     "pbr_format": "old_pbr",
     "specular": "textures/block/granite_s.png",
-    "texture_scale_m": 1.0
+    "texture_scale_m": 1
   }
 }

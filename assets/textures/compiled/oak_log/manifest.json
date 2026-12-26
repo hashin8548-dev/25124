@@ -1,0 +1,66 @@
+{
+  "block_id": "oak_log",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 10,
+  "depth_source": "authored normal-alpha height",
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "face": null,
+  "material_id": "oak_log",
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/oak_log.png",
+    "normal": "textures/block/oak_log_n.png",
+    "specular": "textures/block/oak_log_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "8ec5ede5a68f8e0f:2176638",
+    "normal": "872dd0a01bf9af18:2601383",
+    "specular": "7ca5e16d21c868e5:973927"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/oak_log.png",
+    "face_variants": {
+      "side": {
+        "albedo": "textures/block/oak_log.png",
+        "normal": "textures/block/oak_log_n.png",
+        "specular": "textures/block/oak_log_s.png"
+      },
+      "top": {
+        "albedo": "textures/block/oak_log_top.png",
+        "normal": "textures/block/oak_log_top_n.png",
+        "specular": "textures/block/oak_log_top_s.png"
+      }
+    },
+    "fallback_color_srgba": [
+      0.39,
+      0.23,
+      0.12,
+      1
+    ],
+    "normal": "textures/block/oak_log_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.035,
+    "parallax_layers": 10,
+    "parallax_relief_steps": 8,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/oak_log_s.png",
+    "texture_scale_m": 1
+  }
+}

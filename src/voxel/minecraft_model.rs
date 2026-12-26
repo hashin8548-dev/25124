@@ -271,6 +271,8 @@ pub const MAX_MINECRAFT_MODEL_PARENT_DEPTH: usize = 64;
 pub const MAX_MINECRAFT_RESOURCE_ROOTS: usize = 32;
 /// Maximum UTF-8 JSON size accepted for an individual model document.
 pub const MAX_MINECRAFT_MODEL_JSON_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum UTF-8 JSON size accepted for one source blockstate document.
+pub const MAX_MINECRAFT_BLOCKSTATE_JSON_BYTES: u64 = 256 * 1024;
 
 /// A model after its parent chain has been resolved.
 ///
@@ -390,12 +392,16 @@ impl MinecraftResourcePackStack {
                 ));
             }
             let key = (namespace.clone(), canonical.clone());
-            if seen.insert(key) {
-                canonical_roots.push(MinecraftResourceRoot {
-                    namespace,
-                    path: canonical,
-                });
+            if !seen.insert(key) {
+                return Err(format!(
+                    "Minecraft resource-pack stack repeats namespace root '{}'",
+                    canonical.display()
+                ));
             }
+            canonical_roots.push(MinecraftResourceRoot {
+                namespace,
+                path: canonical,
+            });
         }
 
         if canonical_roots.is_empty() {
@@ -435,6 +441,34 @@ impl MinecraftResourcePackStack {
                     path.display()
                 )
             })?;
+        Ok(Some(source))
+    }
+
+    /// Resolve and read a bounded blockstate JSON document through the same ordered roots.
+    pub fn read_blockstate_json(
+        &self,
+        id: &NamespacedId,
+    ) -> Result<Option<String>, String> {
+        let Some(path) = self.resolve_resource_file(
+            id,
+            "blockstates",
+            "json",
+            Some(MAX_MINECRAFT_BLOCKSTATE_JSON_BYTES),
+        )? else {
+            return Ok(None);
+        };
+        let file = std::fs::File::open(&path).map_err(|error| {
+            format!(
+                "could not open Minecraft blockstate resource '{}' from '{}': {error}",
+                id,
+                path.display()
+            )
+        })?;
+        let source = read_bounded_json(
+            file,
+            MAX_MINECRAFT_BLOCKSTATE_JSON_BYTES,
+            "blockstate",
+        )?;
         Ok(Some(source))
     }
 
@@ -721,22 +755,29 @@ fn parse_minecraft_model_identifier(value: &str) -> Result<NamespacedId, String>
     parse_minecraft_resource_identifier(value)
 }
 
-/// Read at most `maximum_bytes + 1` bytes before deciding whether a model document
-/// exceeds its budget. The extra byte closes the metadata-check/read race and bounds memory
-/// use even if a file grows after its initial filesystem metadata check.
-fn read_bounded_model_json(mut reader: impl Read, maximum_bytes: u64) -> Result<String, String> {
+/// Read a bounded UTF-8 JSON source document, closing the metadata-check/read race.
+fn read_bounded_json(
+    mut reader: impl Read,
+    maximum_bytes: u64,
+    resource_kind: &str,
+) -> Result<String, String> {
     let mut bytes = Vec::new();
     reader
         .by_ref()
         .take(maximum_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("model JSON read failed: {error}"))?;
+        .map_err(|error| format!("{resource_kind} JSON read failed: {error}"))?;
     if bytes.len() as u64 > maximum_bytes {
         return Err(format!(
-            "model JSON exceeds the {maximum_bytes}-byte read limit"
+            "{resource_kind} JSON exceeds the {maximum_bytes}-byte read limit"
         ));
     }
-    String::from_utf8(bytes).map_err(|error| format!("model JSON is not valid UTF-8: {error}"))
+    String::from_utf8(bytes)
+        .map_err(|error| format!("{resource_kind} JSON is not valid UTF-8: {error}"))
+}
+
+fn read_bounded_model_json(reader: impl Read, maximum_bytes: u64) -> Result<String, String> {
+    read_bounded_json(reader, maximum_bytes, "model")
 }
 
 /// Parse a Minecraft model/texture resource location, defaulting an omitted namespace to
@@ -1165,6 +1206,14 @@ mod tests {
     }
 
     #[test]
+    fn resource_pack_stack_rejects_duplicate_canonical_roots() {
+        let root = TestResourceRoot::new("duplicate-root");
+        let error = MinecraftResourcePackStack::new([root.0.clone(), root.0.clone()])
+            .unwrap_err();
+        assert!(error.contains("repeats namespace root"), "{error}");
+    }
+
+    #[test]
     fn resource_pack_stack_returns_none_for_a_missing_resource() {
         let root = TestResourceRoot::new("missing");
         let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
@@ -1194,6 +1243,41 @@ mod tests {
                 .read_model_json(&model_id("minecraft:block/escape"))
                 .unwrap_err();
             assert!(error.contains("resolves outside configured namespace root"));
+        }
+
+        #[cfg(windows)]
+        {
+            // A directory junction exercises the same canonical-containment boundary on
+            // Windows, where the Unix symlink branch above is not compiled.
+            let root = TestResourceRoot::new("junction-root");
+            let outside = TestResourceRoot::new("junction-outside");
+            outside.write("escape.json", r#"{"elements":[]}"#);
+            let candidate_parent = root.0.join("minecraft/models/block");
+            std::fs::create_dir_all(candidate_parent.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_dir(&candidate_parent);
+            let junction_command = format!(
+                "try {{ New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null; exit 0 }} catch {{ Write-Error $_; exit 1 }}",
+                candidate_parent.display(),
+                outside.0.display()
+            );
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &junction_command])
+                .output()
+                .expect("Windows PowerShell must be available to create a test junction");
+            assert!(
+                output.status.success(),
+                "could not create Windows junction test fixture: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            let stack = MinecraftResourcePackStack::new([root.0.clone()]).unwrap();
+            let error = stack
+                .read_model_json(&model_id("minecraft:block/escape"))
+                .unwrap_err();
+            assert!(
+                error.contains("resolves outside configured namespace root"),
+                "{error}"
+            );
         }
     }
 

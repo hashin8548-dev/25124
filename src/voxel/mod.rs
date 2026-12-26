@@ -18,6 +18,7 @@ mod mining;
 mod minecraft_model;
 mod minecraft_model_geometry;
 mod minecraft_model_assets;
+mod minecraft_blockstate_assets;
 mod overlap;
 mod owner_epoch;
 mod projection;
@@ -88,7 +89,7 @@ pub use minecraft_model::{
     ResolvedMinecraftBlockModel, TextureReferenceFailure, TextureReferenceResolution,
     MinecraftResourcePackStack, parse_minecraft_resource_identifier,
     MAX_MINECRAFT_MODEL_PARENT_DEPTH, MAX_MINECRAFT_MODEL_JSON_BYTES,
-    MAX_MINECRAFT_RESOURCE_ROOTS,
+    MAX_MINECRAFT_BLOCKSTATE_JSON_BYTES, MAX_MINECRAFT_RESOURCE_ROOTS,
 };
 pub use minecraft_model_geometry::{
     MinecraftModelMaterialBatch, MinecraftModelQuad, MinecraftModelVertex,
@@ -96,6 +97,9 @@ pub use minecraft_model_geometry::{
 pub use minecraft_model_assets::{
     CachedMinecraftModel, CachedMinecraftModelMaterialBatch, MinecraftModelAssetCatalog,
     minecraft_model_material_key,
+};
+pub use minecraft_blockstate_assets::{
+    MinecraftBlockStateAssetCatalog, SourceBlockStateDefinition, SourceBlockStateVariant,
 };
 pub use interface::{
     VOXEL_COLLISION_INTERFACE_VERSION, VoxelBlockSample, VoxelChunkEventFeed,

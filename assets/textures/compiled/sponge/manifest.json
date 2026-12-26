@@ -1,0 +1,52 @@
+{
+  "block_id": "sponge",
+  "channel_semantics": {
+    "albedo": "full authored RGBA8 source; sRGB-correct mips; BC7 sRGB",
+    "depth_r": "authored oldPBR normal alpha when it contains height; otherwise a periodic Poisson reconstruction from tangent-normal gradients; Bevy depth white is bottom; BC4 with one mip because Relief samples LOD 0",
+    "emissive_rgb": "grayscale from oldPBR specular blue; linear mips; BC7 UNORM",
+    "metallic_roughness_rg": "R = 255 - specular red (roughness), G = specular green (metallic); linear RG mips; BC5",
+    "normal_rg": "oldPBR normal R/G; tangent vector mips reconstruct Z and renormalize; BC5"
+  },
+  "compiler_version": 10,
+  "depth_source": "authored normal-alpha height",
+  "dimensions": [
+    1024,
+    1024
+  ],
+  "normal_compiled": true,
+  "outputs": {
+    "albedo": "albedo.ktx2",
+    "depth": "depth.ktx2",
+    "metallic_roughness": "metallic_roughness_rg.ktx2",
+    "normal": "normal_rg.ktx2"
+  },
+  "schema_version": 1,
+  "source": {
+    "albedo": "textures/block/sponge.png",
+    "normal": "textures/block/sponge_n.png",
+    "specular": "textures/block/sponge_s.png"
+  },
+  "source_fingerprints": {
+    "albedo": "8ee4221e3190e451:1187083",
+    "normal": "1001fc455ffc8ad1:3256396",
+    "specular": "b4589a87c379f645:734669"
+  },
+  "specular_compiled": true,
+  "texture_settings": {
+    "albedo": "textures/block/sponge.png",
+    "fallback_color_srgba": [
+      0.76,
+      0.7,
+      0.29,
+      1
+    ],
+    "normal": "textures/block/sponge_n.png",
+    "normal_map_y_flip": false,
+    "parallax_depth_scale": 0.035,
+    "parallax_layers": 10,
+    "parallax_relief_steps": 8,
+    "pbr_format": "old_pbr",
+    "specular": "textures/block/sponge_s.png",
+    "texture_scale_m": 1
+  }
+}
