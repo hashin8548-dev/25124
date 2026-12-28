@@ -15,6 +15,10 @@ on:
         options:
           - integration/natural-terrain-vegetation-wip
           - main
+      target_sha:
+        description: Exact commit currently pointed to by target_ref
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -39,6 +43,7 @@ jobs:
         env:
           REQUEST_ID: ${{ inputs.request_id }}
           TARGET_REF: ${{ inputs.target_ref }}
+          TARGET_SHA: ${{ inputs.target_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:REQUEST_ID -notmatch '^[0-9a-f]{12}$') {
@@ -47,11 +52,39 @@ jobs:
           if ($env:TARGET_REF -notin @('integration/natural-terrain-vegetation-wip', 'main')) {
             throw 'Target ref is outside the owner-approved allowlist.'
           }
+          if ($env:TARGET_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw 'Target commit SHA must be exactly 40 lowercase hexadecimal characters.'
+          }
 
-      - name: Check out trusted source revision
+      - name: Resolve exact approved commit without creating a branch
+        id: resolve_target
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/branches?per_page=100"
+          $branches = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
+          $branch = $branches | Where-Object { $_.name -ceq $env:TARGET_REF } | Select-Object -First 1
+          if (-not $branch) {
+            throw "Approved target branch '$env:TARGET_REF' no longer exists."
+          }
+          if ($branch.commit.sha -cne $env:TARGET_SHA) {
+            throw "Target ref moved after launcher preflight. Expected $env:TARGET_SHA, current $($branch.commit.sha)."
+          }
+          "sha=$env:TARGET_SHA" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+
+      - name: Check out trusted source commit in detached HEAD
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.target_ref }}
+          ref: ${{ steps.resolve_target.outputs.sha }}
           lfs: true
           persist-credentials: false
           clean: true
@@ -63,6 +96,9 @@ jobs:
           git rev-parse HEAD
           git status --short
           git lfs status
+          if ((git symbolic-ref --quiet --short HEAD) -ne $null) {
+            throw 'Source checkout is attached to a branch; expected detached HEAD at the approved commit.'
+          }
 
       - name: Initialize isolated Rust and Cargo directories
         shell: pwsh
