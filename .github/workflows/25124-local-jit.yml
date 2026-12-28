@@ -83,10 +83,19 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_ENV -Value $_ -Encoding utf8
           }
 
-      - name: Install stable Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install stable Rust toolchain (native PowerShell)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rustup = Get-Command rustup.exe -ErrorAction Stop
+          & $rustup.Source toolchain install stable --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) {
+            throw "rustup toolchain installation failed with exit code $LASTEXITCODE."
+          }
+          & $rustup.Source default stable
+          if ($LASTEXITCODE -ne 0) {
+            throw "rustup could not select the isolated stable toolchain (exit $LASTEXITCODE)."
+          }
 
       - name: Verify Rust toolchain
         shell: pwsh
