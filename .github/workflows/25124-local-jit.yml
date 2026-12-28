@@ -56,7 +56,7 @@ jobs:
             throw 'Target commit SHA must be exactly 40 lowercase hexadecimal characters.'
           }
 
-      - name: Resolve exact approved commit without creating a branch
+      - name: Resolve exact approved commit
         id: resolve_target
         shell: pwsh
         env:
@@ -81,24 +81,68 @@ jobs:
           }
           "sha=$env:TARGET_SHA" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
 
-      - name: Check out trusted source commit in detached HEAD
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.resolve_target.outputs.sha }}
-          lfs: true
-          persist-credentials: false
-          clean: true
-
-      - name: Record source revision
+      - name: Fetch trusted commit and LFS assets without creating branches
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.resolve_target.outputs.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          git rev-parse HEAD
+          $workspace = $env:GITHUB_WORKSPACE
+          $remote = "https://github.com/$env:GITHUB_REPOSITORY.git"
+          $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+          $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+          $env:GIT_LFS_SKIP_SMUDGE = '1'
+          try {
+            git init --quiet $workspace
+            if ($LASTEXITCODE -ne 0) { throw "git init failed with exit code $LASTEXITCODE." }
+            git -C $workspace remote add origin $remote
+            if ($LASTEXITCODE -ne 0) { throw "git remote add failed with exit code $LASTEXITCODE." }
+            git -C $workspace fetch --no-tags --depth=1 origin $env:TARGET_SHA
+            if ($LASTEXITCODE -ne 0) { throw "git fetch failed with exit code $LASTEXITCODE." }
+            git -C $workspace checkout --force --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { throw "detached checkout failed with exit code $LASTEXITCODE." }
+            git -C $workspace lfs install --local --force
+            if ($LASTEXITCODE -ne 0) { throw "git lfs install failed with exit code $LASTEXITCODE." }
+            git -C $workspace lfs fetch origin $env:TARGET_SHA
+            if ($LASTEXITCODE -ne 0) { throw "git lfs fetch failed with exit code $LASTEXITCODE." }
+            git -C $workspace lfs checkout
+            if ($LASTEXITCODE -ne 0) { throw "git lfs checkout failed with exit code $LASTEXITCODE." }
+          }
+          finally {
+            Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
+            Remove-Item Env:GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue
+            Remove-Item Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+            Remove-Item Env:GIT_LFS_SKIP_SMUDGE -ErrorAction SilentlyContinue
+            Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+            $basic = $null
+          }
+
+      - name: Record detached source revision
+        shell: pwsh
+        env:
+          TARGET_SHA: ${{ steps.resolve_target.outputs.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -cne $env:TARGET_SHA) {
+            throw "Checked out $head, expected $env:TARGET_SHA."
+          }
           git status --short
           git lfs status
-          if ((git symbolic-ref --quiet --short HEAD) -ne $null) {
-            throw 'Source checkout is attached to a branch; expected detached HEAD at the approved commit.'
+          $symbolicHead = git symbolic-ref --quiet HEAD 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "HEAD is attached to '$symbolicHead'; detached HEAD is required."
           }
+          $localBranches = @(git for-each-ref refs/heads --format='%(refname)')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate local Git refs.' }
+          if ($localBranches.Count -ne 0) {
+            throw "Temporary workspace contains local branch refs: $($localBranches -join ', ')"
+          }
+          Write-Output "SOURCE_COMMIT=$head"
+          Write-Output 'GIT_CHECKOUT_MODE=detached; local branch refs=0'
 
       - name: Initialize isolated Rust and Cargo directories
         shell: pwsh
