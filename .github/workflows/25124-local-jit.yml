@@ -31,9 +31,6 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_INCREMENTAL: "0"
-      CARGO_HOME: ${{ runner.temp }}\cargo-home
-      CARGO_TARGET_DIR: ${{ runner.temp }}\25124-cargo-target
-      RUSTUP_HOME: ${{ runner.temp }}\rustup-home
       CARGO_TERM_COLOR: always
 
     steps:
@@ -67,6 +64,25 @@ jobs:
           git status --short
           git lfs status
 
+      - name: Initialize isolated Rust and Cargo directories
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rustRoot = Join-Path $env:RUNNER_TEMP '25124-rust'
+          $cargoHome = Join-Path $rustRoot 'cargo-home'
+          $cargoTarget = Join-Path $rustRoot 'cargo-target'
+          $rustupHome = Join-Path $rustRoot 'rustup-home'
+          foreach ($path in @($cargoHome, $cargoTarget, $rustupHome)) {
+            New-Item -ItemType Directory -Force -Path $path | Out-Null
+          }
+          @(
+            "CARGO_HOME=$cargoHome"
+            "CARGO_TARGET_DIR=$cargoTarget"
+            "RUSTUP_HOME=$rustupHome"
+          ) | ForEach-Object {
+            Add-Content -LiteralPath $env:GITHUB_ENV -Value $_ -Encoding utf8
+          }
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -90,8 +106,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          foreach ($path in @($env:CARGO_TARGET_DIR, $env:CARGO_HOME, $env:RUSTUP_HOME)) {
-            if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path -LiteralPath $path)) {
-              Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
-            }
+          $rustRoot = Join-Path $env:RUNNER_TEMP '25124-rust'
+          if (Test-Path -LiteralPath $rustRoot) {
+            Remove-Item -LiteralPath $rustRoot -Recurse -Force -ErrorAction Continue
           }
