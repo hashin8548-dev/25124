@@ -1,5 +1,5 @@
-name: 25124 Colab JIT Validation
-run-name: 25124 Colab JIT / ${{ inputs.request_id }}
+name: 25124 Local Windows JIT Validation
+run-name: 25124 Local Windows JIT / ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -20,40 +20,36 @@ permissions:
   contents: read
 
 concurrency:
-  group: 25124-colab-jit-${{ inputs.request_id }}
+  group: 25124-local-windows-jit-${{ inputs.request_id }}
   cancel-in-progress: false
 
 jobs:
   local-validation:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'hashin8548-dev/25124' && github.actor == 'hashin8548-dev'
-    runs-on: [self-hosted, Linux, X64, 25124-jit]
+    runs-on: [self-hosted, Windows, X64, 25124-jit]
     timeout-minutes: 240
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_INCREMENTAL: "0"
-      CARGO_HOME: ${{ runner.temp }}/cargo-home
-      CARGO_TARGET_DIR: ${{ runner.temp }}/25124-cargo-target
-      RUSTUP_HOME: /opt/rustup
+      CARGO_HOME: ${{ runner.temp }}\cargo-home
+      CARGO_TARGET_DIR: ${{ runner.temp }}\25124-cargo-target
+      RUSTUP_HOME: ${{ runner.temp }}\rustup-home
       CARGO_TERM_COLOR: always
 
     steps:
       - name: Validate owner request and trusted ref
+        shell: pwsh
         env:
           REQUEST_ID: ${{ inputs.request_id }}
           TARGET_REF: ${{ inputs.target_ref }}
         run: |
-          set -euo pipefail
-          [[ "$REQUEST_ID" =~ ^[0-9a-f]{12}$ ]] || {
-            echo "Invalid request identifier."
-            exit 1
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUEST_ID -notmatch '^[0-9a-f]{12}$') {
+            throw 'Invalid request identifier.'
           }
-          case "$TARGET_REF" in
-            "integration/natural-terrain-vegetation-wip"|"main") ;;
-            *)
-              echo "Target ref is outside the owner-approved allowlist."
-              exit 1
-              ;;
-          esac
+          if ($env:TARGET_REF -notin @('integration/natural-terrain-vegetation-wip', 'main')) {
+            throw 'Target ref is outside the owner-approved allowlist.'
+          }
 
       - name: Check out trusted source revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,53 +60,38 @@ jobs:
           clean: true
 
       - name: Record source revision
+        shell: pwsh
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = 'Stop'
           git rev-parse HEAD
           git status --short
           git lfs status
 
-      - name: Configure headless software Vulkan
-        shell: bash
-        run: |
-          set -euo pipefail
-          ICD="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -type f -iname '*lvp*.json' -print -quit 2>/dev/null || true)"
-          if [ -z "$ICD" ]; then
-            echo "Mesa Lavapipe Vulkan ICD was not installed."
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/xdg-runtime"
-          chmod 700 "$RUNNER_TEMP/xdg-runtime"
-          {
-            echo "VK_ICD_FILENAMES=$ICD"
-            echo "WGPU_BACKEND=vulkan"
-            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime"
-          } >> "$GITHUB_ENV"
-          vulkaninfo --summary | tee "$RUNNER_TEMP/vulkan-summary.txt"
-          grep -Eiq 'llvmpipe|lavapipe' "$RUNNER_TEMP/vulkan-summary.txt"
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Verify Rust toolchain
+        shell: pwsh
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = 'Stop'
           rustc --version
           cargo --version
           rustfmt --version
           cargo clippy --version
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Check formatting, compile, test and lint
+        shell: pwsh
+        run: ./scripts/validate.ps1
 
-      - name: Compile all targets
-        run: cargo check --locked --all-targets --profile ci --jobs 1
-
-      - name: Run all tests
-        run: cargo test --locked --all-targets --profile ci --jobs 1
-
-      - name: Run Clippy with warnings denied
-        run: cargo clippy --locked --all-targets --profile ci --jobs 1 -- -D warnings
-
-      - name: Remove per-job Cargo build output
+      - name: Remove per-job Rust and Cargo state
         if: always()
-        shell: bash
+        shell: pwsh
         run: |
-          rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_HOME"
+          $ErrorActionPreference = 'Continue'
+          foreach ($path in @($env:CARGO_TARGET_DIR, $env:CARGO_HOME, $env:RUSTUP_HOME)) {
+            if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path -LiteralPath $path)) {
+              Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
+            }
+          }
