@@ -51,8 +51,15 @@ jobs:
           }
           $pathRequestId = $Matches[1]
 
-          $response = Invoke-RestMethod -Method Get -Uri "$api/contents/$requestPath?ref=$env:GITHUB_SHA" -Headers $headers
-          $bytes = [Convert]::FromBase64String(($response.content -replace '\s', ''))
+          $requestBlobSha = [string]$changed[0].sha
+          if ($requestBlobSha -notmatch '^[0-9a-f]{40}$') {
+            throw 'The added request commit entry has no valid blob SHA.'
+          }
+          $blob = Invoke-RestMethod -Method Get -Uri "$api/git/blobs/$requestBlobSha" -Headers $headers
+          if ($blob.encoding -cne 'base64') {
+            throw 'The audit request blob is not base64 encoded as expected.'
+          }
+          $bytes = [Convert]::FromBase64String(($blob.content -replace '\s', ''))
           $json = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
 
           $keys = @($json.Keys | Sort-Object) -join ','
