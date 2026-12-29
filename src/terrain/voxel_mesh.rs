@@ -8293,13 +8293,73 @@ mod owner_map_source_pbr_gpu_tests {
     fn capture_owner_map_readback(
         event: On<ReadbackComplete>,
         readbacks: Res<OwnerMapReadbackState>,
+        mut logged_events: Local<u8>,
     ) {
+        if *logged_events < 8 {
+            info!(
+                "Owner-map readback callback: event_entity={:?}, expected_entity={:?}, bytes={}",
+                event.entity,
+                readbacks.entity,
+                event.data.len()
+            );
+            *logged_events += 1;
+        }
         if readbacks.entity == Some(event.entity) {
             *readbacks
                 .data
                 .lock()
                 .expect("owner-map readback mutex poisoned") = Some(event.data.clone());
         }
+    }
+
+    fn trace_owner_map_readback_source(
+        handles: Query<(&bevy::render::sync_world::MainEntity, &Readback)>,
+        gpu_images: Res<
+            bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+        >,
+        mut frames: Local<u8>,
+    ) {
+        if *frames >= 8 {
+            return;
+        }
+        *frames += 1;
+        let mut sources = Vec::new();
+        for (main_entity, readback) in &handles {
+            match readback {
+                Readback::Texture(image) => {
+                    if let Some(gpu_image) = gpu_images.get(image) {
+                        let descriptor = &gpu_image.texture_descriptor;
+                        sources.push(format!(
+                            "entity={:?} image={:?} gpu=true format={:?} size={:?} usage={:?} copy_src={} pixel_size={:?}",
+                            main_entity.id(),
+                            image.id(),
+                            descriptor.format,
+                            descriptor.size,
+                            descriptor.usage,
+                            descriptor.usage.contains(TextureUsages::COPY_SRC),
+                            descriptor.format.pixel_size()
+                        ));
+                    } else {
+                        sources.push(format!(
+                            "entity={:?} image={:?} gpu=false",
+                            main_entity.id(),
+                            image.id()
+                        ));
+                    }
+                }
+                Readback::Buffer { buffer, .. } => sources.push(format!(
+                    "entity={:?} buffer={:?}",
+                    main_entity.id(),
+                    buffer.id()
+                )),
+            }
+        }
+        info!(
+            "Owner-map readback render-world trace frame={} extracted={} sources={:?}",
+            *frames,
+            handles.iter().len(),
+            sources
+        );
     }
 
     fn owner_map_material_images(
@@ -9040,6 +9100,36 @@ mod owner_map_source_pbr_gpu_tests {
                     && frame.queued_pipelines == 0
                     && frame.creating_pipelines == 0
             });
+        if *frames == 240 {
+            let phase = phase_frames
+                .0
+                .lock()
+                .expect("owner-map phase mutex poisoned")
+                .iter()
+                .copied()
+                .max_by_key(|frame| frame.visible_prepared_materials);
+            match phase {
+                Some(frame) => info!(
+                    "Owner-map readback watchdog: scene_ready={} data_ready={} expected_entity={:?} phase_instances={} prepared={} bind_groups={} ready={} failed={} queued={} creating={}",
+                    readbacks.scene_ready,
+                    readback_ready,
+                    readbacks.entity,
+                    frame.visible_material_instances,
+                    frame.visible_prepared_materials,
+                    frame.visible_material_bind_groups,
+                    frame.ready_pipelines,
+                    frame.failed_pipelines,
+                    frame.queued_pipelines,
+                    frame.creating_pipelines
+                ),
+                None => info!(
+                    "Owner-map readback watchdog: scene_ready={} data_ready={} expected_entity={:?} phase_frames=0",
+                    readbacks.scene_ready,
+                    readback_ready,
+                    readbacks.entity
+                ),
+            }
+        }
         if (readback_ready && phase_ready) || *frames >= 240 {
             exit.write(AppExit::Success);
         }
@@ -9142,7 +9232,12 @@ mod owner_map_source_pbr_gpu_tests {
                     .after(bevy::render::RenderSystems::Prepare)
                     .before(bevy::render::RenderSystems::Render),
             );
-        crate::blocks::register_block_material_texture_loading(&mut app);
+        render_app.add_systems(
+            bevy::render::Render,
+            trace_owner_map_readback_source
+                .after(bevy::render::RenderSystems::PrepareResources),
+        );
+
         assert!(
             matches!(app.run(), AppExit::Success),
             "owner-map PBR preview app must exit through its readback watchdog"
