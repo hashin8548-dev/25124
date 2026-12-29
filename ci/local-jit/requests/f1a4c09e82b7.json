@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "request_id": "f1a4c09e82b7",
+  "target_ref": "integration/natural-terrain-vegetation-wip",
+  "target_sha": "e4812c7a0da0b402aceb9c05c5e97b4d7678c763",
+  "status": "queued",
+  "created_utc": "2026-12-29T05:09:34.287Z"
+}
