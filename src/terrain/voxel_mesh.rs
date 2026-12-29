@@ -8355,7 +8355,7 @@ mod owner_map_source_pbr_gpu_tests {
         )
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum OwnerMapTexturePipeline {
         CompiledKtx2,
         SourcePng,
@@ -8365,8 +8365,12 @@ mod owner_map_source_pbr_gpu_tests {
         const FNV1A64_OFFSET: u64 = 0xcbf29ce484222325;
         const FNV1A64_PRIME: u64 = 0x00000100000001b3;
 
-        let bytes = fs::read(path)
-            .unwrap_or_else(|error| panic!("could not read owner source {}: {error}", path.display()));
+        let bytes = fs::read(path).unwrap_or_else(|error| {
+            panic!(
+                "could not read owner source {}: {error}",
+                path.display()
+            )
+        });
         let mut hash = FNV1A64_OFFSET;
         for byte in &bytes {
             hash ^= u64::from(*byte);
@@ -8395,11 +8399,16 @@ mod owner_map_source_pbr_gpu_tests {
                 manifest_path.display()
             )
         });
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
-            .unwrap_or_else(|error| panic!("{key} compiled owner manifest must parse: {error}"));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).unwrap_or_else(|error| {
+                panic!("{key} compiled owner manifest must parse: {error}")
+            });
         assert_eq!(manifest["schema_version"].as_u64(), Some(1));
         assert_eq!(manifest["block_id"].as_str(), Some(block_id));
-        assert_eq!(manifest["face"].as_str(), if face.is_empty() { None } else { Some(face) });
+        assert_eq!(
+            manifest["face"].as_str(),
+            if face.is_empty() { None } else { Some(face) }
+        );
 
         for (role, filename) in [
             ("albedo", albedo_filename),
@@ -8498,9 +8507,15 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner albedo format does not match its {:?} source pipeline",
             pipeline
         );
-        assert_eq!(albedo.texture_descriptor.size.width, 1024, "{key} owner albedo width changed");
+        assert_eq!(
+            albedo.texture_descriptor.size.width, 1024,
+            "{key} owner albedo width changed"
+        );
         assert_eq!(albedo.texture_descriptor.size.height, 1024);
-        assert_eq!(albedo.texture_descriptor.mip_level_count, albedo_mips);
+        assert_eq!(
+            albedo.texture_descriptor.mip_level_count,
+            albedo_mips
+        );
 
         let normal = images.get(&normal_handle).unwrap();
         assert_eq!(
@@ -8508,11 +8523,17 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner normal format does not match its {:?} source pipeline",
             pipeline
         );
-        assert_eq!(normal.texture_descriptor.mip_level_count, normal_mips);
+        assert_eq!(
+            normal.texture_descriptor.mip_level_count,
+            normal_mips
+        );
 
         let depth = images.get(&depth_handle).unwrap();
         assert_eq!(depth.texture_descriptor.format, depth_format);
-        assert_eq!(depth.texture_descriptor.mip_level_count, depth_mips);
+        assert_eq!(
+            depth.texture_descriptor.mip_level_count,
+            depth_mips
+        );
 
         let metallic = images.get(&metallic_handle).unwrap();
         assert_eq!(
@@ -8520,7 +8541,10 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner metallic/roughness format does not match its {:?} source pipeline",
             pipeline
         );
-        assert_eq!(metallic.texture_descriptor.mip_level_count, metallic_mips);
+        assert_eq!(
+            metallic.texture_descriptor.mip_level_count,
+            metallic_mips
+        );
 
         assert_eq!(
             emissive_handle.is_some(),
@@ -8530,7 +8554,10 @@ mod owner_map_source_pbr_gpu_tests {
         if let Some(emissive_handle) = emissive_handle {
             let emissive = images.get(&emissive_handle).unwrap();
             assert_eq!(emissive.texture_descriptor.format, emissive_format);
-            assert_eq!(emissive.texture_descriptor.mip_level_count, emissive_mips);
+            assert_eq!(
+                emissive.texture_descriptor.mip_level_count,
+                emissive_mips
+            );
         }
     }
 
@@ -8814,7 +8841,11 @@ mod owner_map_source_pbr_gpu_tests {
             match pipeline {
                 OwnerMapTexturePipeline::CompiledKtx2 => {
                     assert_owner_compiled_manifest_sources(
-                        key, &assets_root, albedo, normal, specular,
+                        key,
+                        &assets_root,
+                        albedo,
+                        normal,
+                        specular,
                     );
                 }
                 OwnerMapTexturePipeline::SourcePng => {
