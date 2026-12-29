@@ -3,9 +3,24 @@
     "request_id":  "f1a4c09e82b7",
     "target_ref":  "integration/natural-terrain-vegetation-wip",
     "target_sha":  "e4812c7a0da0b402aceb9c05c5e97b4d7678c763",
-    "status":  "running",
+    "status":  "failed",
     "created_utc":  "2026-12-29T05:09:34.287Z",
-    "status_message":  "Creating the one-job JIT runner under Windows Job Object limits.",
+    "status_message":  "Workflow run 52454384291 concluded \u0027failure\u0027.",
     "runner_name":  "25124-acer-jit-f1a4c09e82b7",
-    "updated_utc":  "2026-12-29T05:10:23.7673784Z"
+    "updated_utc":  "2026-12-29T05:23:01.2712025Z",
+    "run_id":  52454384291,
+    "run_url":  "https://github.com/hashin8548-dev/25124/actions/runs/52454384291",
+    "conclusion":  "failure",
+    "worker_job_membership_verified":  true,
+    "runner_deregistered":  true,
+    "job_accounting":  {
+                           "TotalProcesses":  373,
+                           "ActiveProcesses":  0,
+                           "TotalTerminatedProcesses":  0,
+                           "TotalUserTime100ns":  2619218750,
+                           "TotalKernelTime100ns":  1498437500,
+                           "JobMemoryLimitBytes":  1073741824,
+                           "PeakJobMemoryUsedBytes":  1076588544
+                       },
+    "result_message":  "Workflow run 52454384291 concluded \u0027failure\u0027."
 }
