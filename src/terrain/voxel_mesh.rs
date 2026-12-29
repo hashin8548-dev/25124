@@ -8248,6 +8248,7 @@ mod official_granite_fixture_tests {
 #[cfg(test)]
 mod owner_map_source_pbr_gpu_tests {
     use std::{
+        fs,
         collections::{BTreeMap, BTreeSet},
         path::PathBuf,
         sync::{Arc, Mutex},
