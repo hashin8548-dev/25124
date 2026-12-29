@@ -2236,8 +2236,9 @@ pub(super) mod tests {
             );
 
             let definition: BlockStateDefinition =
-                serde_json::from_value(entry["definition"].clone())
-                    .unwrap_or_else(|error| panic!("{block_id} definition must deserialize: {error}"));
+                serde_json::from_value(entry["definition"].clone()).unwrap_or_else(|error| {
+                    panic!("{block_id} definition must deserialize: {error}")
+                });
             assert!(
                 !definition.capabilities.behavior.is_registerable(),
                 "{block_id} gravity/falling behavior must remain blocked until its owner lifecycle exists"
@@ -8248,8 +8249,8 @@ mod official_granite_fixture_tests {
 #[cfg(test)]
 mod owner_map_source_pbr_gpu_tests {
     use std::{
-        fs,
         collections::{BTreeMap, BTreeSet},
+        fs,
         path::PathBuf,
         sync::{Arc, Mutex},
         time::Duration,
@@ -8338,9 +8339,7 @@ mod owner_map_source_pbr_gpu_tests {
 
     fn trace_owner_map_readback_source(
         handles: Query<(&bevy::render::sync_world::MainEntity, &Readback)>,
-        gpu_images: Res<
-            bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
-        >,
+        gpu_images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
         mut frames: Local<u8>,
     ) {
         if *frames >= 8 {
@@ -8451,10 +8450,7 @@ mod owner_map_source_pbr_gpu_tests {
         const FNV1A64_PRIME: u64 = 0x00000100000001b3;
 
         let bytes = fs::read(path).unwrap_or_else(|error| {
-            panic!(
-                "could not read owner source {}: {error}",
-                path.display()
-            )
+            panic!("could not read owner source {}: {error}", path.display())
         });
         let mut hash = FNV1A64_OFFSET;
         for byte in &bytes {
@@ -8484,10 +8480,8 @@ mod owner_map_source_pbr_gpu_tests {
                 manifest_path.display()
             )
         });
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&manifest_bytes).unwrap_or_else(|error| {
-                panic!("{key} compiled owner manifest must parse: {error}")
-            });
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .unwrap_or_else(|error| panic!("{key} compiled owner manifest must parse: {error}"));
         assert_eq!(manifest["schema_version"].as_u64(), Some(1));
         assert_eq!(manifest["block_id"].as_str(), Some(block_id));
         assert_eq!(
@@ -8597,10 +8591,7 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner albedo width changed"
         );
         assert_eq!(albedo.texture_descriptor.size.height, 1024);
-        assert_eq!(
-            albedo.texture_descriptor.mip_level_count,
-            albedo_mips
-        );
+        assert_eq!(albedo.texture_descriptor.mip_level_count, albedo_mips);
 
         let normal = images.get(&normal_handle).unwrap();
         assert_eq!(
@@ -8608,17 +8599,11 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner normal format does not match its {:?} source pipeline",
             pipeline
         );
-        assert_eq!(
-            normal.texture_descriptor.mip_level_count,
-            normal_mips
-        );
+        assert_eq!(normal.texture_descriptor.mip_level_count, normal_mips);
 
         let depth = images.get(&depth_handle).unwrap();
         assert_eq!(depth.texture_descriptor.format, depth_format);
-        assert_eq!(
-            depth.texture_descriptor.mip_level_count,
-            depth_mips
-        );
+        assert_eq!(depth.texture_descriptor.mip_level_count, depth_mips);
 
         let metallic = images.get(&metallic_handle).unwrap();
         assert_eq!(
@@ -8626,10 +8611,7 @@ mod owner_map_source_pbr_gpu_tests {
             "{key} owner metallic/roughness format does not match its {:?} source pipeline",
             pipeline
         );
-        assert_eq!(
-            metallic.texture_descriptor.mip_level_count,
-            metallic_mips
-        );
+        assert_eq!(metallic.texture_descriptor.mip_level_count, metallic_mips);
 
         assert_eq!(
             emissive_handle.is_some(),
@@ -8639,10 +8621,7 @@ mod owner_map_source_pbr_gpu_tests {
         if let Some(emissive_handle) = emissive_handle {
             let emissive = images.get(&emissive_handle).unwrap();
             assert_eq!(emissive.texture_descriptor.format, emissive_format);
-            assert_eq!(
-                emissive.texture_descriptor.mip_level_count,
-                emissive_mips
-            );
+            assert_eq!(emissive.texture_descriptor.mip_level_count, emissive_mips);
         }
     }
 
@@ -8858,11 +8837,41 @@ mod owner_map_source_pbr_gpu_tests {
             &images,
         );
 
-        assert_owner_material_formats("oak_log::side", side_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
-        assert_owner_material_formats("oak_log::top", top_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
-        assert_owner_material_formats("oak_planks", planks_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
-        assert_owner_material_formats("sponge", sponge_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
-        assert_owner_material_formats("wet_sponge", wet_handles.clone(), &images, OwnerMapTexturePipeline::SourcePng, true);
+        assert_owner_material_formats(
+            "oak_log::side",
+            side_handles.clone(),
+            &images,
+            OwnerMapTexturePipeline::CompiledKtx2,
+            false,
+        );
+        assert_owner_material_formats(
+            "oak_log::top",
+            top_handles.clone(),
+            &images,
+            OwnerMapTexturePipeline::CompiledKtx2,
+            false,
+        );
+        assert_owner_material_formats(
+            "oak_planks",
+            planks_handles.clone(),
+            &images,
+            OwnerMapTexturePipeline::CompiledKtx2,
+            false,
+        );
+        assert_owner_material_formats(
+            "sponge",
+            sponge_handles.clone(),
+            &images,
+            OwnerMapTexturePipeline::CompiledKtx2,
+            false,
+        );
+        assert_owner_material_formats(
+            "wet_sponge",
+            wet_handles.clone(),
+            &images,
+            OwnerMapTexturePipeline::SourcePng,
+            true,
+        );
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let assets_root = project_root.join("assets");
@@ -8913,15 +8922,8 @@ mod owner_map_source_pbr_gpu_tests {
                 OwnerMapTexturePipeline::SourcePng,
             ),
         ];
-        for (
-            key,
-            albedo,
-            normal,
-            specular,
-            handles,
-            expected_sparse_emission,
-            pipeline,
-        ) in owner_map_inputs
+        for (key, albedo, normal, specular, handles, expected_sparse_emission, pipeline) in
+            owner_map_inputs
         {
             match pipeline {
                 OwnerMapTexturePipeline::CompiledKtx2 => {
@@ -8996,8 +8998,7 @@ mod owner_map_source_pbr_gpu_tests {
             .to_rgba8()
             .into_raw();
         assert_eq!(
-            sponge_source_normal,
-            wet_source_normal,
+            sponge_source_normal, wet_source_normal,
             "Sponge and Wet Sponge source normal PNG pixels are expected to decode identically"
         );
         info!(
@@ -9148,9 +9149,7 @@ mod owner_map_source_pbr_gpu_tests {
                 ),
                 None => info!(
                     "Owner-map readback watchdog: scene_ready={} data_ready={} expected_entity={:?} phase_frames=0",
-                    readbacks.scene_ready,
-                    readback_ready,
-                    readbacks.entity
+                    readbacks.scene_ready, readback_ready, readbacks.entity
                 ),
             }
         }
@@ -9259,13 +9258,11 @@ mod owner_map_source_pbr_gpu_tests {
             );
         render_app.add_systems(
             bevy::render::Render,
-            trace_owner_map_readback_source
-                .after(bevy::render::RenderSystems::PrepareResources),
+            trace_owner_map_readback_source.after(bevy::render::RenderSystems::PrepareResources),
         );
         render_app.add_systems(
             bevy::render::Render,
-            wait_for_owner_map_readback_device
-                .in_set(bevy::render::RenderSystems::PostCleanup),
+            wait_for_owner_map_readback_device.in_set(bevy::render::RenderSystems::PostCleanup),
         );
 
         assert!(
