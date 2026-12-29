@@ -4,10 +4,23 @@
     "attempt":  2,
     "target_ref":  "integration/natural-terrain-vegetation-wip",
     "target_sha":  "b8f43f5d66864a44d1358b1029641683eb40f6bf",
-    "status":  "running",
+    "status":  "failed",
     "created_utc":  "2026-12-28T21:20:00-06:00",
     "retry_of":  "993f296a764d2dc5e215ebadd4e1e968f9498a38",
-    "status_message":  "Creating the one-job JIT runner under Windows Job Object limits.",
+    "status_message":  "Process 15120 (pwsh.exe) outside Job Object; parent_pid=12336; path=C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pwsh.exe; created=12/28/2026 21:38:44; anchor_pid=15384; requested_root_pid=15384. JIT registration cleanup failed: gh: Bad request - Runner 25124-acer-jit-c91a5e3d7b20 is currently running a job and cannot be deleted. (HTTP 422)",
     "runner_name":  "25124-acer-jit-c91a5e3d7b20",
-    "updated_utc":  "2026-12-29T03:38:11.8894195Z"
+    "updated_utc":  "2026-12-29T03:38:55.6574706Z",
+    "run_id":  null,
+    "run_url":  null,
+    "conclusion":  "failure",
+    "worker_job_membership_verified":  false,
+    "runner_deregistered":  false,
+    "job_accounting":  {
+                           "TotalProcesses":  8,
+                           "ActiveProcesses":  4,
+                           "TotalTerminatedProcesses":  0,
+                           "TotalUserTime100ns":  98281250,
+                           "TotalKernelTime100ns":  18906250
+                       },
+    "result_message":  "Process 15120 (pwsh.exe) outside Job Object; parent_pid=12336; path=C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pwsh.exe; created=12/28/2026 21:38:44; anchor_pid=15384; requested_root_pid=15384. JIT registration cleanup failed: gh: Bad request - Runner 25124-acer-jit-c91a5e3d7b20 is currently running a job and cannot be deleted. (HTTP 422)"
 }
