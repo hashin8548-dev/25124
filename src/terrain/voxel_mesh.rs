@@ -5867,7 +5867,6 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                     .before(bevy::render::RenderSystems::Render),
             );
 
-        crate::blocks::register_block_material_texture_loading(&mut app);
         assert!(
             matches!(app.run(), AppExit::Success),
             "flower offscreen app must exit through its readback watchdog"
@@ -9204,6 +9203,7 @@ mod owner_map_source_pbr_gpu_tests {
                 })
                 .disable::<bevy::winit::WinitPlugin>(),
         );
+        crate::blocks::register_block_material_texture_loading(&mut app);
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
         app.insert_resource(config)
             .insert_resource(OwnerMapReadbackState {
