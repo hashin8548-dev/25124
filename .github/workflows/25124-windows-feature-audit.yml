@@ -126,6 +126,15 @@ jobs:
           cargo tree --locked --target x86_64-pc-windows-msvc -e features --invert bevy_render@0.20.1
           if ($LASTEXITCODE -ne 0) { throw "bevy_render feature-tree query failed: $LASTEXITCODE" }
 
+      - name: Check Rust formatting on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows cargo fmt check failed with exit code $LASTEXITCODE."
+          }
+
       - name: Check all targets on GitHub-hosted Windows
         id: hosted_check
         shell: pwsh
@@ -140,6 +149,30 @@ jobs:
             throw "Hosted Windows cargo check failed with exit code $LASTEXITCODE."
           }
 
+      - name: Run all tests on GitHub-hosted Windows
+        id: hosted_tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --all-targets --profile ci
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows cargo test failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Run strict Clippy on GitHub-hosted Windows
+        id: hosted_clippy
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo clippy --locked --all-targets --profile ci -- -D warnings
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows strict Clippy failed with exit code $LASTEXITCODE."
+          }
+
       - name: Record diagnostic result
         if: always()
         shell: pwsh
@@ -149,7 +182,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           @(
-            '## 25124 Windows feature audit'
+            '## 25124 Windows validation audit'
             ''
             "- Request: $env:REQUEST_ID"
             "- Target SHA: $env:TARGET_SHA"
