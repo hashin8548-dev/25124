@@ -8898,20 +8898,26 @@ mod owner_map_source_pbr_gpu_tests {
             oak_log_side_outlier_ratio * 100.0
         );
 
-        let sponge_normal = images.get(&sponge_handles.1).unwrap();
-        let wet_normal = images.get(&wet_handles.1).unwrap();
         assert_ne!(
             sponge_handles.1.id(),
             wet_handles.1.id(),
             "Sponge and Wet Sponge are distinct owner source files and must not alias"
         );
+        let sponge_source_normal = image::open(assets_root.join("textures/block/sponge_n.png"))
+            .expect("Sponge source normal must decode")
+            .to_rgba8()
+            .into_raw();
+        let wet_source_normal = image::open(assets_root.join("textures/block/wet_sponge_n.png"))
+            .expect("Wet Sponge source normal must decode")
+            .to_rgba8()
+            .into_raw();
         assert_eq!(
-            sponge_normal.data.as_deref(),
-            wet_normal.data.as_deref(),
-            "Sponge and Wet Sponge normal source pixels are expected to decode identically"
+            sponge_source_normal,
+            wet_source_normal,
+            "Sponge and Wet Sponge source normal PNG pixels are expected to decode identically"
         );
         info!(
-            "Owner-map fixture preserved distinct Sponge/Wet Sponge normal handles and identical decoded pixels"
+            "Owner-map fixture preserved distinct runtime normal handles and identical decoded source PNG pixels"
         );
         let camera_materials = [
             (
