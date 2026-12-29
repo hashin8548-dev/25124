@@ -99,12 +99,12 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:TARGET_SHA) {
             throw 'Checked-out source does not match the approved WIP SHA.'
           }
-          $branch = git symbolic-ref --short -q HEAD
-          if ($LASTEXITCODE -eq 0 -and $branch) {
-            throw "Expected detached HEAD; found branch '$branch'."
+          $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to read the checked-out Git ref (exit $LASTEXITCODE)."
           }
-          if ($LASTEXITCODE -ne 1) {
-            throw "Unable to verify detached HEAD (git exit $LASTEXITCODE)."
+          if ($branch -cne 'HEAD') {
+            throw "Expected detached HEAD; found branch '$branch'."
           }
           Write-Host "Detached target SHA: $head"
 
