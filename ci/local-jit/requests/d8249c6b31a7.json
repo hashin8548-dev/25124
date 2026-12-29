@@ -1,10 +1,19 @@
 {
-  "schema_version": 1,
-  "request_id": "d8249c6b31a7",
-  "target_ref": "integration/natural-terrain-vegetation-wip",
-  "target_sha": "b8f43f5d66864a44d1358b1029641683eb40f6bf",
-  "status": "queued",
-  "created_utc": "2026-12-29T04:25:00Z",
-  "retry_of": "a91b3c7d5e20",
-  "notes": "Fresh validation after proving Runner.Worker.exe and pinned portable pwsh.exe are members of the 50% CPU / 1 GiB Job Object. Allow the broker to run through the workflow without interruption."
+    "schema_version":  1,
+    "request_id":  "d8249c6b31a7",
+    "target_ref":  "integration/natural-terrain-vegetation-wip",
+    "target_sha":  "b8f43f5d66864a44d1358b1029641683eb40f6bf",
+    "status":  "failed",
+    "created_utc":  "2026-12-29T04:25:00Z",
+    "retry_of":  "a91b3c7d5e20",
+    "notes":  "Fresh validation after proving Runner.Worker.exe and pinned portable pwsh.exe are members of the 50% CPU / 1 GiB Job Object. Allow the broker to run through the workflow without interruption.",
+    "run_id":  null,
+    "run_url":  null,
+    "conclusion":  "failure",
+    "worker_job_membership_verified":  false,
+    "runner_deregistered":  true,
+    "job_accounting":  null,
+    "result_message":  "Main workflow changed from the reviewed blob: 82859d4da2e482095b18137134647acc0c9b5ac0",
+    "status_message":  "Main workflow changed from the reviewed blob: 82859d4da2e482095b18137134647acc0c9b5ac0",
+    "updated_utc":  "2026-12-29T04:24:19.6416785Z"
 }
