@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "request_id": "12374b8f76d2",
+  "target_ref": "integration/natural-terrain-vegetation-wip",
+  "target_sha": "12374b8f76d2c35b35fe7d13af33a0f92449f159",
+  "status": "queued",
+  "test_filters": [
+    "blocks::tests::block_catalog_exposes_all_requested_terrain_materials_without_duplicates",
+    "entity::tests::ground_jump_requires_stable_ground_contact_and_never_uses_air_assistance",
+    "liquid::collision_snapshot::tests::collision_snapshot_gpu_upload_readback_and_stale_completion_are_revision_safe",
+    "liquid::pbf_gpu::gpu_runtime_smoke_tests::source_predict_lava_codec_helpers_match_cpu_oracle_on_adapter",
+    "terrain::voxel_mesh::owner_map_source_pbr_gpu_tests::owner_oak_sponge_maps_load_bind_and_render_through_production_source_pbr_path",
+    "terrain::voxel_mesh::tests::pinned_1_19_2_bedrock_and_dirt_variants_render_from_catalogue_data",
+    "terrain::voxel_mesh::tests::pinned_1_19_2_sand_variants_remain_unresolved_and_not_registerable",
+    "terrain::voxel_collision::tests::collision_mesh_culls_both_sides_of_positive_and_negative_chunk_seams"
+  ],
+  "test_backend": "dx12"
+}
