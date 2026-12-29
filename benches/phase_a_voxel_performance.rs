@@ -8,6 +8,9 @@
 //! Suggested later command (not executed in this swarm):
 //! cargo bench --offline --profile ci --bench phase_a_voxel_performance -- --nocapture
 
+#[path = "../src/config/mod.rs"]
+mod config;
+
 #[path = "../src/voxel/mod.rs"]
 mod voxel;
 
