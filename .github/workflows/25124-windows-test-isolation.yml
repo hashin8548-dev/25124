@@ -1,0 +1,210 @@
+name: 25124 Windows Test Isolation
+run-name: 25124 Windows Test Isolation / ${{ github.event.after }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ci/windows-test-isolation/requests/*.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 25124-windows-test-isolation-${{ github.event.after }}
+  cancel-in-progress: false
+
+jobs:
+  focused-tests:
+    if: github.repository == 'hashin8548-dev/25124' && github.ref == 'refs/heads/main' && github.actor == 'hashin8548-dev'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Validate one allowlisted exact-SHA test request
+        id: request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+
+          $commit = Invoke-RestMethod -Method Get -Uri "$api/commits/$env:GITHUB_SHA" -Headers $headers
+          $changed = @($commit.files)
+          if ($changed.Count -ne 1 -or $changed[0].status -cne 'added') {
+            throw 'The isolation commit must add exactly one request file and change no other path.'
+          }
+
+          $requestPath = [string]$changed[0].filename
+          if ($requestPath -notmatch '^ci/windows-test-isolation/requests/([0-9a-f]{12})\.json$') {
+            throw 'The changed path is not a valid test-isolation request.'
+          }
+          $pathRequestId = $Matches[1]
+          $requestBlobSha = [string]$changed[0].sha
+          if ($requestBlobSha -notmatch '^[0-9a-f]{40}$') {
+            throw 'The new request has no valid Git blob SHA.'
+          }
+
+          $blob = Invoke-RestMethod -Method Get -Uri "$api/git/blobs/$requestBlobSha" -Headers $headers
+          if ($blob.encoding -cne 'base64') {
+            throw 'The request blob is not base64 encoded.'
+          }
+          $bytes = [Convert]::FromBase64String(($blob.content -replace '\s', ''))
+          $json = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
+
+          $expectedKeys = @('request_id', 'schema_version', 'status', 'target_ref', 'target_sha', 'test_filters', 'test_backend')
+          $actualKeys = @($json.Keys | ForEach-Object { [string]$_ })
+          $missingKeys = @($expectedKeys | Where-Object { $_ -cnotin $actualKeys })
+          $unknownKeys = @($actualKeys | Where-Object { $_ -cnotin $expectedKeys })
+          if ($missingKeys.Count -ne 0 -or $unknownKeys.Count -ne 0) {
+            throw 'The request has missing fields or fields outside the fixed schema.'
+          }
+          if ($json.schema_version -ne 1 -or $json.request_id -cne $pathRequestId -or $json.status -cne 'queued') {
+            throw 'Request schema version, ID or initial status is invalid.'
+          }
+          if ($json.target_ref -cne 'integration/natural-terrain-vegetation-wip' -or [string]$json.target_sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'Only the existing WIP branch and a full commit SHA are permitted.'
+          }
+          if ($json.test_backend -cne 'dx12') {
+            throw 'This focused diagnostic permits only the existing dx12 test-backend override.'
+          }
+          if ($json.test_filters -isnot [System.Array] -or $json.test_filters.Count -lt 1 -or $json.test_filters.Count -gt 7) {
+            throw 'test_filters must contain 1 to 7 exact allowlisted test names.'
+          }
+
+          $allowlist = @(
+            'blocks::tests::block_catalog_exposes_all_requested_terrain_materials_without_duplicates',
+            'entity::tests::ground_jump_requires_stable_ground_contact_and_never_uses_air_assistance',
+            'liquid::collision_snapshot::tests::collision_snapshot_gpu_upload_readback_and_stale_completion_are_revision_safe',
+            'liquid::pbf_gpu::gpu_runtime_smoke_tests::source_predict_lava_codec_helpers_match_cpu_oracle_on_adapter',
+            'terrain::voxel_mesh::owner_map_source_pbr_gpu_tests::owner_oak_sponge_maps_load_bind_and_render_through_production_source_pbr_path',
+            'terrain::voxel_mesh::tests::pinned_1_19_2_bedrock_and_sand_variants_render_from_catalogue_data',
+            'terrain::voxel_collision::tests::collision_mesh_culls_both_sides_of_positive_and_negative_chunk_seams'
+          )
+          $seen = @{}
+          foreach ($filter in $json.test_filters) {
+            if ($filter -isnot [string] -or $filter -cnotin $allowlist) {
+              throw 'A test filter is not present in the fixed allowlist.'
+            }
+            if ($seen.ContainsKey($filter)) {
+              throw 'Duplicate test filters are not permitted.'
+            }
+            $seen[$filter] = $true
+          }
+
+          $branch = Invoke-RestMethod -Method Get -Uri "$api/git/ref/heads/integration/natural-terrain-vegetation-wip" -Headers $headers
+          if ($branch.object.sha -cne $json.target_sha) {
+            throw 'The WIP branch tip changed after the diagnostic request was created.'
+          }
+
+          $filtersJson = ConvertTo-Json -InputObject @($json.test_filters) -Compress
+          $filtersBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($filtersJson))
+          "request_id=$($json.request_id)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "target_sha=$($json.target_sha)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "test_filters_base64=$filtersBase64" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "test_backend=dx12" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+
+      - name: Check out the exact WIP SHA without creating a branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.request.outputs.target_sha }}
+          lfs: true
+          fetch-depth: 1
+          clean: true
+
+      - name: Verify detached source revision
+        shell: pwsh
+        env:
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:TARGET_SHA) {
+            throw 'The checked-out source does not match the requested WIP SHA.'
+          }
+          $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $branch -cne 'HEAD') {
+            throw 'The checkout is not detached at the exact requested SHA.'
+          }
+          Write-Host "Detached target SHA: $head"
+
+      - name: Install stable MSVC Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run exact allowlisted tests serially with DX12 override
+        id: focused_tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-test-isolation-target
+          TEST_FILTERS_BASE64: ${{ steps.request.outputs.test_filters_base64 }}
+          TEST_BACKEND: ${{ steps.request.outputs.test_backend }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:TEST_BACKEND -cne 'dx12') {
+            throw 'Unexpected focused test backend.'
+          }
+
+          $filterJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TEST_FILTERS_BASE64))
+          $filters = @(ConvertFrom-Json -InputObject $filterJson)
+          if ($filters.Count -lt 1 -or $filters.Count -gt 7) {
+            throw 'Decoded filter count is outside the supported range.'
+          }
+
+          $env:LIQUID_TEST_BACKEND = 'dx12'
+          $results = [System.Collections.Generic.List[object]]::new()
+          foreach ($filter in $filters) {
+            Write-Host "==> Isolating test: $filter"
+            $cargoArgs = @(
+              'test', '--locked', '--profile', 'ci', '--bin', 'physics_sandbox',
+              [string]$filter, '--', '--exact', '--nocapture', '--test-threads=1'
+            )
+            & cargo @cargoArgs
+            $exitCode = $LASTEXITCODE
+            $results.Add([pscustomobject]@{ test = [string]$filter; exit_code = [int]$exitCode })
+            Write-Host "==> Test exit code: $exitCode"
+          }
+
+          $results | ConvertTo-Json -Depth 4 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $failed = @($results | Where-Object { $_.exit_code -ne 0 })
+          if ($failed.Count -gt 0) {
+            throw "$($failed.Count) isolated test processes failed."
+          }
+
+      - name: Record isolation summary
+        if: always()
+        shell: pwsh
+        env:
+          REQUEST_ID: ${{ steps.request.outputs.request_id }}
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          @(
+            '## 25124 Windows test isolation'
+            ''
+            "- Request: $env:REQUEST_ID"
+            "- Target SHA: $env:TARGET_SHA"
+            "- Hosted job status: $env:JOB_STATUS"
+            '- Runner: GitHub-hosted Windows; local ACER JIT runner not used'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Remove isolated test build output
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP '25124-windows-test-isolation-target'
+          if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
+          }
