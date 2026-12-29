@@ -1,8 +1,11 @@
 {
-  "schema_version": 1,
-  "request_id": "3b7f9e2a6c14",
-  "target_ref": "integration/natural-terrain-vegetation-wip",
-  "target_sha": "b8f43f5d66864a44d1358b1029641683eb40f6bf",
-  "status": "queued",
-  "created_utc": "2026-12-28T22:28:00-06:00"
+    "schema_version":  1,
+    "request_id":  "3b7f9e2a6c14",
+    "target_ref":  "integration/natural-terrain-vegetation-wip",
+    "target_sha":  "b8f43f5d66864a44d1358b1029641683eb40f6bf",
+    "status":  "running",
+    "created_utc":  "2026-12-28T22:28:00-06:00",
+    "status_message":  "Creating the one-job JIT runner under Windows Job Object limits.",
+    "runner_name":  "25124-acer-jit-3b7f9e2a6c14",
+    "updated_utc":  "2026-12-29T04:28:33.0286001Z"
 }
