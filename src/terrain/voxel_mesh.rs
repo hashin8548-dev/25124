@@ -8255,7 +8255,7 @@ mod owner_map_source_pbr_gpu_tests {
         time::Duration,
     };
 
-    use bevy::bevy_image::TextureFormatPixelInfo;
+    use bevy::image::TextureFormatPixelInfo;
     use bevy::{
         app::{AppExit, ScheduleRunnerPlugin},
         asset::{AssetMode, AssetPlugin},
