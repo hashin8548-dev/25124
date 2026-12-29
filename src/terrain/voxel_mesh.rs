@@ -8318,9 +8318,16 @@ mod owner_map_source_pbr_gpu_tests {
         mut frames: Local<u32>,
     ) {
         *frames += 1;
-        if let Err(error) =
-            render_device.poll(bevy::render::render_resource::PollType::Poll)
-        {
+        let poll_result =
+            render_device.poll(bevy::render::render_resource::PollType::Poll);
+        if *frames <= 8 {
+            info!(
+                "Owner-map readback device poll: render_frame={} result={:?}",
+                *frames,
+                poll_result
+            );
+        }
+        if let Err(error) = poll_result {
             warn!(
                 "Owner-map readback device poll failed at render frame {}: {error}",
                 *frames
