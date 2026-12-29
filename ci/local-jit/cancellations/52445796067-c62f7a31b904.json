@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "run_id": 52445796067,
+  "request_id": "c91a5e3d7b20",
+  "operation_id": "c62f7a31b904",
+  "reason": "Retry after fail-closed path discovery was corrected to read exact changed-file metadata from the GitHub commit API."
+}
