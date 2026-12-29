@@ -3,9 +3,7 @@ use std::borrow::Cow;
 use crate::{
     config::{VoxelTerrainSettings, WorldDimension, WorldGeneration},
     grid::GridSpec,
-    voxel::{
-        BlockStateRegistry, DimensionBounds, VoxelChunkRegion, VoxelRegionEditSnapshot,
-    },
+    voxel::{BlockStateRegistry, DimensionBounds, VoxelChunkRegion, VoxelRegionEditSnapshot},
 };
 
 mod voxel_terrain;

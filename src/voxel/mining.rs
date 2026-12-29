@@ -166,7 +166,9 @@ mod tests {
         let second = target(BlockPosition { x: 1, y: 0, z: 0 });
         session.advance(first, 1.0, 1.0, true, 0.25).unwrap();
         let previous_progress = session.progress();
-        session.advance(second.clone(), 1.0, 1.0, true, 0.01).unwrap();
+        session
+            .advance(second.clone(), 1.0, 1.0, true, 0.01)
+            .unwrap();
         assert!(session.progress() < previous_progress);
         assert_eq!(session.target(), Some(&second));
     }
@@ -176,8 +178,16 @@ mod tests {
         let mut session = VoxelMiningSession::default();
         let key = target(BlockPosition { x: 0, y: 0, z: 0 });
         assert!(session.advance(key.clone(), -1.0, 1.0, true, 1.0).is_err());
-        assert!(session.advance(key.clone(), 1.0, f32::NAN, true, 1.0).is_err());
-        assert!(session.advance(key.clone(), 1.0, 1.0, true, f32::INFINITY).is_err());
+        assert!(
+            session
+                .advance(key.clone(), 1.0, f32::NAN, true, 1.0)
+                .is_err()
+        );
+        assert!(
+            session
+                .advance(key.clone(), 1.0, 1.0, true, f32::INFINITY)
+                .is_err()
+        );
         session.advance(key, 1.0, 1.0, true, 10.0).unwrap();
         assert!(session.progress() < 1.0);
     }

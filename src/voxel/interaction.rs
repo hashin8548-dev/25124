@@ -207,10 +207,7 @@ struct BoxIntersection {
     face: Option<BlockFace>,
 }
 
-fn axis_traversal(
-    origin: f64,
-    direction: f64,
-) -> Result<AxisTraversal, BlockRaycastError> {
+fn axis_traversal(origin: f64, direction: f64) -> Result<AxisTraversal, BlockRaycastError> {
     let floor = origin.floor();
     if floor < i64::MIN as f64 || floor >= i64::MAX as f64 {
         return Err(BlockRaycastError::CoordinateOutOfRange);
@@ -527,12 +524,7 @@ fn intersect_unit_box_with_offset(
             shape.max[0],
             f64::from(position_offset[0]),
         )?,
-        exact_unit_box_axis_bounds(
-            i64::from(position.y),
-            shape.min[1],
-            shape.max[1],
-            0.0,
-        )?,
+        exact_unit_box_axis_bounds(i64::from(position.y), shape.min[1], shape.max[1], 0.0)?,
         exact_unit_box_axis_bounds(
             position.z,
             shape.min[2],
@@ -616,9 +608,9 @@ mod tests {
     };
     use crate::voxel::{
         BlockCapabilities, BlockInteractions, BlockPosition, BlockStateDefinition, BlockStateKey,
-        BlockStateRegistry, CollisionShape, CollisionShapeTable, DimensionBounds, FluidCollisionPolicy, FluidKind,
-        FluidProperties, ModelGeometry, NamespacedId, RenderClass, SelectionShape, UnitBox,
-        VoxelChunk, VoxelChunkRegion, VoxelWorldOwner,
+        BlockStateRegistry, CollisionShape, CollisionShapeTable, DimensionBounds,
+        FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, NamespacedId, RenderClass,
+        SelectionShape, UnitBox, VoxelChunk, VoxelChunkRegion, VoxelWorldOwner,
     };
 
     fn full_cube_definition(id: &str) -> BlockStateDefinition {
@@ -1515,7 +1507,10 @@ mod tests {
                 .contains("no unambiguous placement face")
         );
         let unchanged = owner.read_epoch().unwrap();
-        assert_eq!(unchanged.owner_epoch_sequence(), epoch.owner_epoch_sequence());
+        assert_eq!(
+            unchanged.owner_epoch_sequence(),
+            epoch.owner_epoch_sequence()
+        );
         assert_eq!(unchanged.event_feed_sequence(), epoch.event_feed_sequence());
     }
 

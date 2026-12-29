@@ -296,16 +296,46 @@ fn load_pinned_block_tags(
         "minecraft:warped_stem",
     ];
     const PINNED_LOG_DEPENDENCIES: &[(&str, &str)] = &[
-        ("data/minecraft/tags/blocks/acacia_logs.json", "84a0bc4c69e81e1a6ae4a09e4d959e396845823f"),
-        ("data/minecraft/tags/blocks/birch_logs.json", "9203a57bff1f1fe511ef28463f2db3b961907ffc"),
-        ("data/minecraft/tags/blocks/crimson_stems.json", "f78c7a3ca2cf29999c039bd9287773c32b41c056"),
-        ("data/minecraft/tags/blocks/dark_oak_logs.json", "f7f5a28e2df107d0819598c4a604a698c9f8cc43"),
-        ("data/minecraft/tags/blocks/jungle_logs.json", "437efbffa0f570603cd191c1c73aca0a64f0a930"),
-        ("data/minecraft/tags/blocks/logs_that_burn.json", "61d21004239f87049795b4b119685f2e326dea79"),
-        ("data/minecraft/tags/blocks/mangrove_logs.json", "d69fadff577943b3cb09659de27aae8dd8fa3a93"),
-        ("data/minecraft/tags/blocks/oak_logs.json", "d4bae2a20a7b5fef147bc50c8cfe843be5c10e36"),
-        ("data/minecraft/tags/blocks/spruce_logs.json", "a800842078ed82d0c9451be4266b3810dbec5599"),
-        ("data/minecraft/tags/blocks/warped_stems.json", "4da638696c9f3f0085328c693dd321f3332f025a"),
+        (
+            "data/minecraft/tags/blocks/acacia_logs.json",
+            "84a0bc4c69e81e1a6ae4a09e4d959e396845823f",
+        ),
+        (
+            "data/minecraft/tags/blocks/birch_logs.json",
+            "9203a57bff1f1fe511ef28463f2db3b961907ffc",
+        ),
+        (
+            "data/minecraft/tags/blocks/crimson_stems.json",
+            "f78c7a3ca2cf29999c039bd9287773c32b41c056",
+        ),
+        (
+            "data/minecraft/tags/blocks/dark_oak_logs.json",
+            "f7f5a28e2df107d0819598c4a604a698c9f8cc43",
+        ),
+        (
+            "data/minecraft/tags/blocks/jungle_logs.json",
+            "437efbffa0f570603cd191c1c73aca0a64f0a930",
+        ),
+        (
+            "data/minecraft/tags/blocks/logs_that_burn.json",
+            "61d21004239f87049795b4b119685f2e326dea79",
+        ),
+        (
+            "data/minecraft/tags/blocks/mangrove_logs.json",
+            "d69fadff577943b3cb09659de27aae8dd8fa3a93",
+        ),
+        (
+            "data/minecraft/tags/blocks/oak_logs.json",
+            "d4bae2a20a7b5fef147bc50c8cfe843be5c10e36",
+        ),
+        (
+            "data/minecraft/tags/blocks/spruce_logs.json",
+            "a800842078ed82d0c9451be4266b3810dbec5599",
+        ),
+        (
+            "data/minecraft/tags/blocks/warped_stems.json",
+            "4da638696c9f3f0085328c693dd321f3332f025a",
+        ),
     ];
 
     let path = data_root.join(MANIFEST_NAME);
@@ -317,13 +347,15 @@ fn load_pinned_block_tags(
     if manifest.schema_version != 1 {
         return Err(format!(
             "{} schema version {} is unsupported",
-            path.display(), manifest.schema_version
+            path.display(),
+            manifest.schema_version
         ));
     }
     if manifest.target.minecraft_version != "1.19.2"
-        || !manifest.target.client_jar_sha1.eq_ignore_ascii_case(
-            "055b30d860ead928cba3849ba920c88b6950b654"
-        )
+        || !manifest
+            .target
+            .client_jar_sha1
+            .eq_ignore_ascii_case("055b30d860ead928cba3849ba920c88b6950b654")
     {
         return Err(format!(
             "{} does not target the pinned Minecraft 1.19.2 client",
@@ -343,7 +375,8 @@ fn load_pinned_block_tags(
         if tag_id.to_string() != entry.tag_id || !seen_tags.insert(entry.tag_id.clone()) {
             return Err(format!(
                 "{} contains an unsupported, duplicate, or non-canonical tag ID '{}'",
-                path.display(), entry.tag_id
+                path.display(),
+                entry.tag_id
             ));
         }
 
@@ -368,7 +401,8 @@ fn load_pinned_block_tags(
             _ => {
                 return Err(format!(
                     "{} contains an unsupported tag ID '{}'",
-                    path.display(), entry.tag_id
+                    path.display(),
+                    entry.tag_id
                 ));
             }
         };
@@ -376,14 +410,22 @@ fn load_pinned_block_tags(
         if entry.source.repository != "InventivetalentDev/minecraft-assets"
             || entry.source.git_ref != "1.19.2"
             || entry.source.path != expected_path
-            || !entry.source.git_blob_sha1.eq_ignore_ascii_case(expected_sha)
+            || !entry
+                .source
+                .git_blob_sha1
+                .eq_ignore_ascii_case(expected_sha)
         {
             return Err(format!(
                 "{} tag '{}' source does not match its pinned 1.19.2 block-tag asset",
-                path.display(), entry.tag_id
+                path.display(),
+                entry.tag_id
             ));
         }
-        validate_digest(&entry.source.git_blob_sha1, 40, "block tag source git_blob_sha1")?;
+        validate_digest(
+            &entry.source.git_blob_sha1,
+            40,
+            "block tag source git_blob_sha1",
+        )?;
 
         let mut actual_dependencies = BTreeMap::new();
         for dependency in &entry.source.dependencies {
@@ -398,7 +440,9 @@ fn load_pinned_block_tags(
             {
                 return Err(format!(
                     "{} tag '{}' repeats dependency source '{}'",
-                    path.display(), entry.tag_id, dependency.path
+                    path.display(),
+                    entry.tag_id,
+                    dependency.path
                 ));
             }
         }
@@ -409,7 +453,8 @@ fn load_pinned_block_tags(
         if actual_dependencies != expected_dependencies {
             return Err(format!(
                 "{} tag '{}' dependency provenance differs from the pinned 1.19.2 tag closure",
-                path.display(), entry.tag_id
+                path.display(),
+                entry.tag_id
             ));
         }
 
@@ -420,7 +465,9 @@ fn load_pinned_block_tags(
             if block_id.to_string() != member || !unique.insert(block_id.clone()) {
                 return Err(format!(
                     "{} tag '{}' contains a non-canonical or duplicate member '{}'",
-                    path.display(), entry.tag_id, member
+                    path.display(),
+                    entry.tag_id,
+                    member
                 ));
             }
             members.push(block_id);
@@ -432,7 +479,8 @@ fn load_pinned_block_tags(
         if unique != expected_members {
             return Err(format!(
                 "{} tag '{}' membership differs from the pinned Minecraft 1.19.2 source tag closure",
-                path.display(), entry.tag_id
+                path.display(),
+                entry.tag_id
             ));
         }
         registry.register_block_tag(tag_id, members)?;
@@ -481,7 +529,11 @@ pub fn load_block_catalogue(
     }
     validate_target_reference(&document.target)?;
     let identity_inventory = validate_identity_inventory(&document.identity_inventory)?;
-    apply_voxel_block_candidate_supplement(&context.data_root, &document.target, &mut document.entries)?;
+    apply_voxel_block_candidate_supplement(
+        &context.data_root,
+        &document.target,
+        &mut document.entries,
+    )?;
 
     let mut shapes = BTreeMap::new();
     for mut shape in document.shapes {
@@ -515,9 +567,10 @@ pub fn load_block_catalogue(
             ));
         }
         validate_entry_identity_metadata(&entry, &block_id, &document.identity_inventory)?;
-        let behavior_definition = entry.behavior_definition.clone().ok_or_else(|| {
-            format!("{block_id} is missing its explicit behavior definition")
-        })?;
+        let behavior_definition = entry
+            .behavior_definition
+            .clone()
+            .ok_or_else(|| format!("{block_id} is missing its explicit behavior definition"))?;
         behavior_registry.register(block_id.clone(), behavior_definition.clone())?;
         if entry.reason.trim().is_empty()
             || entry.canonical_source.trim().is_empty()
@@ -607,8 +660,17 @@ pub fn load_block_catalogue(
                         block_id
                     ));
                 }
-                validate_available_admission(&block_id, &entry, &definition, referenced_shape, &context)?;
-                if behavior_registry.registerable_definition(&block_id).is_none() {
+                validate_available_admission(
+                    &block_id,
+                    &entry,
+                    &definition,
+                    referenced_shape,
+                    &context,
+                )?;
+                if behavior_registry
+                    .registerable_definition(&block_id)
+                    .is_none()
+                {
                     return Err(format!(
                         "available mapping {} has a blocked or incomplete behavior definition",
                         block_id
@@ -698,11 +760,18 @@ fn apply_voxel_block_candidate_supplement(
     }
     validate_target_reference(&supplement.target)?;
     if supplement.target.minecraft_version != catalogue_target.minecraft_version
-        || !supplement.target.client_jar_sha1.eq_ignore_ascii_case(&catalogue_target.client_jar_sha1)
-        || !supplement.target.client_jar_sha256.eq_ignore_ascii_case(&catalogue_target.client_jar_sha256)
-        || !supplement.target.prismarine_blocks_sha256.eq_ignore_ascii_case(
-            &catalogue_target.prismarine_blocks_sha256,
-        )
+        || !supplement
+            .target
+            .client_jar_sha1
+            .eq_ignore_ascii_case(&catalogue_target.client_jar_sha1)
+        || !supplement
+            .target
+            .client_jar_sha256
+            .eq_ignore_ascii_case(&catalogue_target.client_jar_sha256)
+        || !supplement
+            .target
+            .prismarine_blocks_sha256
+            .eq_ignore_ascii_case(&catalogue_target.prismarine_blocks_sha256)
     {
         return Err(format!(
             "{} target does not match the main canonical block catalogue",
@@ -733,7 +802,10 @@ fn apply_voxel_block_candidate_supplement(
                 candidate.block_id
             ));
         }
-        let Some(base) = entries.iter_mut().find(|entry| entry.block_id == candidate.block_id) else {
+        let Some(base) = entries
+            .iter_mut()
+            .find(|entry| entry.block_id == candidate.block_id)
+        else {
             return Err(format!(
                 "{} candidate '{}' is absent from the main identity inventory",
                 path.display(),
@@ -856,7 +928,13 @@ fn validate_entry_identity_metadata(
     let is_bigglobe = inventory.bigglobe_3_12_0_registered_block_ids.contains(&id);
     let is_incompatible_source = inventory.incompatible_source_block_ids.contains(&id);
 
-    validate_catalogue_source_evidence(entry, &id, is_vanilla, is_bigglobe, is_incompatible_source)?;
+    validate_catalogue_source_evidence(
+        entry,
+        &id,
+        is_vanilla,
+        is_bigglobe,
+        is_incompatible_source,
+    )?;
 
     if is_vanilla {
         let canonical = entry
@@ -962,25 +1040,40 @@ fn validate_catalogue_source_evidence(
     let evidence = entry.source_behavior.as_ref().ok_or_else(|| {
         format!("{block_id} is missing its structured source behavior disposition")
     })?;
-    validate_digest(&evidence.evidence_sha256, 64, "source_behavior.evidence_sha256")?;
+    validate_digest(
+        &evidence.evidence_sha256,
+        64,
+        "source_behavior.evidence_sha256",
+    )?;
     for (label, values) in [
         ("handler_families", &evidence.handler_families),
-        ("source_class_capability_families", &evidence.source_class_capability_families),
-        ("source_interface_capability_families", &evidence.source_interface_capability_families),
+        (
+            "source_class_capability_families",
+            &evidence.source_class_capability_families,
+        ),
+        (
+            "source_interface_capability_families",
+            &evidence.source_interface_capability_families,
+        ),
         ("lifecycle_method_names", &evidence.lifecycle_method_names),
     ] {
         let unique: BTreeSet<_> = values.iter().collect();
         if unique.len() != values.len() || values.iter().any(|value| value.trim().is_empty()) {
-            return Err(format!("{block_id} source behavior {label} contains empty or duplicate entries"));
+            return Err(format!(
+                "{block_id} source behavior {label} contains empty or duplicate entries"
+            ));
         }
     }
     if evidence.review_status.trim().is_empty() {
-        return Err(format!("{block_id} source behavior evidence has no review status"));
+        return Err(format!(
+            "{block_id} source behavior evidence has no review status"
+        ));
     }
 
-    let behavior = entry.behavior_definition.as_ref().ok_or_else(|| {
-        format!("{block_id} is missing its explicit target behavior definition")
-    })?;
+    let behavior = entry
+        .behavior_definition
+        .as_ref()
+        .ok_or_else(|| format!("{block_id} is missing its explicit target behavior definition"))?;
     behavior.validate()?;
 
     if is_vanilla {
@@ -1009,7 +1102,9 @@ fn validate_catalogue_source_evidence(
             .as_ref()
             .map(|definition| definition.capabilities.support.clone())
             .unwrap_or_else(|| behavior_support_rule(&behavior.handler));
-        behavior.handler.validate(&id, &state_properties, &support)?;
+        behavior
+            .handler
+            .validate(&id, &state_properties, &support)?;
 
         match evidence.classification {
             SourceBehaviorClassification::Static => {
@@ -1017,7 +1112,9 @@ fn validate_catalogue_source_evidence(
                     || !matches!(behavior.handler, BlockBehaviorHandler::Static)
                     || !behavior.blockers.is_empty()
                 {
-                    return Err(format!("{block_id} static source behavior must be explicitly static"));
+                    return Err(format!(
+                        "{block_id} static source behavior must be explicitly static"
+                    ));
                 }
             }
             SourceBehaviorClassification::Dynamic => {
@@ -1034,10 +1131,7 @@ fn validate_catalogue_source_evidence(
                     }
                     BehaviorDisposition::Implemented => {
                         validate_dynamic_flower_behavior_implementation(
-                            entry,
-                            block_id,
-                            evidence,
-                            behavior,
+                            entry, block_id, evidence, behavior,
                         )?;
                     }
                     _ => {
@@ -1063,10 +1157,8 @@ fn validate_catalogue_source_evidence(
                     "support_attached_light_emitter",
                 ] {
                     let source_requires_handler = source_families.contains(family);
-                    let catalogue_has_handler = behavior_has_typed_family_handler(
-                        &behavior.handler,
-                        family,
-                    );
+                    let catalogue_has_handler =
+                        behavior_has_typed_family_handler(&behavior.handler, family);
                     if source_requires_handler != catalogue_has_handler {
                         return Err(format!(
                             "{block_id} behavior handler mapping for source family '{family}' is incomplete or unsupported"
@@ -1074,29 +1166,46 @@ fn validate_catalogue_source_evidence(
                     }
                 }
             }
-            _ => return Err(format!("{block_id} has an invalid vanilla source behavior classification")),
+            _ => {
+                return Err(format!(
+                    "{block_id} has an invalid vanilla source behavior classification"
+                ));
+            }
         }
 
         if evidence.evidence_path
             != "target/voxel-catalogue-reference/minecraft-1.19.2-block-behavior-matrix.json"
-            || !evidence.evidence_sha256.eq_ignore_ascii_case(TARGET_BEHAVIOR_MATRIX_SHA256)
+            || !evidence
+                .evidence_sha256
+                .eq_ignore_ascii_case(TARGET_BEHAVIOR_MATRIX_SHA256)
         {
-            return Err(format!("{block_id} behavior evidence does not match the pinned 1.19.2 matrix"));
+            return Err(format!(
+                "{block_id} behavior evidence does not match the pinned 1.19.2 matrix"
+            ));
         }
-        if evidence.source_class_name.as_deref().is_none_or(str::is_empty) {
-            return Err(format!("{block_id} source behavior class mapping is incomplete"));
+        if evidence
+            .source_class_name
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
+            return Err(format!(
+                "{block_id} source behavior class mapping is incomplete"
+            ));
         }
         if evidence.classification == SourceBehaviorClassification::Dynamic
             && evidence.handler_families.is_empty()
             && evidence.source_class_capability_families.is_empty()
             && evidence.source_interface_capability_families.is_empty()
         {
-            return Err(format!("{block_id} dynamic behavior has no source handler/capability family"));
+            return Err(format!(
+                "{block_id} dynamic behavior has no source handler/capability family"
+            ));
         }
 
-        let target = entry.target_semantics.as_ref().ok_or_else(|| {
-            format!("{block_id} is missing pinned light/mining/drop semantics")
-        })?;
+        let target = entry
+            .target_semantics
+            .as_ref()
+            .ok_or_else(|| format!("{block_id} is missing pinned light/mining/drop semantics"))?;
         validate_target_semantics(block_id, target)?;
         if let Some(definition) = &entry.definition {
             let expected_tools = target
@@ -1141,10 +1250,14 @@ fn validate_catalogue_source_evidence(
         if evidence.classification != SourceBehaviorClassification::Unresolved
             || evidence.evidence_path
                 != "target/voxel-catalogue-reference/bigglobe-block-semantics.json"
-            || !evidence.evidence_sha256.eq_ignore_ascii_case(BIGGLOBE_BLOCK_SEMANTICS_SHA256)
+            || !evidence
+                .evidence_sha256
+                .eq_ignore_ascii_case(BIGGLOBE_BLOCK_SEMANTICS_SHA256)
             || entry.target_semantics.is_some()
         {
-            return Err(format!("{block_id} Big Globe behavior must remain explicitly unresolved"));
+            return Err(format!(
+                "{block_id} Big Globe behavior must remain explicitly unresolved"
+            ));
         }
     } else if is_incompatible_source {
         behavior.handler.validate(
@@ -1163,10 +1276,14 @@ fn validate_catalogue_source_evidence(
         if evidence.classification != SourceBehaviorClassification::Incompatible
             || evidence.evidence_path
                 != "target/voxel-catalogue-reference/miejojo-source-pack-audit-v2.json"
-            || !evidence.evidence_sha256.eq_ignore_ascii_case(SOURCE_OVERRIDE_AUDIT_SHA256)
+            || !evidence
+                .evidence_sha256
+                .eq_ignore_ascii_case(SOURCE_OVERRIDE_AUDIT_SHA256)
             || entry.target_semantics.is_some()
         {
-            return Err(format!("{block_id} incompatible source identity has an invalid behavior disposition"));
+            return Err(format!(
+                "{block_id} incompatible source identity has an invalid behavior disposition"
+            ));
         }
     } else {
         return Err(format!("{block_id} has no source evidence partition"));
@@ -1191,16 +1308,18 @@ fn validate_dynamic_flower_behavior_implementation(
         ));
     }
 
-    let expected_families = BTreeSet::from([
-        "neighbor_updates",
-        "placement_and_support",
-    ]);
-    let actual_families: BTreeSet<_> =
-        evidence.handler_families.iter().map(String::as_str).collect();
-    let actual_methods: BTreeSet<_> =
-        evidence.lifecycle_method_names.iter().map(String::as_str).collect();
-    let expected_methods =
-        BTreeSet::from(["canPlaceAt", "getStateForNeighborUpdate"]);
+    let expected_families = BTreeSet::from(["neighbor_updates", "placement_and_support"]);
+    let actual_families: BTreeSet<_> = evidence
+        .handler_families
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let actual_methods: BTreeSet<_> = evidence
+        .lifecycle_method_names
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let expected_methods = BTreeSet::from(["canPlaceAt", "getStateForNeighborUpdate"]);
     if actual_families != expected_families
         || !evidence.source_class_capability_families.is_empty()
         || !evidence.source_interface_capability_families.is_empty()
@@ -1285,28 +1404,39 @@ fn validate_target_semantics(
     target: &TargetBlockSemanticsEvidence,
 ) -> Result<(), String> {
     if target.emitted_block_light > 15 || target.block_light_filter > 15 {
-        return Err(format!("{block_id} pinned light values must be in the range 0..=15"));
+        return Err(format!(
+            "{block_id} pinned light values must be in the range 0..=15"
+        ));
     }
     if !target.hardness.is_finite()
         || (target.hardness < 0.0 && target.diggable)
         || !target.blast_resistance.is_finite()
         || target.blast_resistance < 0.0
     {
-        return Err(format!("{block_id} pinned mining values are invalid or contradict diggability"));
+        return Err(format!(
+            "{block_id} pinned mining values are invalid or contradict diggability"
+        ));
     }
     if target.material.trim().is_empty()
         || target.collision_selection_status.trim().is_empty()
         || target.physical_properties_status.trim().is_empty()
     {
-        return Err(format!("{block_id} pinned target capability evidence is incomplete"));
+        return Err(format!(
+            "{block_id} pinned target capability evidence is incomplete"
+        ));
     }
     for (label, values) in [
-        ("harvest_tool_item_ids", target.harvest_tool_item_ids.as_ref()),
+        (
+            "harvest_tool_item_ids",
+            target.harvest_tool_item_ids.as_ref(),
+        ),
         ("drop_item_numeric_ids", Some(&target.drop_item_numeric_ids)),
     ] {
         if let Some(values) = values {
             if values.contains(&0) || values.iter().collect::<BTreeSet<_>>().len() != values.len() {
-                return Err(format!("{block_id} {label} contains zero or duplicate item IDs"));
+                return Err(format!(
+                    "{block_id} {label} contains zero or duplicate item IDs"
+                ));
             }
         }
     }
@@ -1784,8 +1914,9 @@ fn validate_available_admission(
     let canonical_state = entry.canonical_state.as_ref().ok_or_else(|| {
         format!("available mapping {block_id} has no canonical state domain for render evidence")
     })?;
-    let canonical_state_descriptor = serde_json::to_value(canonical_state)
-        .map_err(|error| format!("available mapping {block_id} canonical state descriptor is invalid: {error}"))?;
+    let canonical_state_descriptor = serde_json::to_value(canonical_state).map_err(|error| {
+        format!("available mapping {block_id} canonical state descriptor is invalid: {error}")
+    })?;
     let project_root = context.project_root.as_path();
     let candidate_descriptor = serde_json::json!({
         "block_id": block_id.to_string(),
@@ -1873,9 +2004,8 @@ fn validate_render_material_contract(
         ));
     }
 
-    let requires_two_sided = |geometry: &ModelGeometry| {
-        matches!(geometry, ModelGeometry::CrossedPlanes)
-    };
+    let requires_two_sided =
+        |geometry: &ModelGeometry| matches!(geometry, ModelGeometry::CrossedPlanes);
     if requires_two_sided(&definition.capabilities.model.geometry)
         && render_class != RenderClass::DoubleSidedCutout
     {
@@ -2152,7 +2282,7 @@ mod tests {
         }).to_string()
     }
 
-        #[test]
+    #[test]
     fn pinned_dirt_block_tag_manifest_loads_from_versioned_data() {
         let data_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
         let mut registry = BlockStateRegistry::new();
@@ -2179,10 +2309,7 @@ mod tests {
         }
         assert!(
             !registry
-                .block_tag_contains(
-                    &dirt,
-                    &NamespacedId::parse("minecraft:granite").unwrap()
-                )
+                .block_tag_contains(&dirt, &NamespacedId::parse("minecraft:granite").unwrap())
                 .unwrap()
         );
 
@@ -2234,10 +2361,7 @@ mod tests {
         }
         assert!(
             !registry
-                .block_tag_contains(
-                    &logs,
-                    &NamespacedId::parse("minecraft:granite").unwrap()
-                )
+                .block_tag_contains(&logs, &NamespacedId::parse("minecraft:granite").unwrap())
                 .unwrap(),
             "non-log blocks must not enter the pinned logs tag"
         );
@@ -2252,7 +2376,7 @@ mod tests {
         );
     }
 
-#[test]
+    #[test]
     fn pinned_logs_tag_manifest_rejects_tampered_source_closure() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let source: serde_json::Value =
@@ -2298,8 +2422,7 @@ mod tests {
         );
 
         let mut duplicate_dependency = source.clone();
-        let first_dependency =
-            duplicate_dependency["tags"][1]["source"]["dependencies"][0].clone();
+        let first_dependency = duplicate_dependency["tags"][1]["source"]["dependencies"][0].clone();
         duplicate_dependency["tags"][1]["source"]["dependencies"]
             .as_array_mut()
             .unwrap()
@@ -2326,13 +2449,11 @@ mod tests {
         fs::remove_dir_all(temp_root).unwrap();
     }
 
-#[test]
+    #[test]
     fn catalogue_tag_manifest_uses_configured_data_root_not_assets_parent() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let data_root = std::env::temp_dir().join(format!(
-            "25124-voxel-tag-data-root-{}",
-            std::process::id()
-        ));
+        let data_root =
+            std::env::temp_dir().join(format!("25124-voxel-tag-data-root-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data_root);
         fs::create_dir_all(&data_root).unwrap();
         fs::copy(
@@ -2367,15 +2488,14 @@ mod tests {
         fs::remove_dir_all(data_root).unwrap();
     }
 
-#[test]
+    #[test]
     fn loader_rejects_capability_behavior_drift_from_catalogue_descriptor() {
         let (materials, assets) = project_context();
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
-        value["entries"][0]["definition"]["capabilities"]["behavior"] =
-            serde_json::json!({
-                "kind": "gravity",
-                "maximum_fall_distance": 512
-            });
+        value["entries"][0]["definition"]["capabilities"]["behavior"] = serde_json::json!({
+            "kind": "gravity",
+            "maximum_fall_distance": 512
+        });
 
         let error = load_block_catalogue(
             &value.to_string(),
@@ -2388,7 +2508,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error.contains("runtime definition light/mining/behavior disagrees with pinned target semantics"),
+            error.contains(
+                "runtime definition light/mining/behavior disagrees with pinned target semantics"
+            ),
             "the loader must reject behavior descriptors that disagree with pinned target semantics: {error}"
         );
     }
@@ -2543,8 +2665,7 @@ mod tests {
             if let Some(definition) = &entry.definition {
                 let behavior = entry.behavior_definition.as_ref().unwrap();
                 assert_eq!(
-                    definition.capabilities.behavior,
-                    behavior.handler,
+                    definition.capabilities.behavior, behavior.handler,
                     "{} runtime capability handler must match its per-identity catalogue handler",
                     entry.block_id
                 );
@@ -2566,17 +2687,34 @@ mod tests {
         assert_eq!(count_behavior(BehaviorDisposition::Unclassified), 0);
         for entry in &catalogue.entries {
             let behavior = entry.behavior_definition.as_ref().unwrap();
-            behavior.validate().unwrap_or_else(|error| panic!("{}: {error}", entry.block_id));
+            behavior
+                .validate()
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.block_id));
             match entry.source_behavior.as_ref().unwrap().classification {
                 SourceBehaviorClassification::Static => {
-                    assert_eq!(behavior.disposition, BehaviorDisposition::Static, "{}", entry.block_id);
+                    assert_eq!(
+                        behavior.disposition,
+                        BehaviorDisposition::Static,
+                        "{}",
+                        entry.block_id
+                    );
                 }
                 SourceBehaviorClassification::Dynamic
                 | SourceBehaviorClassification::Unresolved => {
-                    assert_eq!(behavior.disposition, BehaviorDisposition::Blocked, "{}", entry.block_id);
+                    assert_eq!(
+                        behavior.disposition,
+                        BehaviorDisposition::Blocked,
+                        "{}",
+                        entry.block_id
+                    );
                 }
                 SourceBehaviorClassification::Incompatible => {
-                    assert_eq!(behavior.disposition, BehaviorDisposition::Unsupported, "{}", entry.block_id);
+                    assert_eq!(
+                        behavior.disposition,
+                        BehaviorDisposition::Unsupported,
+                        "{}",
+                        entry.block_id
+                    );
                 }
             }
             if entry.status == MappingStatus::Available {
@@ -2587,25 +2725,32 @@ mod tests {
             let direct = match (handler, expected) {
                 (BlockBehaviorHandler::Gravity { .. }, "gravity") => true,
                 (BlockBehaviorHandler::SpreadableSurface { .. }, "spreadable_surface") => true,
-                (BlockBehaviorHandler::AxisOrientedPlacement { .. }, "axis_oriented_placement") => true,
+                (BlockBehaviorHandler::AxisOrientedPlacement { .. }, "axis_oriented_placement") => {
+                    true
+                }
                 (BlockBehaviorHandler::LeafDistanceDecay { .. }, "leaf_distance_decay") => true,
                 (BlockBehaviorHandler::PlantSupport { .. }, "plant_support") => true,
                 (BlockBehaviorHandler::CropGrowth { .. }, "crop_growth") => true,
                 _ => false,
             };
-            direct || match handler {
-                BlockBehaviorHandler::Composite { handlers } => {
-                    handlers.iter().any(|child| contains_kind(child, expected))
+            direct
+                || match handler {
+                    BlockBehaviorHandler::Composite { handlers } => {
+                        handlers.iter().any(|child| contains_kind(child, expected))
+                    }
+                    _ => false,
                 }
-                _ => false,
-            }
         }
-        let composite_count = catalogue.entries.iter().filter(|entry| {
-            matches!(
-                &entry.behavior_definition.as_ref().unwrap().handler,
-                BlockBehaviorHandler::Composite { .. }
-            )
-        }).count();
+        let composite_count = catalogue
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    &entry.behavior_definition.as_ref().unwrap().handler,
+                    BlockBehaviorHandler::Composite { .. }
+                )
+            })
+            .count();
         assert_eq!(composite_count, 92);
         for (block_id, kind) in [
             ("minecraft:sand", "gravity"),
@@ -2615,21 +2760,51 @@ mod tests {
             ("minecraft:torch", "plant_support"),
             ("minecraft:wheat", "crop_growth"),
         ] {
-            let entry = catalogue.entries.iter().find(|entry| entry.block_id == block_id).unwrap();
+            let entry = catalogue
+                .entries
+                .iter()
+                .find(|entry| entry.block_id == block_id)
+                .unwrap();
             let behavior = entry.behavior_definition.as_ref().unwrap();
-            assert_eq!(behavior.disposition, BehaviorDisposition::Blocked, "{block_id}");
-            assert!(contains_kind(&behavior.handler, kind), "{block_id} missing {kind}");
-            assert!(behavior.handler.has_blocker(), "{block_id} must retain its lifecycle blocker");
-            assert!(!behavior.is_registerable(), "{block_id} must not be admitted");
+            assert_eq!(
+                behavior.disposition,
+                BehaviorDisposition::Blocked,
+                "{block_id}"
+            );
+            assert!(
+                contains_kind(&behavior.handler, kind),
+                "{block_id} missing {kind}"
+            );
+            assert!(
+                behavior.handler.has_blocker(),
+                "{block_id} must retain its lifecycle blocker"
+            );
+            assert!(
+                !behavior.is_registerable(),
+                "{block_id} must not be admitted"
+            );
         }
         let count_source_family = |family: &str| {
-            catalogue.entries.iter().filter(|entry| {
-                entry.source_behavior.as_ref().is_some_and(|evidence| {
-                    evidence.handler_families.iter().any(|value| value == family)
-                        || evidence.source_class_capability_families.iter().any(|value| value == family)
-                        || evidence.source_interface_capability_families.iter().any(|value| value == family)
+            catalogue
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.source_behavior.as_ref().is_some_and(|evidence| {
+                        evidence
+                            .handler_families
+                            .iter()
+                            .any(|value| value == family)
+                            || evidence
+                                .source_class_capability_families
+                                .iter()
+                                .any(|value| value == family)
+                            || evidence
+                                .source_interface_capability_families
+                                .iter()
+                                .any(|value| value == family)
+                    })
                 })
-            }).count()
+                .count()
         };
         assert_eq!(count_source_family("gravity_falling_block"), 23);
         assert_eq!(count_source_family("axis_oriented_placement"), 44);
@@ -2638,12 +2813,26 @@ mod tests {
         assert_eq!(count_source_family("crop_growth"), 6);
         assert_eq!(count_source_family("support_attached_light_emitter"), 8);
 
-        let vanilla_semantics: Vec<_> = catalogue.entries.iter()
+        let vanilla_semantics: Vec<_> = catalogue
+            .entries
+            .iter()
             .filter_map(|entry| entry.target_semantics.as_ref())
             .collect();
         assert_eq!(vanilla_semantics.len(), 933);
-        assert_eq!(vanilla_semantics.iter().filter(|entry| entry.emitted_block_light > 0).count(), 43);
-        assert_eq!(vanilla_semantics.iter().filter(|entry| entry.block_light_filter > 0).count(), 410);
+        assert_eq!(
+            vanilla_semantics
+                .iter()
+                .filter(|entry| entry.emitted_block_light > 0)
+                .count(),
+            43
+        );
+        assert_eq!(
+            vanilla_semantics
+                .iter()
+                .filter(|entry| entry.block_light_filter > 0)
+                .count(),
+            410
+        );
 
         let count_status = |status| {
             catalogue
@@ -2956,8 +3145,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
 
@@ -3058,9 +3247,7 @@ mod tests {
         );
 
         material.textures.alpha_cutoff = Some(0.45);
-        assert!(
-            validate_render_material_contract(&id, "dirt", &material, &definition).is_ok()
-        );
+        assert!(validate_render_material_contract(&id, "dirt", &material, &definition).is_ok());
 
         definition.capabilities.model.geometry = ModelGeometry::CrossedPlanes;
         assert!(
@@ -3069,9 +3256,7 @@ mod tests {
             "crossed planes must not use a one-sided cutout material"
         );
         definition.capabilities.render_class = RenderClass::DoubleSidedCutout;
-        assert!(
-            validate_render_material_contract(&id, "dirt", &material, &definition).is_ok()
-        );
+        assert!(validate_render_material_contract(&id, "dirt", &material, &definition).is_ok());
     }
 
     #[test]
@@ -3249,7 +3434,9 @@ mod tests {
         available["entries"][0]["status"] = serde_json::json!("available");
         let error = load_block_catalogue(&available.to_string(), context.clone()).unwrap_err();
         assert!(
-            error.contains("requires a candidate-pinned target_render_acceptance_evidence_blake3_256"),
+            error.contains(
+                "requires a candidate-pinned target_render_acceptance_evidence_blake3_256"
+            ),
             "textual render status must not bypass the indexed reviewed-evidence gate: {error}"
         );
     }
@@ -3354,8 +3541,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut base: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -3370,16 +3557,17 @@ mod tests {
                 "target_render_acceptance_candidate_id=minecraft:granite",
                 "target_render_acceptance_candidate_id=minecraft:dirt",
             ),
-            ("target_render_acceptance_candidate_id=minecraft:granite", ""),
+            (
+                "target_render_acceptance_candidate_id=minecraft:granite",
+                "",
+            ),
         ] {
             let mut value = base.clone();
             value["entries"][0]["canonical_evidence"] =
                 serde_json::json!(original_evidence.replace(replacement.0, replacement.1));
             let error = load_block_catalogue(&value.to_string(), context.clone()).unwrap_err();
             assert!(
-                error.contains(
-                    "requires target_render_acceptance_candidate_id=minecraft:granite"
-                ),
+                error.contains("requires target_render_acceptance_candidate_id=minecraft:granite"),
                 "render evidence for another candidate or no candidate must be rejected: {error}"
             );
         }
@@ -3390,8 +3578,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -3455,8 +3643,8 @@ mod tests {
                 &value.to_string(),
                 CatalogueLoadContext {
                     project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+                    data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+                    project_materials: &materials,
                     assets_root: &assets,
                 },
             )
@@ -3519,8 +3707,8 @@ mod tests {
                 &value.to_string(),
                 CatalogueLoadContext {
                     project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+                    data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+                    project_materials: &materials,
                     assets_root: &assets,
                 },
             )
@@ -3758,8 +3946,12 @@ mod tests {
             let definition = entry.definition.as_ref().unwrap();
             let capabilities = &definition.capabilities;
             assert!(
-                entry.reason.contains("pinned 1.19.2 FlowerBlock descriptor")
-                    && entry.reason.contains("outline is 5/16..11/16 in X/Z and 0..10/16 in Y")
+                entry
+                    .reason
+                    .contains("pinned 1.19.2 FlowerBlock descriptor")
+                    && entry
+                        .reason
+                        .contains("outline is 5/16..11/16 in X/Z and 0..10/16 in Y")
                     && entry.reason.contains("noCollission()")
                     && entry.reason.contains("Material.PLANT (non-replaceable)")
                     && entry.reason.contains("instabreak()")
@@ -3774,13 +3966,15 @@ mod tests {
             assert_eq!(target.hardness, 0.0);
             assert!(target.diggable);
             assert_eq!(
-                target.collision_selection_status,
-                "not_resolved_from_coarse_boundingBox_value",
+                target.collision_selection_status, "not_resolved_from_coarse_boundingBox_value",
                 "the optional supplement must not override the base catalogue's coarse-source status"
             );
             assert_eq!(capabilities.render_class, RenderClass::DoubleSidedCutout);
             assert_eq!(capabilities.model.geometry, ModelGeometry::CrossedPlanes);
-            assert_eq!(capabilities.model.culling, crate::voxel::FaceCullingRule::Never);
+            assert_eq!(
+                capabilities.model.culling,
+                crate::voxel::FaceCullingRule::Never
+            );
             assert_eq!(capabilities.collision, CollisionShape::None);
             assert!(capabilities.interactions.breakable);
             assert!(!capabilities.interactions.replaceable);
@@ -3788,11 +3982,10 @@ mod tests {
             assert_eq!(
                 capabilities.selection,
                 crate::voxel::SelectionShape::Boxes {
-                    boxes: vec![crate::voxel::UnitBox::new(
-                        [0.3125, 0.0, 0.3125],
-                        [0.6875, 0.625, 0.6875],
-                    )
-                    .unwrap()],
+                    boxes: vec![
+                        crate::voxel::UnitBox::new([0.3125, 0.0, 0.3125], [0.6875, 0.625, 0.6875],)
+                            .unwrap()
+                    ],
                 }
             );
             assert_eq!(
@@ -3816,7 +4009,10 @@ mod tests {
                 .behavior_registry
                 .registerable_definition(&id)
                 .expect("the verified support behavior itself is reusable");
-            assert_eq!(registered_behavior.disposition, BehaviorDisposition::Implemented);
+            assert_eq!(
+                registered_behavior.disposition,
+                BehaviorDisposition::Implemented
+            );
         }
     }
 
@@ -3864,8 +4060,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let loaded = load_block_catalogue(&valid_document(), context.clone()).unwrap();
@@ -3898,8 +4094,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -3918,8 +4114,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -3948,8 +4144,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -3981,8 +4177,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut available: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -4299,8 +4495,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
@@ -4337,8 +4533,8 @@ mod tests {
         let (materials, assets) = project_context();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
-                project_materials: &materials,
+            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            project_materials: &materials,
             assets_root: &assets,
         };
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();

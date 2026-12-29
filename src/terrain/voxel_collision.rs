@@ -261,7 +261,10 @@ pub(super) fn build_voxel_collision_products(
     owner_revision: &VoxelProductOwnerRevision,
 ) -> Result<VoxelCollisionProducts, String> {
     if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
-        return Err("requested full-collider source chunk is unloaded in the captured owner epoch".to_owned());
+        return Err(
+            "requested full-collider source chunk is unloaded in the captured owner epoch"
+                .to_owned(),
+        );
     }
     validate_voxel_product_owner_revision(
         owner_revision,

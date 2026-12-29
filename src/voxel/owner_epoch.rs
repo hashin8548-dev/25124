@@ -4,10 +4,10 @@ use std::{
 };
 
 use super::{
-    block_chunk_address, BlockCapabilities, BlockPosition, BlockRayHit, BlockStateKey, BlockStateRegistry,
-    CollisionShapeTable, VoxelChunk, VoxelChunkEventFeed, VoxelChunkLifecycleKind,
-    BlockBehaviorTrigger, BlockBehaviorWrite, BlockSupportRule, VoxelChunkRegion,
-    VoxelCollisionSnapshot, VoxelEditLedger, snapshot::fingerprint_registry,
+    BlockBehaviorTrigger, BlockBehaviorWrite, BlockCapabilities, BlockPosition, BlockRayHit,
+    BlockStateKey, BlockStateRegistry, BlockSupportRule, CollisionShapeTable, VoxelChunk,
+    VoxelChunkEventFeed, VoxelChunkLifecycleKind, VoxelChunkRegion, VoxelCollisionSnapshot,
+    VoxelEditLedger, block_chunk_address, snapshot::fingerprint_registry,
 };
 
 pub const VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT: usize = 4096;
@@ -279,7 +279,8 @@ fn validate_placement_support(
                 support_state.block_id, support_position
             )
         })?;
-    let satisfied = support_rule.is_satisfied_by(&support_state, support_definition, epoch.registry())?;
+    let satisfied =
+        support_rule.is_satisfied_by(&support_state, support_definition, epoch.registry())?;
     if !satisfied {
         return Err(format!(
             "block {} at {:?} requires {:?} below, but found {} at {:?}",
@@ -360,9 +361,10 @@ impl VoxelWorldOwner {
     pub fn read_epochs_consistently(owners: &[&Self]) -> Result<Vec<Arc<VoxelWorldEpoch>>, String> {
         let mut lock_order = (0..owners.len()).collect::<Vec<_>>();
         lock_order.sort_unstable_by_key(|index| owners[*index] as *const Self as usize);
-        if lock_order.windows(2).any(|pair| {
-            std::ptr::eq(owners[pair[0]], owners[pair[1]])
-        }) {
+        if lock_order
+            .windows(2)
+            .any(|pair| std::ptr::eq(owners[pair[0]], owners[pair[1]]))
+        {
             return Err("consistent voxel snapshot contains a duplicate owner handle".to_owned());
         }
 
@@ -643,39 +645,32 @@ impl VoxelWorldOwner {
         let source_address = source_owner as *const Self as usize;
         let destination_address = destination_owner as *const Self as usize;
         if source_address == destination_address {
-            return source_owner.place_target_with_ledger(
-                target,
-                state,
-                ledger,
-                placement_guard,
-            );
+            return source_owner.place_target_with_ledger(target, state, ledger, placement_guard);
         }
 
         // Never acquire two owner locks in caller-supplied order: simultaneous placements from
         // opposite sides of a boundary must not deadlock by locking A→B and B→A respectively.
         let source_is_first = source_address < destination_address;
-        let (mut first_guard, mut second_guard) = if source_is_first {
-            (
-                source_owner
-                    .current
-                    .write()
-                    .map_err(|_| "source voxel owner publication lock is poisoned".to_owned())?,
-                destination_owner
-                    .current
-                    .write()
-                    .map_err(|_| "destination voxel owner publication lock is poisoned".to_owned())?,
-            )
-        } else {
-            (
-                destination_owner.current.write().map_err(|_| {
-                    "destination voxel owner publication lock is poisoned".to_owned()
-                })?,
-                source_owner
-                    .current
-                    .write()
-                    .map_err(|_| "source voxel owner publication lock is poisoned".to_owned())?,
-            )
-        };
+        let (mut first_guard, mut second_guard) =
+            if source_is_first {
+                (
+                    source_owner.current.write().map_err(|_| {
+                        "source voxel owner publication lock is poisoned".to_owned()
+                    })?,
+                    destination_owner.current.write().map_err(|_| {
+                        "destination voxel owner publication lock is poisoned".to_owned()
+                    })?,
+                )
+            } else {
+                (
+                    destination_owner.current.write().map_err(|_| {
+                        "destination voxel owner publication lock is poisoned".to_owned()
+                    })?,
+                    source_owner.current.write().map_err(|_| {
+                        "source voxel owner publication lock is poisoned".to_owned()
+                    })?,
+                )
+            };
         let (source_epoch, destination_epoch) = if source_is_first {
             (&**first_guard, &**second_guard)
         } else {
@@ -697,11 +692,10 @@ impl VoxelWorldOwner {
         }
 
         let destination_address = block_chunk_address(destination.x, destination.z);
-        let destination_chunk_coord = [
-            destination_address.chunk_x,
-            destination_address.chunk_z,
-        ];
-        if !source_epoch.region.contains_source_chunk(target.source_chunk_coord)
+        let destination_chunk_coord = [destination_address.chunk_x, destination_address.chunk_z];
+        if !source_epoch
+            .region
+            .contains_source_chunk(target.source_chunk_coord)
             || source_epoch
                 .region
                 .contains_source_chunk(destination_chunk_coord)
@@ -717,10 +711,10 @@ impl VoxelWorldOwner {
                 target.source_chunk_coord, destination_chunk_coord
             ));
         }
-        let chunk_delta_x = i128::from(destination_chunk_coord[0])
-            - i128::from(target.source_chunk_coord[0]);
-        let chunk_delta_z = i128::from(destination_chunk_coord[1])
-            - i128::from(target.source_chunk_coord[1]);
+        let chunk_delta_x =
+            i128::from(destination_chunk_coord[0]) - i128::from(target.source_chunk_coord[0]);
+        let chunk_delta_z =
+            i128::from(destination_chunk_coord[1]) - i128::from(target.source_chunk_coord[1]);
         if chunk_delta_x.abs() + chunk_delta_z.abs() != 1 {
             return Err(format!(
                 "cross-owner placement must cross exactly one cardinal source-chunk boundary, got {:?} to {:?}",
@@ -891,8 +885,7 @@ impl VoxelWorldOwner {
         // All owner/event validation and sequence reservations are complete. record() performs
         // its own canonicalization and revision-overflow checks before changing the overlay;
         // after it returns, only infallible Arc publication remains under the two owner locks.
-        let recorded_ledger_revision =
-            ledger.record(&world_id, destination, state.clone())?;
+        let recorded_ledger_revision = ledger.record(&world_id, destination, state.clone())?;
         debug_assert_eq!(recorded_ledger_revision, committed_ledger_revision);
 
         let epoch = Arc::new(next);
@@ -1170,7 +1163,10 @@ impl VoxelWorldOwner {
                 .region
                 .get_block_state(write.position)
                 .map_err(|error| {
-                    format!("could not read behavior write at {:?}: {error}", write.position)
+                    format!(
+                        "could not read behavior write at {:?}: {error}",
+                        write.position
+                    )
                 })?
                 .unwrap_or_else(BlockStateKey::air);
             let current_state = next
@@ -1232,10 +1228,10 @@ impl VoxelWorldOwner {
             .owner_epoch_sequence
             .checked_add(1)
             .ok_or_else(|| "voxel owner epoch sequence overflowed".to_owned())?;
-        next.region = Arc::new(next.region.with_replaced_chunks(
-            staged_chunks.into_values(),
-            std::iter::empty(),
-        )?);
+        next.region = Arc::new(
+            next.region
+                .with_replaced_chunks(staged_chunks.into_values(), std::iter::empty())?,
+        );
         next.owner_epoch_sequence = owner_event_sequence;
         Self::validate_epoch(&next)?;
 
@@ -1316,7 +1312,8 @@ impl VoxelWorldOwner {
             shape_table_revision: next.shape_table.revision(),
             absolute_rebase_origin: next.absolute_rebase_origin,
             source_chunk_coord: single_chunk,
-            chunk_revision: single_chunk.and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
+            chunk_revision: single_chunk
+                .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
             edited_position: single_write.map(|write| write.position),
@@ -1355,7 +1352,10 @@ impl VoxelWorldOwner {
         ledger: &mut VoxelEditLedger,
         mutate: impl FnOnce(
             &mut VoxelWorldEpoch,
-        ) -> Result<(BlockPosition, BlockStateKey, BlockStateKey, [i64; 2], u64), String>,
+        ) -> Result<
+            (BlockPosition, BlockStateKey, BlockStateKey, [i64; 2], u64),
+            String,
+        >,
     ) -> Result<VoxelEditCommitResult, String> {
         let mut guard = self
             .current
@@ -1380,7 +1380,9 @@ impl VoxelWorldOwner {
             .source_chunk(source_chunk_coord)
             .cloned()
             .ok_or_else(|| {
-                format!("voxel edit commit lost source chunk {source_chunk_coord:?} before publication")
+                format!(
+                    "voxel edit commit lost source chunk {source_chunk_coord:?} before publication"
+                )
             })?;
         next.event_feed.ensure_next_sequence_available()?;
 
@@ -1828,9 +1830,7 @@ mod tests {
         chunk
             .set_block_state_registered(position, state.clone(), epoch.registry())
             .unwrap();
-        owner
-            .publish_chunk(chunk, epoch.world_revision())
-            .unwrap();
+        owner.publish_chunk(chunk, epoch.world_revision()).unwrap();
 
         let epoch = owner.read_epoch().unwrap();
         let source = epoch.region().source_chunk([8, 0]).unwrap();
@@ -1858,9 +1858,7 @@ mod tests {
         chunk
             .set_block_state_registered(position, state.clone(), epoch.registry())
             .unwrap();
-        owner
-            .publish_chunk(chunk, epoch.world_revision())
-            .unwrap();
+        owner.publish_chunk(chunk, epoch.world_revision()).unwrap();
 
         let epoch = owner.read_epoch().unwrap();
         let source = epoch.region().source_chunk([7, 0]).unwrap();
@@ -1914,7 +1912,9 @@ mod tests {
                 initial.registry(),
             )
             .unwrap();
-        let seeded = owner.publish_chunk(chunk, initial.world_revision()).unwrap();
+        let seeded = owner
+            .publish_chunk(chunk, initial.world_revision())
+            .unwrap();
 
         let make_hit = |epoch: &VoxelWorldEpoch, face: crate::voxel::BlockFace| {
             let chunk = epoch.region().source_chunk([0, 0]).unwrap();
@@ -1943,10 +1943,7 @@ mod tests {
                 |_, _| true,
             )
             .unwrap();
-        assert_eq!(
-            supported.position,
-            BlockPosition { x: 0, y: 1, z: 0 }
-        );
+        assert_eq!(supported.position, BlockPosition { x: 0, y: 1, z: 0 });
         assert_eq!(supported.edit_ledger_revision, 1);
 
         let unsupported_owner_epoch = owner.read_epoch().unwrap();
@@ -1960,7 +1957,10 @@ mod tests {
             .unwrap_err();
         assert!(rejected.contains("requires SolidFaceBelow"));
         let after = owner.read_epoch().unwrap();
-        assert_eq!(after.owner_epoch_sequence(), unsupported_owner_epoch.owner_epoch_sequence());
+        assert_eq!(
+            after.owner_epoch_sequence(),
+            unsupported_owner_epoch.owner_epoch_sequence()
+        );
         assert_eq!(after.edit_ledger_revision(), 1);
         assert_eq!(ledger.revision_for_world("world-owner-test"), 1);
     }
@@ -1988,9 +1988,15 @@ mod tests {
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
         assert_eq!(
-            source_after.region().get_block_state(target.position).unwrap(),
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
+        assert_eq!(
+            source_after
+                .region()
+                .get_block_state(target.position)
+                .unwrap(),
             Some(target.state.clone())
         );
         assert_eq!(
@@ -1999,7 +2005,10 @@ mod tests {
         );
         assert_eq!(destination_after.edit_ledger_revision(), 1);
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(stone.clone())
         );
         assert_eq!(committed.position, destination);
@@ -2013,10 +2022,7 @@ mod tests {
         let notices = destination_after.chunk_event_feed().events_after(0);
         assert_eq!(notices.latest_sequence, 1);
         assert_eq!(notices.notices.len(), 1);
-        assert_eq!(
-            notices.notices[0].kind,
-            VoxelChunkLifecycleKind::Revised
-        );
+        assert_eq!(notices.notices[0].kind, VoxelChunkLifecycleKind::Revised);
         assert_eq!(notices.notices[0].source_chunk_coord, [8, 0]);
         assert_eq!(
             notices.notices[0].owner_epoch_sequence,
@@ -2042,10 +2048,7 @@ mod tests {
         );
         pillar.capabilities.behavior = crate::voxel::BlockBehaviorHandler::AxisOrientedPlacement {
             axis_property: "axis".to_owned(),
-            allowed_axes: ["x", "y", "z"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
         };
         registry.register(pillar).unwrap();
 
@@ -2085,7 +2088,10 @@ mod tests {
             "the source owner must not publish a destination-owned placement"
         );
         assert_eq!(
-            source_after.region().get_block_state(target.position).unwrap(),
+            source_after
+                .region()
+                .get_block_state(target.position)
+                .unwrap(),
             Some(target.state.clone())
         );
         assert_eq!(
@@ -2131,8 +2137,14 @@ mod tests {
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
-        assert_eq!(source_after.event_feed_sequence(), source_before.event_feed_sequence());
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
+        assert_eq!(
+            source_after.event_feed_sequence(),
+            source_before.event_feed_sequence()
+        );
         assert_eq!(
             destination_after.owner_epoch_sequence(),
             destination_before.owner_epoch_sequence()
@@ -2143,7 +2155,10 @@ mod tests {
         );
         assert_eq!(destination_after.edit_ledger_revision(), 0);
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(ledger.revision_for_world("world-owner-test"), 0);
@@ -2177,8 +2192,14 @@ mod tests {
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
-        assert_eq!(source_after.event_feed_sequence(), source_before.event_feed_sequence());
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
+        assert_eq!(
+            source_after.event_feed_sequence(),
+            source_before.event_feed_sequence()
+        );
         assert_eq!(
             destination_after.owner_epoch_sequence(),
             destination_before.owner_epoch_sequence()
@@ -2188,7 +2209,10 @@ mod tests {
             destination_before.event_feed_sequence()
         );
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(destination_after.edit_ledger_revision(), maximum);
@@ -2220,8 +2244,14 @@ mod tests {
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
-        assert_eq!(source_after.event_feed_sequence(), source_before.event_feed_sequence());
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
+        assert_eq!(
+            source_after.event_feed_sequence(),
+            source_before.event_feed_sequence()
+        );
         assert_eq!(
             destination_after.owner_epoch_sequence(),
             destination_before.owner_epoch_sequence()
@@ -2232,7 +2262,10 @@ mod tests {
         );
         assert_eq!(destination_after.edit_ledger_revision(), 1);
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(ledger.revision_for_world("world-owner-test"), 0);
@@ -2242,11 +2275,8 @@ mod tests {
     #[test]
     fn cross_owner_placement_rejects_divergent_absolute_rebase_origins() {
         let source_owner = owner_at([0, 0]);
-        let destination_owner = owner_at_with_ledger_revision_and_rebase(
-            [1, 0],
-            0,
-            BlockPosition { x: 1, y: 0, z: 0 },
-        );
+        let destination_owner =
+            owner_at_with_ledger_revision_and_rebase([1, 0], 0, BlockPosition { x: 1, y: 0, z: 0 });
         let target = east_boundary_target(&source_owner);
         let source_before = source_owner.read_epoch().unwrap();
         let destination_before = destination_owner.read_epoch().unwrap();
@@ -2260,26 +2290,37 @@ mod tests {
                 &target,
                 BlockStateKey::simple("minecraft:stone").unwrap(),
                 &mut ledger,
-                |_, _| panic!("placement guard must not run across mismatched render-origin frames"),
+                |_, _| panic!(
+                    "placement guard must not run across mismatched render-origin frames"
+                ),
             )
             .is_err()
         );
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
         assert_eq!(
             destination_after.owner_epoch_sequence(),
             destination_before.owner_epoch_sequence()
         );
-        assert_eq!(source_after.event_feed_sequence(), source_before.event_feed_sequence());
+        assert_eq!(
+            source_after.event_feed_sequence(),
+            source_before.event_feed_sequence()
+        );
         assert_eq!(
             destination_after.event_feed_sequence(),
             destination_before.event_feed_sequence()
         );
         assert_eq!(destination_after.edit_ledger_revision(), 0);
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(ledger.revision_for_world("world-owner-test"), 0);
@@ -2334,18 +2375,30 @@ mod tests {
 
         let source_after = source_owner.read_epoch().unwrap();
         let destination_after = destination_owner.read_epoch().unwrap();
-        assert_eq!(source_after.owner_epoch_sequence(), source_before.owner_epoch_sequence());
-        assert_eq!(source_after.event_feed_sequence(), source_before.event_feed_sequence());
+        assert_eq!(
+            source_after.owner_epoch_sequence(),
+            source_before.owner_epoch_sequence()
+        );
+        assert_eq!(
+            source_after.event_feed_sequence(),
+            source_before.event_feed_sequence()
+        );
         assert_eq!(
             destination_after.owner_epoch_sequence(),
             destination_before.owner_epoch_sequence() + 1
         );
         assert_eq!(
-            destination_after.region().get_block_state(destination).unwrap(),
+            destination_after
+                .region()
+                .get_block_state(destination)
+                .unwrap(),
             Some(stone.clone())
         );
         assert_eq!(
-            source_after.region().get_block_state(target.position).unwrap(),
+            source_after
+                .region()
+                .get_block_state(target.position)
+                .unwrap(),
             Some(target.state.clone())
         );
         assert_eq!(committed.source_chunk_coord, expected_chunk);
@@ -2544,7 +2597,10 @@ mod tests {
         );
         let sync_event = caught_up.events_after(0).unwrap();
         assert_eq!(sync_event.len(), 1);
-        assert_eq!(sync_event[0].kind, VoxelOwnerEpochChangeKind::EditLedgerSynchronized);
+        assert_eq!(
+            sync_event[0].kind,
+            VoxelOwnerEpochChangeKind::EditLedgerSynchronized
+        );
         assert_eq!(sync_event[0].edit_ledger_revision, Some(1));
         assert_eq!(caught_up.event_feed_sequence(), 0);
 
@@ -2683,11 +2739,17 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(committed.owner_epoch_sequence, snapshot.owner_epoch_sequence() + 1);
+        assert_eq!(
+            committed.owner_epoch_sequence,
+            snapshot.owner_epoch_sequence() + 1
+        );
         assert_eq!(committed.edit_ledger_revision, 2);
         assert_eq!(committed.first_edit_ledger_revision, 1);
         assert_eq!(committed.writes.len(), 2);
-        assert_eq!(committed.chunk_event_sequences, vec![([0, 0], 2), ([1, 0], 3)]);
+        assert_eq!(
+            committed.chunk_event_sequences,
+            vec![([0, 0], 2), ([1, 0], 3)]
+        );
         assert!(
             committed
                 .epoch
@@ -2707,7 +2769,10 @@ mod tests {
             stone
         );
         assert_eq!(ledger.edited_block_count(snapshot.world_id()), 2);
-        let event = committed.epoch.events_after(snapshot.owner_epoch_sequence()).unwrap();
+        let event = committed
+            .epoch
+            .events_after(snapshot.owner_epoch_sequence())
+            .unwrap();
         assert_eq!(event.len(), 1);
         assert_eq!(event[0].edited_cells.len(), 2);
         assert_eq!(event[0].edited_cells[0].edit_ledger_revision, 1);
@@ -2743,7 +2808,10 @@ mod tests {
                 .is_err()
         );
         let after_rejection = owner.read_epoch().unwrap();
-        assert_eq!(after_rejection.owner_epoch_sequence(), current.owner_epoch_sequence());
+        assert_eq!(
+            after_rejection.owner_epoch_sequence(),
+            current.owner_epoch_sequence()
+        );
         assert_eq!(after_rejection.edit_ledger_revision(), 2);
         assert_eq!(ledger.revision_for_world(current.world_id()), 2);
         assert!(
@@ -2761,14 +2829,12 @@ mod tests {
         let owner = owner();
         let initial = owner.read_epoch().unwrap();
         let stone = BlockStateKey::simple("minecraft:stone").unwrap();
-        let writes = vec![
-            BlockBehaviorWrite {
-                position: BlockPosition { x: 0, y: 0, z: 0 },
-                expected_state: BlockStateKey::air(),
-                next_state: stone,
-                trigger: BlockBehaviorTrigger::ScheduledTick,
-            },
-        ];
+        let writes = vec![BlockBehaviorWrite {
+            position: BlockPosition { x: 0, y: 0, z: 0 },
+            expected_state: BlockStateKey::air(),
+            next_state: stone,
+            trigger: BlockBehaviorTrigger::ScheduledTick,
+        }];
         let mut ledger = VoxelEditLedger::default();
         ledger.force_world_revision_for_test("world-owner-test", u64::MAX);
 
@@ -2830,11 +2896,23 @@ mod tests {
         let committed = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
         assert_eq!(committed.position, position);
         assert!(committed.state.is_air());
-        assert_eq!(committed.previous_state.block_id.to_string(), "minecraft:stone");
+        assert_eq!(
+            committed.previous_state.block_id.to_string(),
+            "minecraft:stone"
+        );
         assert_eq!(committed.chunk_revision, 2);
-        assert_eq!(committed.owner_epoch_sequence, committed.epoch.owner_epoch_sequence());
-        assert_eq!(committed.owner_event_sequence, committed.owner_epoch_sequence);
-        assert_eq!(committed.chunk_event_sequence, committed.epoch.event_feed_sequence());
+        assert_eq!(
+            committed.owner_epoch_sequence,
+            committed.epoch.owner_epoch_sequence()
+        );
+        assert_eq!(
+            committed.owner_event_sequence,
+            committed.owner_epoch_sequence
+        );
+        assert_eq!(
+            committed.chunk_event_sequence,
+            committed.epoch.event_feed_sequence()
+        );
         assert_eq!(committed.edit_ledger_revision, 1);
         assert_eq!(ledger.revision_for_world("world-owner-test"), 1);
         assert_eq!(
@@ -2842,9 +2920,18 @@ mod tests {
             vec![([0, 0, 0], BlockStateKey::air())]
         );
         assert!(
-            committed.epoch.region().get_block_state(position).unwrap().unwrap().is_air()
+            committed
+                .epoch
+                .region()
+                .get_block_state(position)
+                .unwrap()
+                .unwrap()
+                .is_air()
         );
-        let event = committed.epoch.events_after(initial.owner_epoch_sequence()).unwrap();
+        let event = committed
+            .epoch
+            .events_after(initial.owner_epoch_sequence())
+            .unwrap();
         assert_eq!(event.len(), 1);
         assert_eq!(event[0].edit_ledger_revision, Some(1));
         let lifecycle = committed
@@ -2852,18 +2939,30 @@ mod tests {
             .chunk_event_feed()
             .events_after(initial.event_feed_sequence());
         assert_eq!(lifecycle.notices.len(), 1);
-        assert_eq!(lifecycle.notices[0].sequence, committed.chunk_event_sequence);
+        assert_eq!(
+            lifecycle.notices[0].sequence,
+            committed.chunk_event_sequence
+        );
         assert_eq!(lifecycle.notices[0].kind, VoxelChunkLifecycleKind::Revised);
-        assert_eq!(lifecycle.notices[0].owner_epoch_sequence, Some(committed.owner_epoch_sequence));
+        assert_eq!(
+            lifecycle.notices[0].owner_epoch_sequence,
+            Some(committed.owner_epoch_sequence)
+        );
         assert_eq!(lifecycle.notices[0].edit_ledger_revision, Some(1));
         assert_eq!(event[0].edited_position, Some(position));
-        assert_eq!(event[0].previous_state.as_ref(), Some(&BlockStateKey::simple("minecraft:stone").unwrap()));
+        assert_eq!(
+            event[0].previous_state.as_ref(),
+            Some(&BlockStateKey::simple("minecraft:stone").unwrap())
+        );
         assert_eq!(event[0].edited_state.as_ref(), Some(&BlockStateKey::air()));
 
         // The same hit is now stale. Rejection must not advance either side of the commit.
         assert!(owner.break_target_with_ledger(&hit, &mut ledger).is_err());
         let after_rejection = owner.read_epoch().unwrap();
-        assert_eq!(after_rejection.owner_epoch_sequence(), committed.owner_epoch_sequence);
+        assert_eq!(
+            after_rejection.owner_epoch_sequence(),
+            committed.owner_epoch_sequence
+        );
         assert_eq!(after_rejection.edit_ledger_revision(), 1);
         assert_eq!(ledger.revision_for_world("world-owner-test"), 1);
         assert_eq!(ledger.edited_block_count("world-owner-test"), 1);
@@ -2879,7 +2978,9 @@ mod tests {
         chunk
             .set_block_state_registered(position, stone.clone(), initial.registry())
             .unwrap();
-        let seeded = owner.publish_chunk(chunk, initial.world_revision()).unwrap();
+        let seeded = owner
+            .publish_chunk(chunk, initial.world_revision())
+            .unwrap();
         let source = seeded.region().source_chunk([0, 0]).unwrap();
         let hit = BlockRayHit {
             world_id: seeded.world_id().to_owned(),
@@ -2899,9 +3000,7 @@ mod tests {
         let mut ledger = VoxelEditLedger::default();
         ledger.force_world_revision_for_test("world-owner-test", u64::MAX);
         assert!(
-            owner
-                .break_target_with_ledger(&hit, &mut ledger)
-                .is_err(),
+            owner.break_target_with_ledger(&hit, &mut ledger).is_err(),
             "overlay revision overflow must reject the complete edit"
         );
 

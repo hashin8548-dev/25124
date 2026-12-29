@@ -14,9 +14,8 @@ use bevy::prelude::Resource;
 
 use super::{
     BlockBehaviorRegistry, BlockBehaviorTrigger, BlockBehaviorWrite, BlockPosition, BlockStateKey,
-    DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelBehaviorCommitResult,
-    VoxelEditLedger, VoxelOwnerEpochEvent, VoxelWorldEpoch, VoxelWorldOwner,
-    block_chunk_address,
+    DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelBehaviorCommitResult, VoxelEditLedger,
+    VoxelOwnerEpochEvent, VoxelWorldEpoch, VoxelWorldOwner, block_chunk_address,
 };
 
 pub const MAX_PENDING_BLOCK_BEHAVIOR_EVENTS: usize = 65_536;
@@ -35,13 +34,12 @@ pub struct BlockBehaviorOwnerScope {
 }
 
 impl BlockBehaviorOwnerScope {
-    pub fn new(
-        world_id: impl Into<String>,
-        source_chunk_origin: [i64; 2],
-    ) -> Result<Self, String> {
+    pub fn new(world_id: impl Into<String>, source_chunk_origin: [i64; 2]) -> Result<Self, String> {
         let world_id = world_id.into();
         if world_id.trim().is_empty() || world_id.trim() != world_id {
-            return Err("block behavior owner scope requires a canonical non-empty world ID".to_owned());
+            return Err(
+                "block behavior owner scope requires a canonical non-empty world ID".to_owned(),
+            );
         }
         let edge = SOURCE_CHUNKS_PER_TERRAIN_REGION;
         let aligned_origin = [
@@ -155,8 +153,7 @@ impl BlockBehaviorNeighborhoodSnapshotSet {
             allowed_neighbor_origins.insert([source_origin[0], z]);
         }
 
-        let mut owner_epochs =
-            BTreeMap::from([(source_origin, Arc::clone(&source_epoch))]);
+        let mut owner_epochs = BTreeMap::from([(source_origin, Arc::clone(&source_epoch))]);
         for epoch in neighbor_epochs {
             let region = epoch.region();
             let origin = region.source_chunk_origin;
@@ -265,7 +262,9 @@ impl BlockBehaviorNeighborhoodSnapshotSet {
         source_epoch: &Arc<VoxelWorldEpoch>,
     ) -> Result<(), String> {
         if &self.source_scope != source_scope {
-            return Err("behavior snapshot set belongs to a different source owner scope".to_owned());
+            return Err(
+                "behavior snapshot set belongs to a different source owner scope".to_owned(),
+            );
         }
         let source_origin = source_scope.source_chunk_origin();
         let Some(snapshot_epoch) = self.owner_epochs.get(&source_origin) else {
@@ -410,7 +409,9 @@ impl BlockBehaviorOwnerEventCursor {
         if world_id != owner_scope.world_id()
             || source_chunk_origin != owner_scope.source_chunk_origin()
         {
-            return Err("owner event history does not match the requested world/region scope".to_owned());
+            return Err(
+                "owner event history does not match the requested world/region scope".to_owned(),
+            );
         }
         validate_owner_event_history(
             world_id,
@@ -492,7 +493,10 @@ where
                 ));
             }
 
-            for neighbor in checked_adjacent_positions(edited.position).into_iter().flatten() {
+            for neighbor in checked_adjacent_positions(edited.position)
+                .into_iter()
+                .flatten()
+            {
                 candidates.insert((neighbor.x, neighbor.y, neighbor.z));
                 if candidates.len() > MAX_BLOCK_BEHAVIOR_NEIGHBOR_CANDIDATES_PER_INGESTION {
                     return Err(format!(
@@ -544,12 +548,30 @@ where
 
 fn checked_adjacent_positions(position: BlockPosition) -> [Option<BlockPosition>; 6] {
     [
-        position.x.checked_sub(1).map(|x| BlockPosition { x, ..position }),
-        position.x.checked_add(1).map(|x| BlockPosition { x, ..position }),
-        position.y.checked_sub(1).map(|y| BlockPosition { y, ..position }),
-        position.y.checked_add(1).map(|y| BlockPosition { y, ..position }),
-        position.z.checked_sub(1).map(|z| BlockPosition { z, ..position }),
-        position.z.checked_add(1).map(|z| BlockPosition { z, ..position }),
+        position
+            .x
+            .checked_sub(1)
+            .map(|x| BlockPosition { x, ..position }),
+        position
+            .x
+            .checked_add(1)
+            .map(|x| BlockPosition { x, ..position }),
+        position
+            .y
+            .checked_sub(1)
+            .map(|y| BlockPosition { y, ..position }),
+        position
+            .y
+            .checked_add(1)
+            .map(|y| BlockPosition { y, ..position }),
+        position
+            .z
+            .checked_sub(1)
+            .map(|z| BlockPosition { z, ..position }),
+        position
+            .z
+            .checked_add(1)
+            .map(|z| BlockPosition { z, ..position }),
     ]
 }
 
@@ -788,13 +810,14 @@ impl BlockBehaviorScheduler {
             || epoch.world_revision() != expected_world_revision
             || epoch.owner_epoch_sequence() != expected_owner_epoch_sequence
         {
-            return Err("behavior commit snapshot does not match its owner scope and epoch".to_owned());
+            return Err(
+                "behavior commit snapshot does not match its owner scope and epoch".to_owned(),
+            );
         }
-        if writes.iter().any(|write| {
-            !events
-                .iter()
-                .any(|event| event.trigger == write.trigger)
-        }) {
+        if writes
+            .iter()
+            .any(|write| !events.iter().any(|event| event.trigger == write.trigger))
+        {
             return Err(
                 "behavior write trigger is not represented by the evaluated event batch".to_owned(),
             );
@@ -834,9 +857,8 @@ impl BlockBehaviorScheduler {
     /// every world scope at that origin, including cross-owner requests from other regions.
     pub fn cancel_owner_region(&mut self, source_chunk_origin: [i64; 2]) -> usize {
         let previous_count = self.pending.len();
-        self.pending.retain(|_, event| {
-            event.owner_scope.source_chunk_origin() != source_chunk_origin
-        });
+        self.pending
+            .retain(|_, event| event.owner_scope.source_chunk_origin() != source_chunk_origin);
         previous_count - self.pending.len()
     }
 
@@ -910,10 +932,10 @@ impl BlockBehaviorScheduler {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, NamespacedId,
     };
+    use super::*;
 
     fn state(id: &str) -> BlockStateKey {
         BlockStateKey::simple(id).unwrap()
@@ -967,15 +989,17 @@ mod tests {
     fn owner_event_with_edit(position: BlockPosition) -> VoxelOwnerEpochEvent {
         let address = block_chunk_address(position.x, position.z);
         let mut event = owner_event(1);
-        event.edited_cells.push(super::super::VoxelOwnerEpochEditedCell {
-            position,
-            previous_state: state("minecraft:air"),
-            state: state("minecraft:stone"),
-            source_chunk_coord: [address.chunk_x, address.chunk_z],
-            chunk_revision: 1,
-            edit_ledger_revision: 1,
-            trigger: None,
-        });
+        event
+            .edited_cells
+            .push(super::super::VoxelOwnerEpochEditedCell {
+                position,
+                previous_state: state("minecraft:air"),
+                state: state("minecraft:stone"),
+                source_chunk_coord: [address.chunk_x, address.chunk_z],
+                chunk_revision: 1,
+                edit_ledger_revision: 1,
+                trigger: None,
+            });
         event
     }
 
@@ -1090,35 +1114,39 @@ mod tests {
     fn neighbor_derivation_is_sorted_deduplicated_and_routes_cross_region() {
         let source = owner_scope("world", [0, 0]);
         let mut event = owner_event_with_edit(position(127, 3, 0));
-        event
-            .edited_cells
-            .push(owner_event_with_edit(position(127, 5, 0)).edited_cells.remove(0));
+        event.edited_cells.push(
+            owner_event_with_edit(position(127, 5, 0))
+                .edited_cells
+                .remove(0),
+        );
         let events = [event];
         let registry = neighbor_registry();
         let target = position(128, 3, 0);
         let shared_neighbor = position(127, 4, 0);
 
-        let requests = derive_neighbor_update_requests(
-            &source,
-            &events,
-            41,
-            &registry,
-            |sample_position| {
-                Ok(BlockBehaviorNeighborhoodSample::Loaded(if sample_position == target
-                    || sample_position == shared_neighbor
-                {
-                    state("test:leaves")
-                } else {
-                    state("minecraft:air")
-                }))
-            },
-        )
-        .unwrap();
+        let requests =
+            derive_neighbor_update_requests(&source, &events, 41, &registry, |sample_position| {
+                Ok(BlockBehaviorNeighborhoodSample::Loaded(
+                    if sample_position == target || sample_position == shared_neighbor {
+                        state("test:leaves")
+                    } else {
+                        state("minecraft:air")
+                    },
+                ))
+            })
+            .unwrap();
 
         assert_eq!(requests.len(), 2);
         assert!(requests.iter().any(|request| request.position == target));
-        assert!(requests.iter().any(|request| request.position == shared_neighbor));
-        let cross_region = requests.iter().find(|request| request.position == target).unwrap();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.position == shared_neighbor)
+        );
+        let cross_region = requests
+            .iter()
+            .find(|request| request.position == target)
+            .unwrap();
         assert_eq!(cross_region.due_tick, 41);
         assert_eq!(cross_region.trigger, BlockBehaviorTrigger::NeighborUpdate);
         assert_eq!(cross_region.owner_scope, owner_scope("world", [8, 0]));
@@ -1131,13 +1159,9 @@ mod tests {
         let events = [owner_event_with_edit(position(127, 3, 0))];
         let registry = neighbor_registry();
 
-        let result = derive_neighbor_update_requests(
-            &source,
-            &events,
-            2,
-            &registry,
-            |_| Ok(BlockBehaviorNeighborhoodSample::Unavailable),
-        );
+        let result = derive_neighbor_update_requests(&source, &events, 2, &registry, |_| {
+            Ok(BlockBehaviorNeighborhoodSample::Unavailable)
+        });
 
         assert!(result.is_err());
     }
@@ -1160,20 +1184,15 @@ mod tests {
             )
             .unwrap();
 
-        let requests = derive_neighbor_update_requests(
-            &source,
-            &events,
-            2,
-            &registry,
-            |sample_position| {
+        let requests =
+            derive_neighbor_update_requests(&source, &events, 2, &registry, |sample_position| {
                 Ok(if sample_position.y < 0 {
                     BlockBehaviorNeighborhoodSample::OutsideDimension
                 } else {
                     BlockBehaviorNeighborhoodSample::Loaded(state("test:gravity"))
                 })
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
 
         assert!(requests.is_empty());
     }
@@ -1185,25 +1204,21 @@ mod tests {
 
         let mut foreign_event = owner_event_with_edit(position(1, 3, 1));
         foreign_event.world_id = "other-world".to_owned();
-        assert!(derive_neighbor_update_requests(
-            &source,
-            &[foreign_event],
-            2,
-            &registry,
-            |_| panic!("foreign history must be rejected before sampling"),
-        )
-        .is_err());
+        assert!(
+            derive_neighbor_update_requests(&source, &[foreign_event], 2, &registry, |_| panic!(
+                "foreign history must be rejected before sampling"
+            ),)
+            .is_err()
+        );
 
         let mut malformed_event = owner_event_with_edit(position(1, 3, 1));
         malformed_event.edited_cells[0].source_chunk_coord = [8, 0];
-        assert!(derive_neighbor_update_requests(
-            &source,
-            &[malformed_event],
-            2,
-            &registry,
-            |_| panic!("misassigned source cell must be rejected before sampling"),
-        )
-        .is_err());
+        assert!(
+            derive_neighbor_update_requests(&source, &[malformed_event], 2, &registry, |_| panic!(
+                "misassigned source cell must be rejected before sampling"
+            ),)
+            .is_err()
+        );
     }
 
     #[test]
@@ -1226,13 +1241,9 @@ mod tests {
             0,
             &events,
             |history, tick| {
-                derive_neighbor_update_requests(
-                    &source,
-                    history,
-                    tick,
-                    &registry,
-                    |_| Ok(BlockBehaviorNeighborhoodSample::Unavailable),
-                )
+                derive_neighbor_update_requests(&source, history, tick, &registry, |_| {
+                    Ok(BlockBehaviorNeighborhoodSample::Unavailable)
+                })
             },
         );
         assert!(unavailable.is_err());
@@ -1283,8 +1294,12 @@ mod tests {
         let events = [owner_event(1), owner_event(2)];
         assert!(validate_owner_event_history("world", 0, 2, &events).is_ok());
         assert!(validate_owner_event_history("world", 0, 3, &events).is_err());
-        assert!(validate_owner_event_history("world", 0, 2, &[owner_event(1), owner_event(3)]).is_err());
-        assert!(validate_owner_event_history("world", 0, 2, &[owner_event(1), owner_event(1)]).is_err());
+        assert!(
+            validate_owner_event_history("world", 0, 2, &[owner_event(1), owner_event(3)]).is_err()
+        );
+        assert!(
+            validate_owner_event_history("world", 0, 2, &[owner_event(1), owner_event(1)]).is_err()
+        );
 
         let mut foreign = owner_event(2);
         foreign.world_id = "other-world".to_owned();
@@ -1368,20 +1383,22 @@ mod tests {
             1,
             0,
             &events,
-            |_, tick| Ok(vec![
-                schedule_request(
-                    source.clone(),
-                    tick + 1,
-                    position(1, 4, 0),
-                    BlockBehaviorTrigger::NeighborUpdate,
-                ),
-                schedule_request(
-                    east.clone(),
-                    tick + 1,
-                    position(128, 4, 0),
-                    BlockBehaviorTrigger::Placement,
-                ),
-            ]),
+            |_, tick| {
+                Ok(vec![
+                    schedule_request(
+                        source.clone(),
+                        tick + 1,
+                        position(1, 4, 0),
+                        BlockBehaviorTrigger::NeighborUpdate,
+                    ),
+                    schedule_request(
+                        east.clone(),
+                        tick + 1,
+                        position(128, 4, 0),
+                        BlockBehaviorTrigger::Placement,
+                    ),
+                ])
+            },
         );
         assert!(enqueue_error.is_err());
         assert_eq!(cursor.last_sequence(&source), None);
@@ -1405,12 +1422,14 @@ mod tests {
             1,
             0,
             &event,
-            |_, tick| Ok(vec![schedule_request(
-                wrong,
-                tick + 1,
-                position(128, 4, 0),
-                BlockBehaviorTrigger::NeighborUpdate,
-            )]),
+            |_, tick| {
+                Ok(vec![schedule_request(
+                    wrong,
+                    tick + 1,
+                    position(128, 4, 0),
+                    BlockBehaviorTrigger::NeighborUpdate,
+                )])
+            },
         );
         assert!(bad_scope.is_err());
         assert_eq!(cursor.last_sequence(&source), None);
@@ -1683,7 +1702,11 @@ mod tests {
             .unwrap();
         let mixed = scheduler.due_batch(&west, 1, 8).unwrap();
         assert_eq!(mixed.len(), 1);
-        assert!(scheduler.acknowledge_noop(&owner_scope("world", [8, 0]), 1, &mixed).is_err());
+        assert!(
+            scheduler
+                .acknowledge_noop(&owner_scope("world", [8, 0]), 1, &mixed)
+                .is_err()
+        );
         assert_eq!(scheduler.pending_count(), 2);
     }
 
@@ -1853,7 +1876,9 @@ mod tests {
             BlockBehaviorNeighborhoodSample::Loaded(state("minecraft:air"))
         );
         assert_eq!(
-            snapshots.sample_neighborhood(position(128, 320, 0)).unwrap(),
+            snapshots
+                .sample_neighborhood(position(128, 320, 0))
+                .unwrap(),
             BlockBehaviorNeighborhoodSample::OutsideDimension
         );
         assert_eq!(
@@ -1994,12 +2019,7 @@ mod tests {
         .read_epoch()
         .unwrap();
         assert!(
-            BlockBehaviorNeighborhoodSnapshotSet::new(
-                scope,
-                source_epoch,
-                [diagonal],
-            )
-            .is_err()
+            BlockBehaviorNeighborhoodSnapshotSet::new(scope, source_epoch, [diagonal],).is_err()
         );
     }
 
@@ -2088,7 +2108,10 @@ mod tests {
         let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
             owner_scope("world", [0, 0]),
             std::sync::Arc::clone(&source_epoch),
-            [east_owner.read_epoch().unwrap(), southern_owner.read_epoch().unwrap()],
+            [
+                east_owner.read_epoch().unwrap(),
+                southern_owner.read_epoch().unwrap(),
+            ],
         )
         .unwrap();
         let source_scope = owner_scope("world", [0, 0]);
@@ -2113,18 +2136,13 @@ mod tests {
 
     #[test]
     fn unresolved_flower_owner_event_uses_canonical_dirt_tag_without_runtime_admission() {
-        use std::{
-            collections::BTreeSet,
-            fs,
-            path::PathBuf,
-            sync::Arc,
-        };
+        use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
 
         use crate::voxel::{
             BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorInput,
             BlockBehaviorRegistry, BlockFace, BlockRayHit, BlockStateDefinition,
-            BlockStateRegistry, BlockSupportRule, CollisionShapeTable, DimensionBounds,
-            VoxelChunk, VoxelChunkRegion, evaluate_block_behavior,
+            BlockStateRegistry, BlockSupportRule, CollisionShapeTable, DimensionBounds, VoxelChunk,
+            VoxelChunkRegion, evaluate_block_behavior,
         };
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2206,7 +2224,9 @@ mod tests {
             flower_definition.capabilities.support,
             BlockSupportRule::AnyOf {
                 rules: vec![
-                    BlockSupportRule::BlockTag { tag: dirt_id.clone() },
+                    BlockSupportRule::BlockTag {
+                        tag: dirt_id.clone()
+                    },
                     BlockSupportRule::BlockIds {
                         ids: vec![NamespacedId::parse("minecraft:farmland").unwrap()],
                     },
@@ -2217,7 +2237,9 @@ mod tests {
         let mut behavior_registry = BlockBehaviorRegistry::default();
         behavior_registry
             .register(flower_id.clone(), flower_behavior)
-            .expect("the candidate PlantSupport definition must be registerable in the isolated test");
+            .expect(
+                "the candidate PlantSupport definition must be registerable in the isolated test",
+            );
         let behavior = behavior_registry
             .registerable_definition(&flower_id)
             .expect("the unresolved flower PlantSupport handler must be available to this test");
@@ -2238,8 +2260,7 @@ mod tests {
             "the pinned Dirt tag must include minecraft:dirt"
         );
         assert!(
-            registry.definition(&dirt_id).is_none()
-                && registry.definition(&flower_id).is_none(),
+            registry.definition(&dirt_id).is_none() && registry.definition(&flower_id).is_none(),
             "the test registry must begin without candidate state admission"
         );
         registry
@@ -2253,9 +2274,7 @@ mod tests {
         let dirt_position = position(8, 0, 8);
         let flower_position = position(8, 1, 8);
         let mut chunks = (0..8)
-            .flat_map(|z| {
-                (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap())
-            })
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], dimension).unwrap()))
             .collect::<Vec<_>>();
         chunks[0]
             .set_block_state_registered(dirt_position, state("minecraft:dirt"), &registry)
@@ -2331,7 +2350,10 @@ mod tests {
 
         let placed_epoch = flower_placement.epoch;
         assert_eq!(
-            placed_epoch.region().get_block_state(flower_position).unwrap(),
+            placed_epoch
+                .region()
+                .get_block_state(flower_position)
+                .unwrap(),
             Some(state("minecraft:dandelion")),
             "the owner transaction must publish the placed unresolved flower state"
         );
@@ -2365,7 +2387,10 @@ mod tests {
             .expect("Dirt break must remain in owner event history");
         assert_eq!(owner_events.len(), 1);
         assert_eq!(owner_events[0].edited_cells.len(), 1);
-        assert_eq!(owner_events[0].edited_cells[0].previous_state, state("minecraft:dirt"));
+        assert_eq!(
+            owner_events[0].edited_cells[0].previous_state,
+            state("minecraft:dirt")
+        );
         assert_eq!(owner_events[0].edited_cells[0].state, BlockStateKey::air());
 
         let scope = owner_scope("canonical-dirt-flower-test", [0, 0]);
@@ -2412,7 +2437,11 @@ mod tests {
             .definition(&current_support.block_id)
             .expect("canonical air support sample must have a registered definition");
         let support_satisfied = support_rule
-            .is_satisfied_by(&current_support, support_definition, post_break_epoch.registry())
+            .is_satisfied_by(
+                &current_support,
+                support_definition,
+                post_break_epoch.registry(),
+            )
             .expect("pinned Dirt-tag OR farmland predicate must resolve on the current sample");
         assert!(!support_satisfied, "air must not satisfy flower support");
 
@@ -2442,13 +2471,17 @@ mod tests {
                 &mut ledger,
             )
             .expect("the flower removal must commit with the owner and ledger");
-        let committed = committed.expect("the negative support sample must produce one owner write");
+        let committed =
+            committed.expect("the negative support sample must produce one owner write");
         assert_eq!(committed.writes.len(), 1);
         assert_eq!(scheduler.pending_count(), 0);
         assert_eq!(ledger.revision_for_world("canonical-dirt-flower-test"), 3);
         let final_epoch = owner.read_epoch().unwrap();
         assert_eq!(
-            final_epoch.region().get_block_state(flower_position).unwrap(),
+            final_epoch
+                .region()
+                .get_block_state(flower_position)
+                .unwrap(),
             Some(BlockStateKey::air()),
             "the unresolved flower fixture must be removed by the real owner-event path"
         );
@@ -2479,12 +2512,9 @@ mod tests {
         );
 
         let source_scope = owner_scope("world", [0, 0]);
-        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
-            source_scope.clone(),
-            current_epoch,
-            [],
-        )
-        .unwrap();
+        let snapshots =
+            BlockBehaviorNeighborhoodSnapshotSet::new(source_scope.clone(), current_epoch, [])
+                .unwrap();
         assert!(
             derive_neighbor_update_requests_from_snapshots(
                 &source_scope,

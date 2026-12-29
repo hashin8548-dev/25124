@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, path::{Component, Path, PathBuf}};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -8,9 +12,7 @@ use bevy::{
 };
 
 use crate::{
-    config::{
-        schema::ProceduralAlphaShape, BlockDefinition, PbrTextureFormat, RuntimeConfig,
-    },
+    config::{BlockDefinition, PbrTextureFormat, RuntimeConfig, schema::ProceduralAlphaShape},
     engine::AppMode,
     persistence::{PersistedBlockCell, PersistedTerrainExcavation, WorldStateFile},
     ui::MenuState,
@@ -368,31 +370,29 @@ fn begin_texture_loads(
         for (face, variant) in &definition.textures.face_variants {
             let key = format!("{id}::{face}");
             let face_root = compiled_root.join("faces").join(face);
-            let handles = match resolve_compiled_texture_paths(
-                &face_root,
-                id,
-                Some(face),
-                variant.normal.is_some(),
-                variant.specular.is_some(),
-            ) {
-                Ok(Some(paths)) => Some(BlockTextureHandles::Compiled(compiled_texture_handles(
-                    &asset_server,
+            let handles =
+                match resolve_compiled_texture_paths(
+                    &face_root,
                     id,
                     Some(face),
-                    &paths,
-                ))),
-                Ok(None) => Some(BlockTextureHandles::Source(load_source_texture_handles(
-                    &asset_server,
-                    &variant.albedo,
-                    variant.normal.as_deref(),
-                    variant.specular.as_deref(),
-                    None,
-                ))),
-                Err(error) => {
-                    pending.failures.insert(key.clone(), error);
-                    None
-                }
-            };
+                    variant.normal.is_some(),
+                    variant.specular.is_some(),
+                ) {
+                    Ok(Some(paths)) => Some(BlockTextureHandles::Compiled(
+                        compiled_texture_handles(&asset_server, id, Some(face), &paths),
+                    )),
+                    Ok(None) => Some(BlockTextureHandles::Source(load_source_texture_handles(
+                        &asset_server,
+                        &variant.albedo,
+                        variant.normal.as_deref(),
+                        variant.specular.as_deref(),
+                        None,
+                    ))),
+                    Err(error) => {
+                        pending.failures.insert(key.clone(), error);
+                        None
+                    }
+                };
             if let Some(handles) = handles {
                 pending.face_sources.insert(key, handles);
             }
@@ -431,7 +431,11 @@ fn resolve_compiled_texture_paths(
         .map(|face| format!("{block_id}::{face}"))
         .unwrap_or_else(|| block_id.to_owned());
 
-    if manifest.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1) {
+    if manifest
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+    {
         return Err(format!(
             "compiled material '{label}' has an unsupported manifest schema"
         ));
@@ -441,9 +445,7 @@ fn resolve_compiled_texture_paths(
             "compiled material '{label}' manifest identifies a different block"
         ));
     }
-    let manifest_face = manifest
-        .get("face")
-        .and_then(serde_json::Value::as_str);
+    let manifest_face = manifest.get("face").and_then(serde_json::Value::as_str);
     if manifest_face != face {
         return Err(format!(
             "compiled material '{label}' manifest face identity does not match its product path"
@@ -454,7 +456,9 @@ fn resolve_compiled_texture_paths(
         .and_then(serde_json::Value::as_array)
         .filter(|dimensions| {
             dimensions.len() == 2
-                && dimensions.iter().all(|value| value.as_u64().is_some_and(|v| v > 0))
+                && dimensions
+                    .iter()
+                    .all(|value| value.as_u64().is_some_and(|v| v > 0))
         })
         .ok_or_else(|| format!("compiled material '{label}' manifest dimensions are invalid"))?;
     let _dimensions = (dimensions[0].as_u64(), dimensions[1].as_u64());
@@ -469,7 +473,10 @@ fn resolve_compiled_texture_paths(
         ));
     }
     if normal_required
-        && (manifest.get("normal_compiled").and_then(serde_json::Value::as_bool) != Some(true)
+        && (manifest
+            .get("normal_compiled")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
             || !outputs.contains_key("normal")
             || !outputs.contains_key("depth"))
     {
@@ -478,7 +485,10 @@ fn resolve_compiled_texture_paths(
         ));
     }
     if specular_required
-        && (manifest.get("specular_compiled").and_then(serde_json::Value::as_bool) != Some(true)
+        && (manifest
+            .get("specular_compiled")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
             || !outputs.contains_key("metallic_roughness"))
     {
         return Err(format!(
@@ -506,10 +516,13 @@ fn resolve_compiled_texture_paths(
         if relative.is_empty()
             || relative.contains(':')
             || relative_path.is_absolute()
-            || relative_path.components().any(|component| {
-                !matches!(component, Component::Normal(_))
-            })
-            || relative_path.extension().and_then(|extension| extension.to_str()) != Some("ktx2")
+            || relative_path
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+            || relative_path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                != Some("ktx2")
         {
             return Err(format!(
                 "compiled material '{label}' output '{role}' has an unsafe or non-KTX2 path"
@@ -895,10 +908,10 @@ pub(crate) fn complete_texture_loads(
         let material = standard_materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(handles.albedo.clone()),
-            alpha_mode: definition
-                .textures
-                .alpha_cutoff
-                .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+            alpha_mode: definition.textures.alpha_cutoff.map_or(
+                bevy::prelude::AlphaMode::Opaque,
+                bevy::prelude::AlphaMode::Mask,
+            ),
             double_sided: definition.textures.alpha_cutoff.is_some(),
             cull_mode: if definition.textures.alpha_cutoff.is_some() {
                 None
@@ -1035,7 +1048,7 @@ pub(crate) fn complete_texture_loads(
                     output.failures.insert(key.clone(), error);
                 }
                 material
-            },
+            }
         };
         if let Some(material) = material {
             output.materials.insert(key.clone(), material);
@@ -1227,10 +1240,10 @@ fn source_face_standard_material(
     Some(standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(handles.albedo.clone()),
-        alpha_mode: definition
-            .textures
-            .alpha_cutoff
-            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        alpha_mode: definition.textures.alpha_cutoff.map_or(
+            bevy::prelude::AlphaMode::Opaque,
+            bevy::prelude::AlphaMode::Mask,
+        ),
         double_sided: definition.textures.alpha_cutoff.is_some(),
         cull_mode: if definition.textures.alpha_cutoff.is_some() {
             None
@@ -1355,10 +1368,10 @@ fn compiled_standard_material(
     let material = standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
-        alpha_mode: definition
-            .textures
-            .alpha_cutoff
-            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        alpha_mode: definition.textures.alpha_cutoff.map_or(
+            bevy::prelude::AlphaMode::Opaque,
+            bevy::prelude::AlphaMode::Mask,
+        ),
         double_sided: definition.textures.alpha_cutoff.is_some(),
         cull_mode: if definition.textures.alpha_cutoff.is_some() {
             None
@@ -1568,8 +1581,7 @@ fn apply_procedural_alpha_shape(albedo: &mut [u8], shape: ProceduralAlphaShape) 
                     } else {
                         0.0
                     };
-                    let cap = (0.14..=0.58).contains(&ny)
-                        && (nx - 0.50).abs() <= cap_width;
+                    let cap = (0.14..=0.58).contains(&ny) && (nx - 0.50).abs() <= cap_width;
                     let stem = (0.445..=0.555).contains(&nx) && (0.47..=0.94).contains(&ny);
                     cap || stem
                 }
@@ -1668,10 +1680,10 @@ fn procedural_fallback_material(
     standard_materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(albedo),
-        alpha_mode: definition
-            .textures
-            .alpha_cutoff
-            .map_or(bevy::prelude::AlphaMode::Opaque, bevy::prelude::AlphaMode::Mask),
+        alpha_mode: definition.textures.alpha_cutoff.map_or(
+            bevy::prelude::AlphaMode::Opaque,
+            bevy::prelude::AlphaMode::Mask,
+        ),
         double_sided: definition.textures.alpha_cutoff.is_some(),
         cull_mode: if definition.textures.alpha_cutoff.is_some() {
             None
@@ -2298,7 +2310,10 @@ mod tests {
         ] {
             let mut albedo = vec![255_u8; FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4];
             apply_procedural_alpha_shape(&mut albedo, shape);
-            let alpha = albedo.chunks_exact(4).map(|pixel| pixel[3]).collect::<Vec<_>>();
+            let alpha = albedo
+                .chunks_exact(4)
+                .map(|pixel| pixel[3])
+                .collect::<Vec<_>>();
             let opaque = alpha.iter().filter(|value| **value == 255).count();
             let transparent = alpha.iter().filter(|value| **value == 0).count();
             assert!(opaque > 0, "{shape:?} must retain visible pixels");
@@ -2314,13 +2329,9 @@ mod tests {
     #[test]
     fn dandelion_and_poppy_procedural_masks_are_distinct_and_deterministic() {
         fn alpha_mask(shape: ProceduralAlphaShape) -> Vec<u8> {
-            let mut albedo =
-                vec![255_u8; FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4];
+            let mut albedo = vec![255_u8; FALLBACK_TEXTURE_EDGE * FALLBACK_TEXTURE_EDGE * 4];
             apply_procedural_alpha_shape(&mut albedo, shape);
-            albedo
-                .chunks_exact(4)
-                .map(|pixel| pixel[3])
-                .collect()
+            albedo.chunks_exact(4).map(|pixel| pixel[3]).collect()
         }
 
         let dandelion = alpha_mask(ProceduralAlphaShape::Dandelion);
@@ -2797,7 +2808,6 @@ mod tests {
     }
 }
 
-
 #[cfg(debug_assertions)]
 pub(crate) mod owner_pbr_windowed_review {
     use super::*;
@@ -2866,10 +2876,26 @@ pub(crate) mod owner_pbr_windowed_review {
     ) {
         let half = size * 0.5;
         let side_faces = [
-            ("north", Vec3::new(0.0, 0.0, half), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-            ("south", Vec3::new(0.0, 0.0, -half), Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-            ("east", Vec3::new(half, 0.0, 0.0), Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
-            ("west", Vec3::new(-half, 0.0, 0.0), Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+            (
+                "north",
+                Vec3::new(0.0, 0.0, half),
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ),
+            (
+                "south",
+                Vec3::new(0.0, 0.0, -half),
+                Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            ),
+            (
+                "east",
+                Vec3::new(half, 0.0, 0.0),
+                Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+            ),
+            (
+                "west",
+                Vec3::new(-half, 0.0, 0.0),
+                Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            ),
         ];
         for (face, offset, rotation) in side_faces {
             commands.spawn((
@@ -2886,7 +2912,11 @@ pub(crate) mod owner_pbr_windowed_review {
 
         for (face, offset, rotation) in [
             ("top", Vec3::new(0.0, half, 0.0), Quat::IDENTITY),
-            ("bottom", Vec3::new(0.0, -half, 0.0), Quat::from_rotation_x(std::f32::consts::PI)),
+            (
+                "bottom",
+                Vec3::new(0.0, -half, 0.0),
+                Quat::from_rotation_x(std::f32::consts::PI),
+            ),
         ] {
             commands.spawn((
                 Name::new(format!("{label} {face} face")),
@@ -2948,13 +2978,19 @@ pub(crate) mod owner_pbr_windowed_review {
             let material = standard_materials
                 .get(handle)
                 .unwrap_or_else(|| panic!("production StandardMaterial '{key}' is not resident"));
-            assert!(material.depth_map.is_some(), "{key} has no bound height map");
+            assert!(
+                material.depth_map.is_some(),
+                "{key} has no bound height map"
+            );
             assert!(
                 material.parallax_depth_scale > 0.0,
                 "{key} has zero effective parallax depth"
             );
             assert!(
-                matches!(material.parallax_mapping_method, ParallaxMappingMethod::Relief { .. }),
+                matches!(
+                    material.parallax_mapping_method,
+                    ParallaxMappingMethod::Relief { .. }
+                ),
                 "{key} is not configured for Relief parallax"
             );
             info!(
@@ -2986,7 +3022,10 @@ pub(crate) mod owner_pbr_windowed_review {
         );
 
         let block_size = 1.0;
-        let mut face_mesh_data = Plane3d::default().mesh().size(block_size, block_size).build();
+        let mut face_mesh_data = Plane3d::default()
+            .mesh()
+            .size(block_size, block_size)
+            .build();
         assert!(
             face_mesh_data.attribute(Mesh::ATTRIBUTE_NORMAL).is_some()
                 && face_mesh_data.attribute(Mesh::ATTRIBUTE_UV_0).is_some(),
@@ -3069,7 +3108,11 @@ pub(crate) mod owner_pbr_windowed_review {
             Name::new("Owner PBR review camera"),
             Camera3d::default(),
             bevy::camera::Exposure { ev100: 14.0 },
-            AmbientLight { color: Color::WHITE, brightness: 100.0, ..default() },
+            AmbientLight {
+                color: Color::WHITE,
+                brightness: 100.0,
+                ..default()
+            },
             Camera {
                 clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
                 ..default()
@@ -3174,14 +3217,16 @@ pub(crate) mod owner_pbr_windowed_review {
                 .join("worlds")
                 .join("voxel-overworld-25124")
                 .join("world.json"),
-        )
-        ?;
+        )?;
 
-        config.blocks.blocks.retain(|key, _| {
-            matches!(key.as_str(), "oak_log" | "oak_planks" | "sponge")
-        });
+        config
+            .blocks
+            .blocks
+            .retain(|key, _| matches!(key.as_str(), "oak_log" | "oak_planks" | "sponge"));
         // Wet Sponge is deliberately added only to this in-memory review config clone.
-        let mut wet_sponge = config.blocks.blocks
+        let mut wet_sponge = config
+            .blocks
+            .blocks
             .get("sponge")
             .expect("Sponge material settings must exist for test-only Wet Sponge review")
             .clone();
@@ -3189,7 +3234,10 @@ pub(crate) mod owner_pbr_windowed_review {
         wet_sponge.textures.normal = Some("textures/block/wet_sponge_n.png".to_owned());
         wet_sponge.textures.specular = Some("textures/block/wet_sponge_s.png".to_owned());
         wet_sponge.textures.face_variants.clear();
-        config.blocks.blocks.insert("wet_sponge".to_owned(), wet_sponge);
+        config
+            .blocks
+            .blocks
+            .insert("wet_sponge".to_owned(), wet_sponge);
         config.blocks.selection_order = vec![
             "oak_log".to_owned(),
             "oak_planks".to_owned(),

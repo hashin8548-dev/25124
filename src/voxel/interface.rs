@@ -4,7 +4,7 @@ use bevy::prelude::Resource;
 
 use super::{
     BlockCapabilities, BlockPosition, BlockStateKey, BlockStateRegistry, CollisionShape,
-    DimensionBounds, SelectionShape, VoxelAccessError, VoxelChunk, VoxelBehaviorCommitResult,
+    DimensionBounds, SelectionShape, VoxelAccessError, VoxelBehaviorCommitResult, VoxelChunk,
     VoxelEditCommitResult, block_chunk_address, section_address,
 };
 
@@ -626,7 +626,11 @@ mod tests {
             .unwrap();
         chunks[63]
             .set_block_state(
-                BlockPosition { x: 112, y: 0, z: 112 },
+                BlockPosition {
+                    x: 112,
+                    y: 0,
+                    z: 112,
+                },
                 BlockStateKey::simple("example:unregistered").unwrap(),
             )
             .unwrap();
@@ -817,7 +821,10 @@ mod tests {
             .sample(BlockPosition { x: 0, y: 0, z: 0 })
             .unwrap()
             .unwrap();
-        assert_eq!(changed_sample.state, BlockStateKey::simple("minecraft:stone").unwrap());
+        assert_eq!(
+            changed_sample.state,
+            BlockStateKey::simple("minecraft:stone").unwrap()
+        );
         assert_eq!(changed_sample.owner_epoch_sequence, Some(13));
         assert_eq!(changed_sample.edit_ledger_revision, Some(8));
         let unchanged_sample = store
@@ -1004,7 +1011,9 @@ impl VoxelChunkReadStore {
         region.validate()?;
         let mut additional_events = unloaded_source_chunks
             .iter()
-            .filter(|coord| region.source_chunk(**coord).is_some() && self.chunks.contains_key(*coord))
+            .filter(|coord| {
+                region.source_chunk(**coord).is_some() && self.chunks.contains_key(*coord)
+            })
             .count();
         for chunk in region.source_chunks() {
             let coord = chunk.chunk_coord;
@@ -1211,7 +1220,10 @@ impl VoxelChunkReadStore {
             || epoch.edit_ledger_revision() != commit.edit_ledger_revision
             || commit.writes.is_empty()
         {
-            return Err("voxel behavior commit does not match its published immutable owner epoch".to_owned());
+            return Err(
+                "voxel behavior commit does not match its published immutable owner epoch"
+                    .to_owned(),
+            );
         }
 
         let mut changed_revisions = BTreeMap::new();
@@ -1227,7 +1239,10 @@ impl VoxelChunkReadStore {
             }
         }
         if changed_revisions.len() != commit.chunk_event_sequences.len() {
-            return Err("voxel behavior commit chunk event list does not cover its changed chunks".to_owned());
+            return Err(
+                "voxel behavior commit chunk event list does not cover its changed chunks"
+                    .to_owned(),
+            );
         }
         let committed_sequences = commit
             .chunk_event_sequences
@@ -1237,7 +1252,10 @@ impl VoxelChunkReadStore {
         if committed_sequences.len() != changed_revisions.len()
             || committed_sequences.keys().ne(changed_revisions.keys())
         {
-            return Err("voxel behavior commit chunk event sequence map does not match its changed chunks".to_owned());
+            return Err(
+                "voxel behavior commit chunk event sequence map does not match its changed chunks"
+                    .to_owned(),
+            );
         }
         for (coord, sequence) in &committed_sequences {
             let batch = epoch
@@ -1280,8 +1298,12 @@ impl VoxelChunkReadStore {
                 && previous.world_id == commit.world_id
                 && (previous.world_revision > commit.world_revision
                     || previous.chunk.chunk_revision() > *expected_revision
-                    || previous.owner_epoch_sequence.is_some_and(|value| value > commit.owner_epoch_sequence)
-                    || previous.edit_ledger_revision.is_some_and(|value| value > commit.edit_ledger_revision))
+                    || previous
+                        .owner_epoch_sequence
+                        .is_some_and(|value| value > commit.owner_epoch_sequence)
+                    || previous
+                        .edit_ledger_revision
+                        .is_some_and(|value| value > commit.edit_ledger_revision))
             {
                 return Err(format!(
                     "voxel behavior commit source chunk {source_chunk_coord:?} is older than the derived read cache"
@@ -1306,7 +1328,10 @@ impl VoxelChunkReadStore {
                 None => 1,
                 Some(previous)
                     if previous.world_id == commit.world_id
-                        && previous.world_revision == commit.world_revision => 1,
+                        && previous.world_revision == commit.world_revision =>
+                {
+                    1
+                }
                 Some(_) => 2,
             };
         }
@@ -1374,14 +1399,21 @@ impl VoxelChunkReadStore {
             || epoch.owner_epoch_sequence() != commit.owner_epoch_sequence
             || epoch.edit_ledger_revision() != commit.edit_ledger_revision
         {
-            return Err("voxel owner edit result does not match its published immutable epoch".to_owned());
+            return Err(
+                "voxel owner edit result does not match its published immutable epoch".to_owned(),
+            );
         }
         let chunk = epoch
             .region()
             .source_chunk(commit.source_chunk_coord)
-            .ok_or_else(|| "voxel owner edit result references an unavailable source chunk".to_owned())?;
+            .ok_or_else(|| {
+                "voxel owner edit result references an unavailable source chunk".to_owned()
+            })?;
         if chunk.chunk_revision() != commit.chunk_revision {
-            return Err("voxel owner edit result chunk revision does not match its immutable epoch".to_owned());
+            return Err(
+                "voxel owner edit result chunk revision does not match its immutable epoch"
+                    .to_owned(),
+            );
         }
         chunk.validate_with_registry(epoch.registry())?;
 
@@ -1410,10 +1442,16 @@ impl VoxelChunkReadStore {
             if previous.world_id == commit.world_id {
                 if previous.world_revision > commit.world_revision
                     || previous.chunk.chunk_revision() > commit.chunk_revision
-                    || previous.owner_epoch_sequence.is_some_and(|value| value > commit.owner_epoch_sequence)
-                    || previous.edit_ledger_revision.is_some_and(|value| value > commit.edit_ledger_revision)
+                    || previous
+                        .owner_epoch_sequence
+                        .is_some_and(|value| value > commit.owner_epoch_sequence)
+                    || previous
+                        .edit_ledger_revision
+                        .is_some_and(|value| value > commit.edit_ledger_revision)
                 {
-                    return Err("voxel owner edit result is older than the derived read cache".to_owned());
+                    return Err(
+                        "voxel owner edit result is older than the derived read cache".to_owned(),
+                    );
                 }
                 if previous.world_revision == commit.world_revision
                     && previous.chunk == *chunk

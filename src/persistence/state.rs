@@ -10,7 +10,7 @@ use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::{
-    BlockStateKey, VoxelInventory, VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+    BlockStateKey, VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
 };
 
 pub const CURRENT_WORLD_STATE_FORMAT_VERSION: u32 = 9;
@@ -385,13 +385,16 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
     )
     .map_err(|error| anyhow!("embedded voxel item catalogue is invalid: {error}"))?;
-    state.voxel_inventory.validate(&item_registry).map_err(|error| {
-        anyhow!(
-            "voxel inventory in save '{}' is invalid against Minecraft {}: {error}",
-            path.display(),
-            VOXEL_ITEM_CATALOGUE_TARGET_VERSION
-        )
-    })?;
+    state
+        .voxel_inventory
+        .validate(&item_registry)
+        .map_err(|error| {
+            anyhow!(
+                "voxel inventory in save '{}' is invalid against Minecraft {}: {error}",
+                path.display(),
+                VOXEL_ITEM_CATALOGUE_TARGET_VERSION
+            )
+        })?;
 
     ensure!(
         state.origin_m.iter().all(|value| value.is_finite()),
@@ -793,12 +796,14 @@ fn sync_directory(_path: &Path) -> Result<()> {
 mod tests {
     use super::{
         CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
-        CURRENT_WORLD_STATE_FORMAT_VERSION,
-        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
-        PersistedVoxelBlockEdit, ReplaceStage, WorldStateFile,
+        CURRENT_WORLD_STATE_FORMAT_VERSION, PersistedBlockCell, PersistedBodyState,
+        PersistedTerrainExcavation, PersistedVoxelBlockEdit, ReplaceStage, WorldStateFile,
         atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
-    use crate::voxel::{BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory, VoxelItemRegistry};
+    use crate::voxel::{
+        BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory,
+        VoxelItemRegistry,
+    };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
 
@@ -921,7 +926,10 @@ mod tests {
         let path = unique_save_path("version-seven-voxel-edit-migration");
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
         legacy["format_version"] = serde_json::json!(7);
-        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
         legacy["block_cells"].as_array_mut().unwrap().push(
             serde_json::to_value(PersistedBlockCell {
@@ -973,7 +981,10 @@ mod tests {
         let path = unique_save_path("version-eight-legacy-voxel-edits");
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
         legacy["format_version"] = serde_json::json!(8);
-        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("voxel_edit_overlay_schema_version");
         legacy["voxel_edits"].as_array_mut().unwrap().push(
             serde_json::to_value(PersistedVoxelBlockEdit {
                 position: [-128, -64, 127],
@@ -1045,7 +1056,11 @@ mod tests {
         ledger
             .record(
                 "test-world",
-                BlockPosition { x: -1, y: -17, z: 4 },
+                BlockPosition {
+                    x: -1,
+                    y: -17,
+                    z: 4,
+                },
                 BlockStateKey::air(),
             )
             .expect("an unsaved break should replace the in-memory overlay value");
@@ -1059,7 +1074,10 @@ mod tests {
             )
             .expect("reopening a world must not replace an already-restored session overlay");
         assert_eq!(ledger.edited_block_count("test-world"), 1);
-        assert_eq!(ledger.entries_for_world("test-world")[0].1, BlockStateKey::air());
+        assert_eq!(
+            ledger.entries_for_world("test-world")[0].1,
+            BlockStateKey::air()
+        );
         assert!(ledger.entries_for_world("other-world").is_empty());
 
         cleanup_save_files(&path);
@@ -1111,7 +1129,10 @@ mod tests {
         let mut duplicate = serde_json::to_value(sample_state()).unwrap();
         let mut conflicting = duplicate["voxel_edits"][0].clone();
         conflicting["state"] = serde_json::to_value(BlockStateKey::air()).unwrap();
-        duplicate["voxel_edits"].as_array_mut().unwrap().push(conflicting);
+        duplicate["voxel_edits"]
+            .as_array_mut()
+            .unwrap()
+            .push(conflicting);
 
         let mut invalid_state = serde_json::to_value(sample_state()).unwrap();
         invalid_state["voxel_edits"][0]["state"]["block_id"]["path"] =
@@ -1217,7 +1238,10 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("block_inventory");
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
-        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
@@ -1258,7 +1282,10 @@ mod tests {
         legacy["format_version"] = serde_json::json!(5);
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
-        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
@@ -1278,7 +1305,10 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("damaged_bonds");
         legacy.as_object_mut().unwrap().remove("block_excavations");
         legacy.as_object_mut().unwrap().remove("grid_cell_size_m");
-        legacy.as_object_mut().unwrap().remove("voxel_edit_overlay_schema_version");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
@@ -1469,7 +1499,9 @@ mod tests {
     fn legacy_save_without_voxel_inventory_defaults_without_touching_legacy_ledgers() {
         let path = unique_save_path("legacy-save-empty-voxel-inventory");
         let mut legacy = sample_state();
-        legacy.block_inventory.insert("legacy:dirt".to_owned(), 0.75);
+        legacy
+            .block_inventory
+            .insert("legacy:dirt".to_owned(), 0.75);
         let mut value = serde_json::to_value(legacy).unwrap();
         let object = value.as_object_mut().unwrap();
         object.remove("voxel_inventory_schema_version");
@@ -1493,9 +1525,9 @@ mod tests {
     fn inventory_schema_one_stacks_migrate_with_empty_enchantments() {
         let path = unique_save_path("inventory-schema-one-enchantment-default");
         let mut value = serde_json::to_value(sample_state()).unwrap();
-        let item_id = serde_json::to_value(
-            NamespacedId::parse("minecraft:diamond_pickaxe").unwrap()
-        ).unwrap();
+        let item_id =
+            serde_json::to_value(NamespacedId::parse("minecraft:diamond_pickaxe").unwrap())
+                .unwrap();
         value["voxel_inventory_schema_version"] = serde_json::json!(1);
         value["voxel_inventory"]["slots"][0] = serde_json::json!({
             "item_id": item_id,

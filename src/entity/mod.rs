@@ -5163,7 +5163,8 @@ pub(crate) fn voxel_movement_path_is_current(
     let depth = max_z
         .checked_sub(min_z)
         .and_then(|extent| extent.checked_add(1));
-    let Some(chunk_count) = width.and_then(|width| depth.and_then(|depth| width.checked_mul(depth)))
+    let Some(chunk_count) =
+        width.and_then(|width| depth.and_then(|depth| width.checked_mul(depth)))
     else {
         return false;
     };
@@ -5251,12 +5252,8 @@ fn move_player_with_character_motor(
             // Gate both the requested grounded path and the actual carried velocity path.
             // This matters during acceleration, braking and reversals: checking only the
             // target direction could otherwise let residual momentum enter an unready chunk.
-            let actual_horizontal_frame_delta = Vec3::new(
-                linear_velocity.x * dt,
-                0.0,
-                linear_velocity.z * dt,
-            )
-            .as_dvec3();
+            let actual_horizontal_frame_delta =
+                Vec3::new(linear_velocity.x * dt, 0.0, linear_velocity.z * dt).as_dvec3();
             let requested_horizontal_frame_delta = if motion.fly_enabled {
                 intent.0.as_dvec3()
             } else if motion.grounded {
@@ -5337,7 +5334,11 @@ fn move_player_with_character_motor(
             } else {
                 linear_velocity.0 = character_motor::approach_horizontal_velocity(
                     linear_velocity.0,
-                    Vec3::new(requested_velocity.x, linear_velocity.y, requested_velocity.z),
+                    Vec3::new(
+                        requested_velocity.x,
+                        linear_velocity.y,
+                        requested_velocity.z,
+                    ),
                     config.locomotion.motor.ground_acceleration_m_s2,
                     config.locomotion.motor.ground_deceleration_m_s2,
                     dt,
@@ -5434,16 +5435,17 @@ fn move_player_with_character_motor(
                     &landing_probe,
                     &filter,
                 ) {
-                    let landing_normal =
-                        Vec3::new(landing_hit.normal1.x, landing_hit.normal1.y, landing_hit.normal1.z);
-                    let landing_position =
-                        landing_origin.f32() - Vec3::Y * landing_hit.distance;
+                    let landing_normal = Vec3::new(
+                        landing_hit.normal1.x,
+                        landing_hit.normal1.y,
+                        landing_hit.normal1.z,
+                    );
+                    let landing_position = landing_origin.f32() - Vec3::Y * landing_hit.distance;
                     let rise = landing_position.y - start_position.y;
                     let movement_direction = planar_velocity.normalize_or_zero();
                     let normal_progress =
                         (output.position.f32() - start_position).dot(movement_direction);
-                    let step_progress =
-                        (landing_position - start_position).dot(movement_direction);
+                    let step_progress = (landing_position - start_position).dot(movement_direction);
 
                     if landing_hit.distance.is_finite()
                         && landing_hit.distance >= 0.0

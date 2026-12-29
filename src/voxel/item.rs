@@ -10,10 +10,8 @@ pub const VOXEL_ITEM_CATALOGUE_TARGET_VERSION: &str = "1.19.2";
 pub const DEFAULT_VOXEL_INVENTORY_SLOT_COUNT: usize = 36;
 pub const DEFAULT_VOXEL_HOTBAR_SLOT_COUNT: usize = 9;
 pub const MAX_VOXEL_INVENTORY_SLOT_COUNT: usize = 128;
-pub const PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1: &str =
-    "6a535ac8736674d0d132d5042dd0ab8408bb491a";
-pub const PINNED_VOXEL_MATERIALS_GIT_BLOB_SHA1: &str =
-    "409d30e4cdeafb0d995b8cc0b396ef0de62239b2";
+pub const PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1: &str = "6a535ac8736674d0d132d5042dd0ab8408bb491a";
+pub const PINNED_VOXEL_MATERIALS_GIT_BLOB_SHA1: &str = "409d30e4cdeafb0d995b8cc0b396ef0de62239b2";
 pub const PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1: &str =
     "478207bcedc17282e557355a715180974678bdb8";
 /// FNV-1a-64 over the exact generated item/enchantment catalogue JSON bytes.
@@ -125,7 +123,10 @@ impl VoxelItemDefinition {
                 self.id, self.max_stack_size
             ));
         }
-        if self.max_durability.is_some_and(|durability| durability == 0) {
+        if self
+            .max_durability
+            .is_some_and(|durability| durability == 0)
+        {
             return Err(format!(
                 "voxel item {} has zero maximum durability",
                 self.id
@@ -222,7 +223,9 @@ impl TryFrom<VoxelEnchantmentWire> for VoxelEnchantmentDefinition {
             display_name: wire.display_name,
             max_level: wire.max_level,
             category: wire.category,
-            exclude: wire.exclude.iter()
+            exclude: wire
+                .exclude
+                .iter()
                 .map(|id| NamespacedId::parse(id))
                 .collect::<Result<BTreeSet<_>, _>>()?,
             treasure_only: wire.treasure_only,
@@ -243,7 +246,10 @@ impl VoxelEnchantmentDefinition {
         }
         for excluded in &self.exclude {
             if excluded.canonicalized()? != *excluded || excluded == &self.id {
-                return Err(format!("enchantment {} has an invalid exclusion {}", self.id, excluded));
+                return Err(format!(
+                    "enchantment {} has an invalid exclusion {}",
+                    self.id, excluded
+                ));
             }
         }
         Ok(())
@@ -300,7 +306,9 @@ pub struct VoxelItemRegistry {
 impl VoxelItemRegistry {
     pub fn from_json(source: &str, expected_target_version: &str) -> Result<Self, String> {
         if fnv1a64(source.as_bytes()) != PINNED_VOXEL_ITEM_CATALOGUE_FNV1A64 {
-            return Err("voxel item catalogue bytes differ from the pinned generated manifest".to_owned());
+            return Err(
+                "voxel item catalogue bytes differ from the pinned generated manifest".to_owned(),
+            );
         }
         let document: VoxelItemCatalogueDocument = serde_json::from_str(source)
             .map_err(|error| format!("could not parse voxel item catalogue: {error}"))?;
@@ -345,7 +353,9 @@ impl VoxelItemRegistry {
             if !item.dig_speed_by_material.is_empty() {
                 tool_items += 1;
             }
-            registry.by_numeric_id.insert(item.numeric_id, item.id.clone());
+            registry
+                .by_numeric_id
+                .insert(item.numeric_id, item.id.clone());
             registry.by_id.insert(item.id.clone(), item);
         }
 
@@ -381,20 +391,34 @@ impl VoxelItemRegistry {
             let enchantment = VoxelEnchantmentDefinition::try_from(wire)?;
             enchantment.validate()?;
             if registry.enchantments_by_id.contains_key(&enchantment.id)
-                || registry.enchantments_by_numeric_id.contains_key(&enchantment.numeric_id)
+                || registry
+                    .enchantments_by_numeric_id
+                    .contains_key(&enchantment.numeric_id)
             {
-                return Err(format!("duplicate voxel enchantment identity {}", enchantment.id));
+                return Err(format!(
+                    "duplicate voxel enchantment identity {}",
+                    enchantment.id
+                ));
             }
-            registry.enchantments_by_numeric_id.insert(enchantment.numeric_id, enchantment.id.clone());
-            registry.enchantments_by_id.insert(enchantment.id.clone(), enchantment);
+            registry
+                .enchantments_by_numeric_id
+                .insert(enchantment.numeric_id, enchantment.id.clone());
+            registry
+                .enchantments_by_id
+                .insert(enchantment.id.clone(), enchantment);
         }
         if registry.enchantments_by_id.len() != document.summary.enchantment_count {
-            return Err("voxel item catalogue enchantment count does not match its summary".to_owned());
+            return Err(
+                "voxel item catalogue enchantment count does not match its summary".to_owned(),
+            );
         }
         for enchantment in registry.enchantments_by_id.values() {
             for excluded in &enchantment.exclude {
                 if !registry.enchantments_by_id.contains_key(excluded) {
-                    return Err(format!("enchantment {} excludes unknown enchantment {}", enchantment.id, excluded));
+                    return Err(format!(
+                        "enchantment {} excludes unknown enchantment {}",
+                        enchantment.id, excluded
+                    ));
                 }
             }
         }
@@ -421,7 +445,10 @@ impl VoxelItemRegistry {
         self.enchantments_by_id.get(id)
     }
 
-    pub fn enchantment_by_numeric_id(&self, numeric_id: u32) -> Option<&VoxelEnchantmentDefinition> {
+    pub fn enchantment_by_numeric_id(
+        &self,
+        numeric_id: u32,
+    ) -> Option<&VoxelEnchantmentDefinition> {
         let id = self.enchantments_by_numeric_id.get(&numeric_id)?;
         self.enchantments_by_id.get(id)
     }
@@ -466,7 +493,9 @@ impl VoxelItemRegistry {
         for numeric_id in numeric_ids {
             let id = self.resolve_source_item_id(*numeric_id)?;
             if id == &air {
-                return Err("source mining/drop semantics cannot resolve to minecraft:air".to_owned());
+                return Err(
+                    "source mining/drop semantics cannot resolve to minecraft:air".to_owned(),
+                );
             }
             if !seen.insert(id.clone()) {
                 return Err(format!("source item list resolves duplicate item {}", id));
@@ -513,13 +542,18 @@ impl VoxelItemRegistry {
         drop_item_numeric_ids: &[u32],
         material: &str,
     ) -> Result<ResolvedBlockMiningProperties, String> {
-        if !hardness.is_finite() || hardness < -1.0
-            || !blast_resistance.is_finite() || blast_resistance < 0.0
+        if !hardness.is_finite()
+            || hardness < -1.0
+            || !blast_resistance.is_finite()
+            || blast_resistance < 0.0
             || (hardness < 0.0 && diggable)
             || material.is_empty()
             || material.trim() != material
         {
-            return Err("target block mining semantics contain invalid hardness, resistance, or material".to_owned());
+            return Err(
+                "target block mining semantics contain invalid hardness, resistance, or material"
+                    .to_owned(),
+            );
         }
         let harvest_tools = match harvest_tool_item_ids {
             Some(ids) => self.resolve_source_item_ids(ids)?.into_iter().collect(),
@@ -560,9 +594,15 @@ fn validate_source_provenance(source: &VoxelItemSource) -> Result<(), String> {
         || source.items_path != "data/pc/1.19.2/items.json"
         || source.materials_path != "data/pc/1.19.2/materials.json"
         || source.enchantments_path != "data/pc/1.19.2/enchantments.json"
-        || !source.items_git_blob_sha1.eq_ignore_ascii_case(PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1)
-        || !source.materials_git_blob_sha1.eq_ignore_ascii_case(PINNED_VOXEL_MATERIALS_GIT_BLOB_SHA1)
-        || !source.enchantments_git_blob_sha1.eq_ignore_ascii_case(PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1)
+        || !source
+            .items_git_blob_sha1
+            .eq_ignore_ascii_case(PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1)
+        || !source
+            .materials_git_blob_sha1
+            .eq_ignore_ascii_case(PINNED_VOXEL_MATERIALS_GIT_BLOB_SHA1)
+        || !source
+            .enchantments_git_blob_sha1
+            .eq_ignore_ascii_case(PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1)
         || source.authority.trim().is_empty()
     {
         return Err("voxel item catalogue source provenance is incomplete or unpinned".to_owned());
@@ -624,7 +664,10 @@ impl ItemStack {
                 ));
             }
             None if self.damage != 0 => {
-                return Err(format!("non-durable voxel item {} cannot have damage", self.item_id));
+                return Err(format!(
+                    "non-durable voxel item {} cannot have damage",
+                    self.item_id
+                ));
             }
             _ => {}
         }
@@ -648,24 +691,36 @@ impl ItemStack {
             }
             let enchantment_definition = registry
                 .enchantment_definition(&enchantment.enchantment_id)
-                .ok_or_else(|| format!("unknown voxel enchantment {}", enchantment.enchantment_id))?;
+                .ok_or_else(|| {
+                    format!("unknown voxel enchantment {}", enchantment.enchantment_id)
+                })?;
             if enchantment.level > enchantment_definition.max_level {
                 return Err(format!(
                     "enchantment {} level {} exceeds maximum {}",
                     enchantment.enchantment_id, enchantment.level, enchantment_definition.max_level
                 ));
             }
-            if !definition.enchant_categories.contains(&enchantment_definition.category) {
+            if !definition
+                .enchant_categories
+                .contains(&enchantment_definition.category)
+            {
                 return Err(format!(
                     "item {} is not in enchantment category {}",
                     self.item_id, enchantment_definition.category
                 ));
             }
             for previous in &self.enchantments[..index] {
-                let previous_definition = registry.enchantment_definition(&previous.enchantment_id)
-                    .ok_or_else(|| format!("unknown voxel enchantment {}", previous.enchantment_id))?;
-                if enchantment_definition.exclude.contains(&previous.enchantment_id)
-                    || previous_definition.exclude.contains(&enchantment.enchantment_id)
+                let previous_definition = registry
+                    .enchantment_definition(&previous.enchantment_id)
+                    .ok_or_else(|| {
+                        format!("unknown voxel enchantment {}", previous.enchantment_id)
+                    })?;
+                if enchantment_definition
+                    .exclude
+                    .contains(&previous.enchantment_id)
+                    || previous_definition
+                        .exclude
+                        .contains(&enchantment.enchantment_id)
                 {
                     return Err(format!(
                         "enchantments {} and {} are mutually exclusive",
@@ -690,14 +745,18 @@ impl ItemStack {
         registry: &VoxelItemRegistry,
     ) -> Result<(), String> {
         let mut staged = self.clone();
-        staged.enchantments.push(ItemEnchantment { enchantment_id, level });
+        staged.enchantments.push(ItemEnchantment {
+            enchantment_id,
+            level,
+        });
         staged.validate(registry)?;
         *self = staged;
         Ok(())
     }
 
     pub fn enchantment_level(&self, enchantment_id: &NamespacedId) -> Option<u8> {
-        self.enchantments.iter()
+        self.enchantments
+            .iter()
             .find(|enchantment| &enchantment.enchantment_id == enchantment_id)
             .map(|enchantment| enchantment.level)
     }
@@ -753,7 +812,9 @@ impl VoxelInventory {
     }
 
     pub fn selected_stack(&self) -> Option<&ItemStack> {
-        self.slots.get(self.selected_hotbar_slot()).and_then(Option::as_ref)
+        self.slots
+            .get(self.selected_hotbar_slot())
+            .and_then(Option::as_ref)
     }
 
     pub fn selected_item_id(&self) -> Option<&NamespacedId> {
@@ -822,7 +883,10 @@ impl VoxelInventory {
             .ok_or_else(|| format!("unknown voxel item {}", item_id))?;
         match definition.max_durability {
             Some(maximum) if damage >= maximum => {
-                return Err(format!("invalid durability {} for item {}", damage, item_id));
+                return Err(format!(
+                    "invalid durability {} for item {}",
+                    damage, item_id
+                ));
             }
             None if damage != 0 => {
                 return Err(format!("non-durable item {} cannot have damage", item_id));
@@ -875,12 +939,19 @@ impl VoxelInventory {
         if amount == 0 {
             return Ok(());
         }
-        if item_id == &NamespacedId::parse("minecraft:air")? || registry.definition(item_id).is_none() {
+        if item_id == &NamespacedId::parse("minecraft:air")?
+            || registry.definition(item_id).is_none()
+        {
             return Err(format!("unknown or non-inventory voxel item {}", item_id));
         }
         self.validate(registry)?;
-        let available = self.slots.iter().flatten()
-            .filter(|stack| stack.item_id == *item_id && stack.damage == 0 && stack.enchantments.is_empty())
+        let available = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|stack| {
+                stack.item_id == *item_id && stack.damage == 0 && stack.enchantments.is_empty()
+            })
             .map(|stack| u32::from(stack.count))
             .sum::<u32>();
         if available < amount {
@@ -917,7 +988,9 @@ impl VoxelInventory {
         registry: &VoxelItemRegistry,
     ) -> Result<(), String> {
         let mut staged = self.clone();
-        let mut stack = staged.slots.get(slot_index)
+        let mut stack = staged
+            .slots
+            .get(slot_index)
             .and_then(Option::as_ref)
             .cloned()
             .ok_or_else(|| format!("voxel inventory slot {slot_index} is empty or out of range"))?;
@@ -941,17 +1014,25 @@ impl VoxelInventory {
         }
         self.validate(registry)?;
         let index = self.selected_hotbar_slot();
-        let stack = self.slots.get(index).and_then(Option::as_ref)
+        let stack = self
+            .slots
+            .get(index)
+            .and_then(Option::as_ref)
             .ok_or_else(|| "selected voxel hotbar slot is empty".to_owned())?;
-        let definition = registry.definition(&stack.item_id)
+        let definition = registry
+            .definition(&stack.item_id)
             .ok_or_else(|| format!("unknown selected voxel item {}", stack.item_id))?;
-        let maximum = definition.max_durability
+        let maximum = definition
+            .max_durability
             .ok_or_else(|| format!("selected voxel item {} is not durable", stack.item_id))?;
         if stack.damage.saturating_add(amount) >= maximum {
             self.slots[index] = None;
             Ok(true)
         } else {
-            self.slots[index].as_mut().expect("selected stack remains present").damage += amount;
+            self.slots[index]
+                .as_mut()
+                .expect("selected stack remains present")
+                .damage += amount;
             Ok(false)
         }
     }
@@ -965,7 +1046,8 @@ mod tests {
         VoxelItemRegistry::from_json(
             include_str!("../../data/voxel_item_catalogue.json"),
             VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     fn item_id(name: &str) -> NamespacedId {
@@ -976,9 +1058,18 @@ mod tests {
     fn pinned_item_catalogue_resolves_source_ids_to_namespaced_runtime_ids() {
         let registry = registry();
         assert_eq!(registry.len(), 1152);
-        assert_eq!(registry.resolve_source_item_id(22).unwrap().to_string(), "minecraft:cobblestone");
-        assert_eq!(registry.resolve_source_item_id(737).unwrap().to_string(), "minecraft:wooden_pickaxe");
-        assert_eq!(registry.resolve_source_item_id(762).unwrap().to_string(), "minecraft:netherite_pickaxe");
+        assert_eq!(
+            registry.resolve_source_item_id(22).unwrap().to_string(),
+            "minecraft:cobblestone"
+        );
+        assert_eq!(
+            registry.resolve_source_item_id(737).unwrap().to_string(),
+            "minecraft:wooden_pickaxe"
+        );
+        assert_eq!(
+            registry.resolve_source_item_id(762).unwrap().to_string(),
+            "minecraft:netherite_pickaxe"
+        );
         assert!(registry.resolve_source_item_id(u32::MAX).is_err());
     }
 
@@ -989,10 +1080,9 @@ mod tests {
             PINNED_VOXEL_ITEMS_GIT_BLOB_SHA1,
             "0000000000000000000000000000000000000000",
         );
-        assert!(VoxelItemRegistry::from_json(
-            &changed,
-            VOXEL_ITEM_CATALOGUE_TARGET_VERSION
-        ).is_err());
+        assert!(
+            VoxelItemRegistry::from_json(&changed, VOXEL_ITEM_CATALOGUE_TARGET_VERSION).is_err()
+        );
     }
 
     #[test]
@@ -1007,29 +1097,51 @@ mod tests {
         let registry = registry();
         assert_eq!(registry.enchantment_count(), 39);
         assert_eq!(
-            registry.enchantment_definition(&item_id("silk_touch")).unwrap().max_level,
+            registry
+                .enchantment_definition(&item_id("silk_touch"))
+                .unwrap()
+                .max_level,
             1
         );
         assert_eq!(
-            registry.enchantment_definition(&item_id("fortune")).unwrap().max_level,
+            registry
+                .enchantment_definition(&item_id("fortune"))
+                .unwrap()
+                .max_level,
             3
         );
-        assert!(registry.source_enchantments_blob_sha1().eq_ignore_ascii_case(
-            PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1
-        ));
+        assert!(
+            registry
+                .source_enchantments_blob_sha1()
+                .eq_ignore_ascii_case(PINNED_VOXEL_ENCHANTMENTS_GIT_BLOB_SHA1)
+        );
     }
 
     #[test]
     fn item_stack_enchantments_validate_categories_levels_and_exclusions() {
         let registry = registry();
         let mut pickaxe = ItemStack::new(item_id("diamond_pickaxe"), 1, 0, &registry).unwrap();
-        pickaxe.add_enchantment(item_id("silk_touch"), 1, &registry).unwrap();
+        pickaxe
+            .add_enchantment(item_id("silk_touch"), 1, &registry)
+            .unwrap();
         assert_eq!(pickaxe.enchantment_level(&item_id("silk_touch")), Some(1));
-        assert!(pickaxe.add_enchantment(item_id("fortune"), 3, &registry).is_err());
+        assert!(
+            pickaxe
+                .add_enchantment(item_id("fortune"), 3, &registry)
+                .is_err()
+        );
         assert_eq!(pickaxe.enchantment_level(&item_id("silk_touch")), Some(1));
-        assert!(pickaxe.add_enchantment(item_id("fortune"), 4, &registry).is_err());
+        assert!(
+            pickaxe
+                .add_enchantment(item_id("fortune"), 4, &registry)
+                .is_err()
+        );
         let mut stick = ItemStack::new(item_id("stick"), 1, 0, &registry).unwrap();
-        assert!(stick.add_enchantment(item_id("silk_touch"), 1, &registry).is_err());
+        assert!(
+            stick
+                .add_enchantment(item_id("silk_touch"), 1, &registry)
+                .is_err()
+        );
         assert!(stick.enchantments.is_empty());
         let encoded = serde_json::to_string(&pickaxe).unwrap();
         let restored: ItemStack = serde_json::from_str(&encoded).unwrap();
@@ -1040,10 +1152,22 @@ mod tests {
     #[test]
     fn material_speed_table_uses_the_exact_source_material_key() {
         let registry = registry();
-        assert_eq!(registry.mining_speed(&item_id("wooden_pickaxe"), Some("mineable/pickaxe")), 2.0);
-        assert_eq!(registry.mining_speed(&item_id("iron_pickaxe"), Some("mineable/pickaxe")), 6.0);
-        assert_eq!(registry.mining_speed(&item_id("netherite_axe"), Some("mineable/axe")), 9.0);
-        assert_eq!(registry.mining_speed(&item_id("iron_pickaxe"), Some("mineable/axe")), 1.0);
+        assert_eq!(
+            registry.mining_speed(&item_id("wooden_pickaxe"), Some("mineable/pickaxe")),
+            2.0
+        );
+        assert_eq!(
+            registry.mining_speed(&item_id("iron_pickaxe"), Some("mineable/pickaxe")),
+            6.0
+        );
+        assert_eq!(
+            registry.mining_speed(&item_id("netherite_axe"), Some("mineable/axe")),
+            9.0
+        );
+        assert_eq!(
+            registry.mining_speed(&item_id("iron_pickaxe"), Some("mineable/axe")),
+            1.0
+        );
     }
 
     #[test]
@@ -1083,7 +1207,9 @@ mod tests {
             harvest_tools: BTreeMap::from([(747, false)]),
             ..BlockMiningProperties::default()
         };
-        let resolved = registry.resolve_block_mining_properties(&no_eligible_tools).unwrap();
+        let resolved = registry
+            .resolve_block_mining_properties(&no_eligible_tools)
+            .unwrap();
         assert!(!resolved.can_harvest_with(Some(&item_id("golden_pickaxe"))));
         assert!(!resolved.can_harvest_with(None));
     }
@@ -1091,23 +1217,30 @@ mod tests {
     #[test]
     fn target_block_mining_semantics_preserve_absent_vs_required_harvest_tools() {
         let registry = registry();
-        let dirt = registry.resolve_target_mining_properties(
-            0.5, 0.5, true, None, &[15], "mineable/shovel",
-        ).unwrap();
+        let dirt = registry
+            .resolve_target_mining_properties(0.5, 0.5, true, None, &[15], "mineable/shovel")
+            .unwrap();
         assert!(!dirt.requires_harvest_tool);
         assert!(dirt.can_harvest_with(None));
 
-        let stone = registry.resolve_target_mining_properties(
-            1.5, 6.0, true, Some(&[737, 742, 747, 752, 757, 762]), &[22], "mineable/pickaxe",
-        ).unwrap();
+        let stone = registry
+            .resolve_target_mining_properties(
+                1.5,
+                6.0,
+                true,
+                Some(&[737, 742, 747, 752, 757, 762]),
+                &[22],
+                "mineable/pickaxe",
+            )
+            .unwrap();
         assert!(stone.requires_harvest_tool);
         assert!(stone.can_harvest_with(Some(&item_id("wooden_pickaxe"))));
         assert!(!stone.can_harvest_with(Some(&item_id("wooden_shovel"))));
         assert!(!stone.can_harvest_with(None));
 
-        let no_valid_tool = registry.resolve_target_mining_properties(
-            1.5, 6.0, true, Some(&[]), &[22], "mineable/pickaxe",
-        ).unwrap();
+        let no_valid_tool = registry
+            .resolve_target_mining_properties(1.5, 6.0, true, Some(&[]), &[22], "mineable/pickaxe")
+            .unwrap();
         assert!(!no_valid_tool.can_harvest_with(None));
         assert!(!no_valid_tool.can_harvest_with(Some(&item_id("wooden_pickaxe"))));
     }
@@ -1116,23 +1249,29 @@ mod tests {
     fn inventory_slot_enchantment_requires_a_single_item_stack() {
         let registry = registry();
         let mut inventory = VoxelInventory::default();
-        inventory.insert(&item_id("stone"), 2, 0, &registry).unwrap();
-        assert!(inventory.add_enchantment_to_slot(
-            0,
-            item_id("silk_touch"),
-            1,
-            &registry,
-        ).is_err());
+        inventory
+            .insert(&item_id("stone"), 2, 0, &registry)
+            .unwrap();
+        assert!(
+            inventory
+                .add_enchantment_to_slot(0, item_id("silk_touch"), 1, &registry,)
+                .is_err()
+        );
         assert!(inventory.slot(0).unwrap().enchantments.is_empty());
 
-        inventory.insert(&item_id("diamond_pickaxe"), 1, 0, &registry).unwrap();
-        inventory.add_enchantment_to_slot(
-            1,
-            item_id("silk_touch"),
-            1,
-            &registry,
-        ).unwrap();
-        assert_eq!(inventory.slot(1).unwrap().enchantment_level(&item_id("silk_touch")), Some(1));
+        inventory
+            .insert(&item_id("diamond_pickaxe"), 1, 0, &registry)
+            .unwrap();
+        inventory
+            .add_enchantment_to_slot(1, item_id("silk_touch"), 1, &registry)
+            .unwrap();
+        assert_eq!(
+            inventory
+                .slot(1)
+                .unwrap()
+                .enchantment_level(&item_id("silk_touch")),
+            Some(1)
+        );
         inventory.validate(&registry).unwrap();
     }
 
@@ -1175,8 +1314,16 @@ mod tests {
         let registry = registry();
         let mut inventory = VoxelInventory::default();
         assert!(inventory.insert(&item_id("air"), 1, 0, &registry).is_err());
-        assert!(inventory.insert(&item_id("stone"), 1, 1, &registry).is_err());
-        assert!(inventory.insert(&item_id("not_in_registry"), 1, 0, &registry).is_err());
+        assert!(
+            inventory
+                .insert(&item_id("stone"), 1, 1, &registry)
+                .is_err()
+        );
+        assert!(
+            inventory
+                .insert(&item_id("not_in_registry"), 1, 0, &registry)
+                .is_err()
+        );
         assert!(VoxelInventory::new(2, 3).is_err());
         assert!(VoxelInventory::new(0, 0).is_err());
     }

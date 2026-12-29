@@ -67,7 +67,10 @@ impl VoxelEditLedger {
 
     /// Returns the world's monotonic session-overlay revision. A missing world has revision zero.
     pub fn revision_for_world(&self, world_id: &str) -> u64 {
-        self.world_revisions.get(world_id).copied().unwrap_or_default()
+        self.world_revisions
+            .get(world_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -653,10 +656,30 @@ mod tests {
         let stone = BlockStateKey::simple("minecraft:stone").unwrap();
 
         assert_eq!(ledger.revision_for_world("world-a"), 0);
-        assert_eq!(ledger.record("world-a", position, stone.clone()).unwrap(), 1);
-        assert_eq!(ledger.snapshot_region("world-a", [-1, 0]).unwrap().ledger_revision(), 1);
-        assert_eq!(ledger.record("world-a", position, BlockStateKey::air()).unwrap(), 2);
-        assert_eq!(ledger.snapshot_region("world-a", [-1, 0]).unwrap().ledger_revision(), 2);
+        assert_eq!(
+            ledger.record("world-a", position, stone.clone()).unwrap(),
+            1
+        );
+        assert_eq!(
+            ledger
+                .snapshot_region("world-a", [-1, 0])
+                .unwrap()
+                .ledger_revision(),
+            1
+        );
+        assert_eq!(
+            ledger
+                .record("world-a", position, BlockStateKey::air())
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            ledger
+                .snapshot_region("world-a", [-1, 0])
+                .unwrap()
+                .ledger_revision(),
+            2
+        );
 
         assert_eq!(ledger.record("world-b", position, stone).unwrap(), 1);
         assert_eq!(ledger.revision_for_world("world-a"), 2);

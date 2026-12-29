@@ -14,10 +14,10 @@ mod config {
     pub(crate) use crate::config_schema as schema;
 }
 
-#[path = "../src/voxel/mod.rs"]
-mod voxel;
 #[path = "../src/persistence/state.rs"]
 mod persistence_state;
+#[path = "../src/voxel/mod.rs"]
+mod voxel;
 
 use std::{
     collections::BTreeSet,
@@ -28,14 +28,14 @@ use std::{
 
 use persistence_state::{
     CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_WORLD_STATE_FORMAT_VERSION,
-    PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
-    PersistedVoxelBlockEdit, WorldStateFile,
+    PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation, PersistedVoxelBlockEdit,
+    WorldStateFile,
 };
 use voxel::{
     BlockFace, BlockModelSelection, BlockPosition, BlockRay, BlockRayHit, BlockRaycastResult,
-    BlockStateDefinition, BlockStateKey, BlockStateRegistry, CollisionShapeTable,
-    DimensionBounds, VoxelChunk, VoxelChunkRegion, VoxelEditLedger, VoxelWorldOwner,
-    block_chunk_address, raycast_blocks, section_address,
+    BlockStateDefinition, BlockStateKey, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+    VoxelChunk, VoxelChunkRegion, VoxelEditLedger, VoxelWorldOwner, block_chunk_address,
+    raycast_blocks, section_address,
 };
 
 const WORLD_ID: &str = "p1-27-isolated-test-world";
@@ -52,10 +52,7 @@ fn granite_registry() -> BlockStateRegistry {
     registry
 }
 
-fn empty_region(
-    terrain_coord: [i64; 2],
-    source_chunk_origin: [i64; 2],
-) -> VoxelChunkRegion {
+fn empty_region(terrain_coord: [i64; 2], source_chunk_origin: [i64; 2]) -> VoxelChunkRegion {
     let dimension = bounds();
     let mut chunks = Vec::with_capacity(64);
     for z in 0_i64..8 {
@@ -72,10 +69,7 @@ fn empty_region(
     VoxelChunkRegion::new(terrain_coord, source_chunk_origin, chunks).unwrap()
 }
 
-fn region_with_granite(
-    registry: &BlockStateRegistry,
-    position: BlockPosition,
-) -> VoxelChunkRegion {
+fn region_with_granite(registry: &BlockStateRegistry, position: BlockPosition) -> VoxelChunkRegion {
     let dimension = bounds();
     let mut chunks = Vec::with_capacity(64);
     for z in 0_i64..8 {
@@ -139,7 +133,11 @@ fn target_hit(owner: &VoxelWorldOwner, position: BlockPosition) -> BlockRayHit {
         state,
         face: Some(BlockFace::North),
         distance: 1.5,
-        point: [position.x as f64 + 0.5, position.y as f64 + 0.5, position.z as f64],
+        point: [
+            position.x as f64 + 0.5,
+            position.y as f64 + 0.5,
+            position.z as f64,
+        ],
         breakable: true,
         placeable: true,
     }
@@ -149,9 +147,21 @@ fn target_hit(owner: &VoxelWorldOwner, position: BlockPosition) -> BlockRayHit {
 fn phase_a_voxel_state_is_canonical_absolute_xyz_and_true_3d_occupancy() {
     let registry = granite_registry();
     let mut chunk = VoxelChunk::new([0, 0], bounds()).unwrap();
-    let lower = BlockPosition { x: 15, y: -17, z: 15 };
-    let next_vertical_cell = BlockPosition { x: 15, y: -16, z: 15 };
-    let upper_section = BlockPosition { x: 15, y: 16, z: 15 };
+    let lower = BlockPosition {
+        x: 15,
+        y: -17,
+        z: 15,
+    };
+    let next_vertical_cell = BlockPosition {
+        x: 15,
+        y: -16,
+        z: 15,
+    };
+    let upper_section = BlockPosition {
+        x: 15,
+        y: 16,
+        z: 15,
+    };
     let granite = BlockStateKey::simple("minecraft:granite").unwrap();
 
     for position in [lower, next_vertical_cell, upper_section] {
@@ -163,20 +173,75 @@ fn phase_a_voxel_state_is_canonical_absolute_xyz_and_true_3d_occupancy() {
     assert_eq!(chunk.get_block_state(lower).unwrap(), granite);
     assert_eq!(chunk.get_block_state(next_vertical_cell).unwrap(), granite);
     assert_eq!(chunk.get_block_state(upper_section).unwrap(), granite);
-    assert!(chunk.get_block_state(BlockPosition { x: 15, y: -18, z: 15 }).unwrap().is_air());
-    assert!(chunk.get_block_state(BlockPosition { x: 14, y: -17, z: 15 }).unwrap().is_air());
-    assert!(chunk.get_block_state(BlockPosition { x: 15, y: -17, z: 14 }).unwrap().is_air());
+    assert!(
+        chunk
+            .get_block_state(BlockPosition {
+                x: 15,
+                y: -18,
+                z: 15
+            })
+            .unwrap()
+            .is_air()
+    );
+    assert!(
+        chunk
+            .get_block_state(BlockPosition {
+                x: 14,
+                y: -17,
+                z: 15
+            })
+            .unwrap()
+            .is_air()
+    );
+    assert!(
+        chunk
+            .get_block_state(BlockPosition {
+                x: 15,
+                y: -17,
+                z: 14
+            })
+            .unwrap()
+            .is_air()
+    );
 
-    let minimum_y = BlockPosition { x: 15, y: -64, z: 15 };
-    let maximum_valid_y = BlockPosition { x: 15, y: 191, z: 15 };
-    let below_minimum = BlockPosition { x: 15, y: -65, z: 15 };
-    let at_exclusive_maximum = BlockPosition { x: 15, y: 192, z: 15 };
-    chunk.set_block_state_registered(minimum_y, granite.clone(), &registry).unwrap();
-    chunk.set_block_state_registered(maximum_valid_y, granite.clone(), &registry).unwrap();
+    let minimum_y = BlockPosition {
+        x: 15,
+        y: -64,
+        z: 15,
+    };
+    let maximum_valid_y = BlockPosition {
+        x: 15,
+        y: 191,
+        z: 15,
+    };
+    let below_minimum = BlockPosition {
+        x: 15,
+        y: -65,
+        z: 15,
+    };
+    let at_exclusive_maximum = BlockPosition {
+        x: 15,
+        y: 192,
+        z: 15,
+    };
+    chunk
+        .set_block_state_registered(minimum_y, granite.clone(), &registry)
+        .unwrap();
+    chunk
+        .set_block_state_registered(maximum_valid_y, granite.clone(), &registry)
+        .unwrap();
     assert!(chunk.get_block_state(below_minimum).is_err());
     assert!(chunk.get_block_state(at_exclusive_maximum).is_err());
-    assert!(chunk.set_block_state_registered(below_minimum, granite.clone(), &registry).is_err());
-    assert!(chunk.set_block_state_registered(at_exclusive_maximum, granite, &registry).is_err());
+    assert!(
+        chunk
+            .set_block_state_registered(below_minimum, granite.clone(), &registry)
+            .is_err()
+    );
+    assert!(
+        chunk
+            .set_block_state_registered(at_exclusive_maximum, granite, &registry)
+            .is_err()
+    );
     assert_eq!(chunk.chunk_revision(), 5);
 }
 
@@ -207,7 +272,11 @@ fn phase_a_voxel_16m_chunk_edge_15_16_is_two_owned_neighbors_in_one_region() {
     assert_eq!(right.chunk_x, 1);
     assert_eq!(right.local_x, 0);
     assert!(region.source_chunk([left.chunk_x, left.chunk_z]).is_some());
-    assert!(region.source_chunk([right.chunk_x, right.chunk_z]).is_some());
+    assert!(
+        region
+            .source_chunk([right.chunk_x, right.chunk_z])
+            .is_some()
+    );
     assert_eq!(region.source_chunk_count(), 64);
 }
 
@@ -238,17 +307,31 @@ fn phase_a_voxel_128m_region_edge_127_128_has_single_chunk_ownership() {
 #[test]
 fn phase_a_voxel_negative_region_owns_minus_one_and_replays_negative_xyz() {
     let region = empty_region([-1, -1], [-8, -8]);
-    let position = BlockPosition { x: -1, y: -17, z: -1 };
+    let position = BlockPosition {
+        x: -1,
+        y: -17,
+        z: -1,
+    };
     let address = block_chunk_address(position.x, position.z);
     assert_eq!([address.chunk_x, address.chunk_z], [-1, -1]);
-    assert!(region.source_chunk([address.chunk_x, address.chunk_z]).is_some());
+    assert!(
+        region
+            .source_chunk([address.chunk_x, address.chunk_z])
+            .is_some()
+    );
 
     let mut ledger = VoxelEditLedger::default();
     ledger
-        .record(WORLD_ID, position, BlockStateKey::simple("minecraft:granite").unwrap())
+        .record(
+            WORLD_ID,
+            position,
+            BlockStateKey::simple("minecraft:granite").unwrap(),
+        )
         .unwrap();
     let snapshot = ledger.snapshot_region(WORLD_ID, [-1, -1]).unwrap();
-    let replayed = snapshot.apply_to_region(&region, &granite_registry()).unwrap();
+    let replayed = snapshot
+        .apply_to_region(&region, &granite_registry())
+        .unwrap();
 
     assert_eq!(
         replayed.get_block_state(position).unwrap().unwrap(),
@@ -259,10 +342,7 @@ fn phase_a_voxel_negative_region_owns_minus_one_and_replays_negative_xyz() {
 #[test]
 fn phase_a_voxel_overlay_replay_preserves_explicit_air_and_world_scope() {
     let registry = granite_registry();
-    let region = region_with_granite(
-        &registry,
-        BlockPosition { x: 15, y: 3, z: 1 },
-    );
+    let region = region_with_granite(&registry, BlockPosition { x: 15, y: 3, z: 1 });
     let placement = BlockPosition { x: 16, y: 3, z: 1 };
     let mut ledger = VoxelEditLedger::default();
 
@@ -290,7 +370,13 @@ fn phase_a_voxel_overlay_replay_preserves_explicit_air_and_world_scope() {
 
     let snapshot = ledger.snapshot_region(WORLD_ID, [0, 0]).unwrap();
     let replayed = snapshot.apply_to_region(&region, &registry).unwrap();
-    assert!(replayed.get_block_state(BlockPosition { x: 15, y: 3, z: 1 }).unwrap().unwrap().is_air());
+    assert!(
+        replayed
+            .get_block_state(BlockPosition { x: 15, y: 3, z: 1 })
+            .unwrap()
+            .unwrap()
+            .is_air()
+    );
     assert_eq!(
         replayed.get_block_state(placement).unwrap().unwrap(),
         BlockStateKey::simple("minecraft:granite").unwrap()
@@ -309,7 +395,10 @@ fn phase_a_voxel_dda_returns_exact_cell_and_registered_selection_face() {
     match raycast_blocks(&epoch, ray, 32).unwrap() {
         BlockRaycastResult::Hit(hit) => {
             assert_eq!(hit.position, position);
-            assert_eq!(hit.state, BlockStateKey::simple("minecraft:granite").unwrap());
+            assert_eq!(
+                hit.state,
+                BlockStateKey::simple("minecraft:granite").unwrap()
+            );
             assert_eq!(hit.face, Some(BlockFace::North));
             assert_eq!(hit.owner_epoch_sequence, epoch.owner_epoch_sequence());
             assert_eq!(hit.chunk_revision, 1);
@@ -329,28 +418,51 @@ fn phase_a_voxel_owner_break_commits_with_session_overlay_and_event() {
     let committed = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
     assert_eq!(committed.world_id, WORLD_ID);
     assert_eq!(committed.chunk_revision, 2);
-    assert_eq!(committed.chunk_event_sequence, committed.epoch.event_feed_sequence());
+    assert_eq!(
+        committed.chunk_event_sequence,
+        committed.epoch.event_feed_sequence()
+    );
     assert!(committed.owner_epoch_sequence > old_epoch);
     assert_eq!(committed.position, position);
     assert!(committed.state.is_air());
-    assert_eq!(committed.epoch.owner_epoch_sequence(), committed.owner_epoch_sequence);
-    assert!(committed.epoch.region().get_block_state(position).unwrap().unwrap().is_air());
+    assert_eq!(
+        committed.epoch.owner_epoch_sequence(),
+        committed.owner_epoch_sequence
+    );
+    assert!(
+        committed
+            .epoch
+            .region()
+            .get_block_state(position)
+            .unwrap()
+            .unwrap()
+            .is_air()
+    );
     assert_eq!(committed.edit_ledger_revision, 1);
     assert_eq!(committed.epoch.edit_ledger_revision(), 1);
     assert_eq!(ledger.revision_for_world(WORLD_ID), 1);
     assert_eq!(
         ledger.entries_for_world(WORLD_ID),
-        vec![([position.x, i64::from(position.y), position.z], BlockStateKey::air())]
+        vec![(
+            [position.x, i64::from(position.y), position.z],
+            BlockStateKey::air()
+        )]
     );
 
     let owner_events = committed.epoch.events_after(old_epoch).unwrap();
     assert_eq!(owner_events.len(), 1);
     assert_eq!(owner_events[0].edit_ledger_revision, Some(1));
     assert_eq!(owner_events[0].edited_position, Some(position));
-    assert_eq!(owner_events[0].edited_state.as_ref(), Some(&BlockStateKey::air()));
+    assert_eq!(
+        owner_events[0].edited_state.as_ref(),
+        Some(&BlockStateKey::air())
+    );
     assert!(owner.break_target_with_ledger(&hit, &mut ledger).is_err());
     let after_rejection = owner.read_epoch().unwrap();
-    assert_eq!(after_rejection.owner_epoch_sequence(), committed.owner_epoch_sequence);
+    assert_eq!(
+        after_rejection.owner_epoch_sequence(),
+        committed.owner_epoch_sequence
+    );
     assert_eq!(after_rejection.edit_ledger_revision(), 1);
     assert_eq!(ledger.revision_for_world(WORLD_ID), 1);
 }
@@ -374,25 +486,38 @@ fn phase_a_voxel_owner_places_and_records_the_exact_adjacent_face_cell() {
         .unwrap();
 
     assert_eq!(
-        committed.epoch.region().get_block_state(destination).unwrap().unwrap(),
+        committed
+            .epoch
+            .region()
+            .get_block_state(destination)
+            .unwrap()
+            .unwrap(),
         BlockStateKey::simple("minecraft:granite").unwrap()
     );
     assert_eq!(committed.world_id, WORLD_ID);
     assert_eq!(committed.position, destination);
     assert_eq!(committed.chunk_revision, 2);
-    assert_eq!(committed.chunk_event_sequence, committed.epoch.event_feed_sequence());
+    assert_eq!(
+        committed.chunk_event_sequence,
+        committed.epoch.event_feed_sequence()
+    );
     assert_eq!(committed.edit_ledger_revision, 1);
     assert_eq!(committed.epoch.edit_ledger_revision(), 1);
     assert_eq!(ledger.revision_for_world(WORLD_ID), 1);
     assert_eq!(
         ledger.entries_for_world(WORLD_ID),
-        vec![([destination.x, i64::from(destination.y), destination.z],
-              BlockStateKey::simple("minecraft:granite").unwrap())]
+        vec![(
+            [destination.x, i64::from(destination.y), destination.z],
+            BlockStateKey::simple("minecraft:granite").unwrap()
+        )]
     );
     let events = committed.epoch.events_after(0).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].edited_position, Some(destination));
-    assert_eq!(events[0].edited_state.as_ref(), Some(&BlockStateKey::simple("minecraft:granite").unwrap()));
+    assert_eq!(
+        events[0].edited_state.as_ref(),
+        Some(&BlockStateKey::simple("minecraft:granite").unwrap())
+    );
 }
 
 struct IsolatedSave(PathBuf);
@@ -502,7 +627,6 @@ fn phase_a_voxel_format7_migration_preserves_legacy_world_records() {
     assert_eq!(loaded.bodies["body-a"].translation_m, [1.0, 2.0, 3.0]);
 }
 
-
 #[test]
 fn phase_a_voxel_candidate_resolves_a_registered_model_selection() {
     let registry = granite_registry();
@@ -517,7 +641,6 @@ fn phase_a_voxel_candidate_resolves_a_registered_model_selection() {
     assert_eq!(selection.transform, Default::default());
 }
 
-
 #[test]
 fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overlay() {
     let registry = granite_registry();
@@ -531,7 +654,9 @@ fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overla
     west_edge_chunk
         .set_block_state_registered(target_position, granite.clone(), &registry)
         .unwrap();
-    west_region = west_region.with_replaced_source_chunk(west_edge_chunk).unwrap();
+    west_region = west_region
+        .with_replaced_source_chunk(west_edge_chunk)
+        .unwrap();
 
     let west_shapes = CollisionShapeTable::from_registry(&registry).unwrap();
     let west_owner = VoxelWorldOwner::new(
@@ -563,7 +688,11 @@ fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overla
         world_revision: west_before.world_revision(),
         owner_epoch_sequence: west_before.owner_epoch_sequence(),
         source_chunk_coord: [7, 0],
-        chunk_revision: west_before.region().source_chunk([7, 0]).unwrap().chunk_revision(),
+        chunk_revision: west_before
+            .region()
+            .source_chunk([7, 0])
+            .unwrap()
+            .chunk_revision(),
         position: target_position,
         state: granite.clone(),
         face: Some(BlockFace::East),
@@ -588,10 +717,22 @@ fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overla
     );
     let west_rejected = west_owner.read_epoch().unwrap();
     let east_rejected = east_owner.read_epoch().unwrap();
-    assert_eq!(west_rejected.owner_epoch_sequence(), west_before.owner_epoch_sequence());
-    assert_eq!(west_rejected.event_feed_sequence(), west_before.event_feed_sequence());
-    assert_eq!(east_rejected.owner_epoch_sequence(), east_before.owner_epoch_sequence());
-    assert_eq!(east_rejected.event_feed_sequence(), east_before.event_feed_sequence());
+    assert_eq!(
+        west_rejected.owner_epoch_sequence(),
+        west_before.owner_epoch_sequence()
+    );
+    assert_eq!(
+        west_rejected.event_feed_sequence(),
+        west_before.event_feed_sequence()
+    );
+    assert_eq!(
+        east_rejected.owner_epoch_sequence(),
+        east_before.owner_epoch_sequence()
+    );
+    assert_eq!(
+        east_rejected.event_feed_sequence(),
+        east_before.event_feed_sequence()
+    );
     assert_eq!(
         east_rejected.region().get_block_state(destination).unwrap(),
         Some(BlockStateKey::air())
@@ -611,12 +752,27 @@ fn phase_a_voxel_cross_region_placement_commits_one_destination_owner_and_overla
 
     let west_after = west_owner.read_epoch().unwrap();
     let east_after = east_owner.read_epoch().unwrap();
-    assert_eq!(west_after.owner_epoch_sequence(), west_before.owner_epoch_sequence());
-    assert_eq!(west_after.event_feed_sequence(), west_before.event_feed_sequence());
-    assert_eq!(east_after.owner_epoch_sequence(), east_before.owner_epoch_sequence() + 1);
-    assert_eq!(east_after.event_feed_sequence(), east_before.event_feed_sequence() + 1);
     assert_eq!(
-        west_after.region().get_block_state(target_position).unwrap(),
+        west_after.owner_epoch_sequence(),
+        west_before.owner_epoch_sequence()
+    );
+    assert_eq!(
+        west_after.event_feed_sequence(),
+        west_before.event_feed_sequence()
+    );
+    assert_eq!(
+        east_after.owner_epoch_sequence(),
+        east_before.owner_epoch_sequence() + 1
+    );
+    assert_eq!(
+        east_after.event_feed_sequence(),
+        east_before.event_feed_sequence() + 1
+    );
+    assert_eq!(
+        west_after
+            .region()
+            .get_block_state(target_position)
+            .unwrap(),
         Some(granite.clone())
     );
     assert_eq!(

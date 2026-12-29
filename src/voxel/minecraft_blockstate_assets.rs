@@ -167,11 +167,11 @@ impl MinecraftBlockStateAssetCatalog {
         }
         let manifest: SourceManifest =
             serde_json::from_str(&normalized_manifest_source).map_err(|error| {
-            format!(
-                "source blockstate manifest '{}' is invalid: {error}",
-                manifest_path.display()
-            )
-        })?;
+                format!(
+                    "source blockstate manifest '{}' is invalid: {error}",
+                    manifest_path.display()
+                )
+            })?;
         validate_manifest(&manifest)?;
 
         let loaded_roots = load_minecraft_resource_pack_stack(data_root, assets_root)?;
@@ -1358,7 +1358,8 @@ mod tests {
     fn owner_source_catalog_loads_without_registering_unresolved_candidates() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1419,7 +1420,8 @@ mod tests {
     fn tampered_source_manifest_digest_fails_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1454,7 +1456,8 @@ mod tests {
     fn changed_pinned_blockstate_resource_bytes_fail_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1478,7 +1481,8 @@ mod tests {
     fn missing_owner_albedo_fails_closed_without_vanilla_texture_fallback() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1500,7 +1504,8 @@ mod tests {
     fn structural_root_with_textures_fails_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1521,7 +1526,8 @@ mod tests {
     fn incorrect_root_order_fails_closed_before_source_read() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1553,7 +1559,8 @@ mod tests {
     fn changed_pinned_model_resource_bytes_fail_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1577,16 +1584,15 @@ mod tests {
     fn incomplete_pinned_model_dependency_file_set_fails_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
         let temp = TestDirectory::new();
         let assets_root = copy_source_fixture(&root, &temp);
-        fs::remove_file(
-            assets_root.join("minecraft-1.19.2-models/models/block/block.json"),
-        )
-        .expect("one required parent-model resource must be removed");
+        fs::remove_file(assets_root.join("minecraft-1.19.2-models/models/block/block.json"))
+            .expect("one required parent-model resource must be removed");
 
         let error = MinecraftBlockStateAssetCatalog::load(temp.path(), &assets_root, &catalogue)
             .unwrap_err();
@@ -1601,7 +1607,8 @@ mod tests {
     fn duplicate_source_root_declaration_fails_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1616,7 +1623,10 @@ mod tests {
         )
         .unwrap();
         let duplicate = roots["namespace_roots"][0].clone();
-        roots["namespace_roots"].as_array_mut().unwrap().push(duplicate);
+        roots["namespace_roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
         fs::write(
             temp.path().join("minecraft_resource_packs.json"),
             serde_json::to_vec_pretty(&roots).unwrap(),
@@ -1634,7 +1644,8 @@ mod tests {
     fn malformed_source_manifest_fails_closed_before_resource_loading() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         assert!(
-            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json").is_file(),
+            root.join("assets/minecraft-1.19.2-models/blockstates/oak_log.json")
+                .is_file(),
             "private C45 structural JSON and owner-map fixture is required; run with --ignored on provisioned ACER"
         );
         let catalogue = load_project_catalogue(&root);
@@ -1653,6 +1664,9 @@ mod tests {
         let error =
             MinecraftBlockStateAssetCatalog::load(temp.path(), &root.join("assets"), &catalogue)
                 .unwrap_err();
-        assert!(error.contains("source blockstate manifest BLAKE3 mismatch"), "{error}");
+        assert!(
+            error.contains("source blockstate manifest BLAKE3 mismatch"),
+            "{error}"
+        );
     }
 }

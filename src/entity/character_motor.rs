@@ -70,9 +70,7 @@ pub(super) fn ground_snap_correction_m(
 /// A landing candidate must be a finite upward-facing surface within the walkable angle.
 pub(super) fn is_walkable_landing_surface(normal: Vec3, minimum_up_dot: f32) -> bool {
     let normal = normal.normalize_or_zero();
-    normal.is_finite()
-        && normal.length_squared() > 0.99
-        && normal.dot(Vec3::Y) >= minimum_up_dot
+    normal.is_finite() && normal.length_squared() > 0.99 && normal.dot(Vec3::Y) >= minimum_up_dot
 }
 
 /// Moves horizontal velocity toward the requested planar velocity at a bounded rate.
@@ -90,8 +88,8 @@ pub(super) fn approach_horizontal_velocity(
 
     let current = Vec2::new(current_velocity.x, current_velocity.z);
     let target = Vec2::new(target_velocity.x, target_velocity.z);
-    let reducing_speed = target.length_squared() < current.length_squared()
-        || target.dot(current) < 0.0;
+    let reducing_speed =
+        target.length_squared() < current.length_squared() || target.dot(current) < 0.0;
     let rate = if reducing_speed {
         deceleration_m_s2
     } else {
@@ -164,7 +162,10 @@ mod tests {
     fn step_landing_requires_a_walkable_upward_surface() {
         let minimum_up_dot = 48_f32.to_radians().cos();
         assert!(is_walkable_landing_surface(Vec3::Y, minimum_up_dot));
-        assert!(!is_walkable_landing_surface(Vec3::new(0.0, 0.5, 0.866), minimum_up_dot));
+        assert!(!is_walkable_landing_surface(
+            Vec3::new(0.0, 0.5, 0.866),
+            minimum_up_dot
+        ));
         assert!(!is_walkable_landing_surface(Vec3::ZERO, minimum_up_dot));
     }
 
@@ -180,26 +181,15 @@ mod tests {
         assert!((accelerated.x - 1.0).abs() < 0.0001);
         assert_eq!(accelerated.y, -3.0);
 
-        let decelerated = approach_horizontal_velocity(
-            Vec3::new(4.0, -3.0, 0.0),
-            Vec3::ZERO,
-            10.0,
-            20.0,
-            0.1,
-        );
+        let decelerated =
+            approach_horizontal_velocity(Vec3::new(4.0, -3.0, 0.0), Vec3::ZERO, 10.0, 20.0, 0.1);
         assert!((decelerated.x - 2.0).abs() < 0.0001);
         assert_eq!(decelerated.y, -3.0);
     }
 
     #[test]
     fn reversing_direction_uses_deceleration_before_accelerating_the_other_way() {
-        let next = approach_horizontal_velocity(
-            Vec3::X * 4.0,
-            Vec3::NEG_X * 4.0,
-            10.0,
-            20.0,
-            0.1,
-        );
+        let next = approach_horizontal_velocity(Vec3::X * 4.0, Vec3::NEG_X * 4.0, 10.0, 20.0, 0.1);
         assert!((next.x - 2.0).abs() < 0.0001);
     }
 }

@@ -30,23 +30,20 @@ use crate::{
     grid::GridSpec,
     liquid::{CollisionSnapshotGpuConsumer, CollisionSnapshotOwner},
     voxel::{
-        evaluate_block_behavior, derive_neighbor_update_requests_from_snapshots,
         BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorOwnerScope, BlockBehaviorTrigger,
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
-        MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, RenderClass,
-        minecraft_model_material_key, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION,
-        SelectionShape, UnitBox,
+        MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
+        RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
-        block_chunk_address, raycast_blocks,
+        block_chunk_address, derive_neighbor_update_requests_from_snapshots,
+        evaluate_block_behavior, minecraft_model_material_key, raycast_blocks,
     },
     world::{WorldOrigin, WorldSpawnCoordinator},
 };
 
 use generation::{CHUNK_CELLS, TerrainChunkData, TerrainParameters};
-use voxel_state_cache::{
-    VoxelChunkProductIdentity, VoxelProductOwnerRevision, VoxelSpawnColumn,
-};
+use voxel_state_cache::{VoxelChunkProductIdentity, VoxelProductOwnerRevision, VoxelSpawnColumn};
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TerrainStreamingUpdateSet;
@@ -148,9 +145,7 @@ impl VoxelChunkBuildIdentity {
         })
     }
 
-    fn from_product_identity(
-        product_identity: VoxelChunkProductIdentity,
-    ) -> Option<Self> {
+    fn from_product_identity(product_identity: VoxelChunkProductIdentity) -> Option<Self> {
         let owner = product_identity.owner.as_ref()?;
         Some(Self {
             world_id: owner.world_id.clone(),
@@ -212,11 +207,8 @@ impl VoxelChunkBuildIdentity {
         target_chunk: [i64; 2],
         terrain_origin_absolute: DVec3,
     ) -> Option<Self> {
-        let owner_revision = voxel_state_cache::voxel_product_owner_revision(
-            epoch,
-            terrain_origin_absolute,
-        )
-        .ok()?;
+        let owner_revision =
+            voxel_state_cache::voxel_product_owner_revision(epoch, terrain_origin_absolute).ok()?;
         Self::capture_with_product_revision(&owner_revision, build_region, target_chunk)
     }
 }
@@ -377,9 +369,10 @@ fn voxel_region_collision_products_ready(
             let Some(installed) = installed_chunks.get(&coord) else {
                 return false;
             };
-            let (Some(render), Some(collision)) =
-                (installed.render_identity.as_ref(), installed.collision_identity.as_ref())
-            else {
+            let (Some(render), Some(collision)) = (
+                installed.render_identity.as_ref(),
+                installed.collision_identity.as_ref(),
+            ) else {
                 return false;
             };
             let Some(product_identity) = render.product_identity.as_ref() else {
@@ -524,7 +517,8 @@ impl VoxelChunkProductRegistry {
         source_chunk: [i64; 2],
         status: VoxelChunkProductStatus,
     ) {
-        self.by_source_chunk.insert((region_origin, source_chunk), status);
+        self.by_source_chunk
+            .insert((region_origin, source_chunk), status);
     }
 
     fn retain_regions(&mut self, live_regions: &BTreeSet<[i64; 2]>) {
@@ -575,10 +569,7 @@ impl VoxelChunkProductRegistry {
     }
 }
 
-fn invalidate_region_collision_products(
-    root: &mut TerrainChunkRoot,
-    commands: &mut Commands,
-) {
+fn invalidate_region_collision_products(root: &mut TerrainChunkRoot, commands: &mut Commands) {
     for installed in root.voxel_chunks.values_mut() {
         for entity in installed.collision_entities.drain(..) {
             commands.entity(entity).despawn();
@@ -645,7 +636,9 @@ fn record_voxel_rebuild_failure(
         .get(&task_key)
         .filter(|failure| failure.identity == identity)
         .map_or(0, |failure| failure.attempts);
-    let attempts = previous_attempts.saturating_add(1).min(VOXEL_REBUILD_MAX_ATTEMPTS);
+    let attempts = previous_attempts
+        .saturating_add(1)
+        .min(VOXEL_REBUILD_MAX_ATTEMPTS);
     let exponent = u32::from(attempts.saturating_sub(1)).min(4);
     let delay = Duration::from_millis(
         VOXEL_REBUILD_RETRY_BASE
@@ -945,10 +938,8 @@ fn capture_voxel_generation_snapshot_identity(
     }
 
     // Read each target/cardinal owner epoch once. Diagonal owners are deliberately excluded.
-    let mut owner_epochs: BTreeMap<
-        [i64; 2],
-        Option<Arc<crate::voxel::VoxelWorldEpoch>>,
-    > = BTreeMap::new();
+    let mut owner_epochs: BTreeMap<[i64; 2], Option<Arc<crate::voxel::VoxelWorldEpoch>>> =
+        BTreeMap::new();
     let mut owner_chunks = Vec::with_capacity(source_chunks.len());
     for source_chunk_coord in source_chunks {
         let owner_region_origin = [
@@ -1089,10 +1080,8 @@ fn capture_voxel_generation_boundary_overrides(
         boundary_coords.insert([x, end_z]);
     }
 
-    let mut owner_epochs: BTreeMap<
-        [i64; 2],
-        Option<Arc<crate::voxel::VoxelWorldEpoch>>,
-    > = BTreeMap::new();
+    let mut owner_epochs: BTreeMap<[i64; 2], Option<Arc<crate::voxel::VoxelWorldEpoch>>> =
+        BTreeMap::new();
     let mut overrides = Vec::with_capacity(boundary_coords.len());
     for coord in boundary_coords {
         let owner_region_origin = [
@@ -1332,30 +1321,35 @@ impl TerrainVoxelOwnerRuntime {
         &self,
         ledger: &VoxelEditLedger,
         source_scope: &crate::voxel::BlockBehaviorOwnerScope,
-    ) -> Result<(
-        Arc<crate::voxel::VoxelWorldEpoch>,
-        crate::voxel::BlockBehaviorNeighborhoodSnapshotSet,
-    ), String> {
+    ) -> Result<
+        (
+            Arc<crate::voxel::VoxelWorldEpoch>,
+            crate::voxel::BlockBehaviorNeighborhoodSnapshotSet,
+        ),
+        String,
+    > {
         let source_origin = source_scope.source_chunk_origin();
         let world_id = source_scope.world_id();
         let expected_ledger_revision = ledger.revision_for_world(world_id);
         let edge = SOURCE_CHUNKS_PER_TERRAIN_REGION;
 
-        let source_owner = self
-            .by_region
-            .get(&source_origin)
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "behavior source owner region {source_origin:?} is not currently loaded"
-                )
-            })?;
+        let source_owner = self.by_region.get(&source_origin).cloned().ok_or_else(|| {
+            format!("behavior source owner region {source_origin:?} is not currently loaded")
+        })?;
         let mut owner_handles = BTreeMap::from([(source_origin, source_owner)]);
         for neighbor_origin in [
-            source_origin[0].checked_sub(edge).map(|x| [x, source_origin[1]]),
-            source_origin[0].checked_add(edge).map(|x| [x, source_origin[1]]),
-            source_origin[1].checked_sub(edge).map(|z| [source_origin[0], z]),
-            source_origin[1].checked_add(edge).map(|z| [source_origin[0], z]),
+            source_origin[0]
+                .checked_sub(edge)
+                .map(|x| [x, source_origin[1]]),
+            source_origin[0]
+                .checked_add(edge)
+                .map(|x| [x, source_origin[1]]),
+            source_origin[1]
+                .checked_sub(edge)
+                .map(|z| [source_origin[0], z]),
+            source_origin[1]
+                .checked_add(edge)
+                .map(|z| [source_origin[0], z]),
         ]
         .into_iter()
         .flatten()
@@ -1373,9 +1367,7 @@ impl TerrainVoxelOwnerRuntime {
             .zip(owner_epochs)
             .collect::<BTreeMap<_, _>>();
         for (origin, epoch) in &captured_epochs {
-            if epoch.world_id() != world_id
-                || epoch.region().source_chunk_origin != *origin
-            {
+            if epoch.world_id() != world_id || epoch.region().source_chunk_origin != *origin {
                 return Err(format!(
                     "behavior owner handle at {origin:?} no longer matches world '{world_id}' and its region key"
                 ));
@@ -1395,8 +1387,7 @@ impl TerrainVoxelOwnerRuntime {
             .ok_or_else(|| "behavior capture lost its source owner epoch".to_owned())?;
         let source_world_revision = source_epoch.world_revision();
         let source_dimension_bounds = source_epoch.region().dimension_bounds;
-        let source_registry_fingerprint =
-            source_epoch.shape_table().registry_fingerprint();
+        let source_registry_fingerprint = source_epoch.shape_table().registry_fingerprint();
 
         for (origin, epoch) in &captured_epochs {
             if epoch.world_revision() != source_world_revision
@@ -1685,19 +1676,20 @@ fn process_voxel_block_behaviors(
                 continue;
             }
         };
-        let (source_epoch, neighborhood) =
-            match owner_runtime.capture_behavior_neighborhood_snapshot_set(&ledger, &scope) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    // A missing/stale cardinal owner is unavailable data, not air. Leave the
-                    // history cursor and pending work untouched so the next frame can retry.
-                    warn!(
-                        "Voxel behavior owner {:?} is waiting for a coherent source/cardinal snapshot: {error}",
-                        region_origin
-                    );
-                    continue;
-                }
-            };
+        let (source_epoch, neighborhood) = match owner_runtime
+            .capture_behavior_neighborhood_snapshot_set(&ledger, &scope)
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                // A missing/stale cardinal owner is unavailable data, not air. Leave the
+                // history cursor and pending work untouched so the next frame can retry.
+                warn!(
+                    "Voxel behavior owner {:?} is waiting for a coherent source/cardinal snapshot: {error}",
+                    region_origin
+                );
+                continue;
+            }
+        };
         let causal_tick = source_epoch.owner_epoch_sequence();
         let derived = owner_event_cursor.ingest_owner_epoch(
             &mut scheduler,
@@ -1731,7 +1723,10 @@ fn process_voxel_block_behaviors(
         let due = match scheduler.due_batch(&scope, causal_tick, 1) {
             Ok(events) => events,
             Err(error) => {
-                warn!("Could not read due voxel behavior events for {:?}: {error}", region_origin);
+                warn!(
+                    "Could not read due voxel behavior events for {:?}: {error}",
+                    region_origin
+                );
                 continue;
             }
         };
@@ -1903,7 +1898,9 @@ fn execute_neighbor_block_behavior_event(
     }
     let event = &due[0];
     if event.owner_scope != *scope || event.trigger != BlockBehaviorTrigger::NeighborUpdate {
-        return Err("neighbor behavior event has the wrong owner scope or lifecycle trigger".to_owned());
+        return Err(
+            "neighbor behavior event has the wrong owner scope or lifecycle trigger".to_owned(),
+        );
     }
     let causal_tick = source_epoch.owner_epoch_sequence();
 
@@ -1943,7 +1940,10 @@ fn execute_neighbor_block_behavior_event(
         let support_satisfied = match event.position.y.checked_sub(1) {
             None => false,
             Some(y) => {
-                let support_position = BlockPosition { y, ..event.position };
+                let support_position = BlockPosition {
+                    y,
+                    ..event.position
+                };
                 match neighborhood.sample_neighborhood(support_position)? {
                     crate::voxel::BlockBehaviorNeighborhoodSample::OutsideDimension => false,
                     crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable => {
@@ -1956,10 +1956,12 @@ fn execute_neighbor_block_behavior_event(
                         let support_definition = source_epoch
                             .registry()
                             .definition(&support_state.block_id)
-                            .ok_or_else(|| format!(
-                                "support block '{}' at {:?} has no registered definition",
-                                support_state.block_id, support_position
-                            ))?;
+                            .ok_or_else(|| {
+                                format!(
+                                    "support block '{}' at {:?} has no registered definition",
+                                    support_state.block_id, support_position
+                                )
+                            })?;
                         support_rule.is_satisfied_by(
                             &support_state,
                             support_definition,
@@ -2074,7 +2076,9 @@ fn sync_voxel_item_catalogue(
                                 runtime.loot_registry = Some(loot);
                             }
                             Err(error) => {
-                                let message = format!("production voxel loot catalogue validation failed: {error}");
+                                let message = format!(
+                                    "production voxel loot catalogue validation failed: {error}"
+                                );
                                 error!("{message}; survival mining remains disabled");
                                 runtime.error = Some(message);
                             }
@@ -2091,8 +2095,11 @@ fn sync_voxel_item_catalogue(
                     runtime.registry = Some(registry);
                 }
                 Err(error) => {
-                    let message = format!("production voxel item catalogue validation failed: {error}");
-                    error!("{message}; numeric source IDs are not admitted as runtime item handles");
+                    let message =
+                        format!("production voxel item catalogue validation failed: {error}");
+                    error!(
+                        "{message}; numeric source IDs are not admitted as runtime item handles"
+                    );
                     runtime.error = Some(message);
                 }
             }
@@ -2158,7 +2165,9 @@ fn prepare_minecraft_model_assets(
             error!(
                 "Minecraft custom-model asset cache could not be initialized: {error}; custom-model blocks remain fail-closed"
             );
-            runtime.errors.insert("resource_pack_manifest".to_owned(), error);
+            runtime
+                .errors
+                .insert("resource_pack_manifest".to_owned(), error);
             runtime.ready = true;
             return;
         }
@@ -2168,8 +2177,12 @@ fn prepare_minecraft_model_assets(
     let mut seen_bindings = BTreeSet::new();
     for definition in catalogue.registry.definitions() {
         let capabilities = &definition.capabilities;
-        let models = std::iter::once(&capabilities.model)
-            .chain(capabilities.model_variants.iter().map(|variant| &variant.model));
+        let models = std::iter::once(&capabilities.model).chain(
+            capabilities
+                .model_variants
+                .iter()
+                .map(|variant| &variant.model),
+        );
         for model in models {
             let ModelGeometry::Custom { model_id } = &model.geometry else {
                 continue;
@@ -2181,7 +2194,9 @@ fn prepare_minecraft_model_assets(
                 let message = catalog
                     .error(model_id)
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("custom model '{model_id}' is absent from the loaded model cache"));
+                    .unwrap_or_else(|| {
+                        format!("custom model '{model_id}' is absent from the loaded model cache")
+                    });
                 let key = format!("{}::{model_id}", definition.block_id);
                 error!(
                     "Voxel custom-model binding {key} is unavailable: {message}; no material fallback will be created"
@@ -2204,11 +2219,8 @@ fn prepare_minecraft_model_assets(
             };
 
             for batch in &cached_model.material_batches {
-                let key = minecraft_model_material_key(
-                    &definition.block_id,
-                    model_id,
-                    &batch.texture_id,
-                );
+                let key =
+                    minecraft_model_material_key(&definition.block_id, model_id, &batch.texture_id);
                 let owner_pbr_key = match resolve_model_owner_pbr_material_key(
                     &definition.block_id,
                     &batch.asset_path,
@@ -2317,9 +2329,7 @@ fn resolve_model_owner_pbr_material_key(
         // A source path shared by the base texture and exactly one explicit face variant is
         // intentionally face-scoped. C47 established this precedence for Oak Log side.
         [face_key] => Ok(Some(face_key.clone())),
-        [] if definition.textures.albedo == asset_path => {
-            Ok(Some(block_id.path().to_owned()))
-        }
+        [] if definition.textures.albedo == asset_path => Ok(Some(block_id.path().to_owned())),
         [] => Ok(None),
         _ => Err(format!(
             "asset path '{asset_path}' matches multiple configured face PBR slots for '{block_id}'"
@@ -2407,7 +2417,8 @@ fn complete_minecraft_model_material_loads(
         let Some(image) = pending.image.as_ref() else {
             failures.insert(
                 key.clone(),
-                "pending custom-model material has neither an owner PBR alias nor an image".to_owned(),
+                "pending custom-model material has neither an owner PBR alias nor an image"
+                    .to_owned(),
             );
             continue;
         };
@@ -2468,15 +2479,16 @@ fn complete_minecraft_model_material_loads(
         }
 
         let Some(image_handle) = pending.image else {
-            let error =
-                "pending custom-model material has neither an owner PBR alias nor an image".to_owned();
+            let error = "pending custom-model material has neither an owner PBR alias nor an image"
+                .to_owned();
             block_materials.failures.insert(key.clone(), error.clone());
             runtime.errors.insert(key.clone(), error.clone());
             warn!("Voxel custom-model material '{key}' rejected: {error}");
             continue;
         };
         let Some(mut image) = image_assets.get_mut(&image_handle) else {
-            let error = "AssetServer reported a loaded custom-model texture without an Image asset".to_owned();
+            let error = "AssetServer reported a loaded custom-model texture without an Image asset"
+                .to_owned();
             warn!("Voxel custom-model material '{key}' rejected: {error}");
             block_materials.failures.insert(key.clone(), error.clone());
             runtime.errors.insert(key, error);
@@ -2610,9 +2622,8 @@ fn load_minecraft_source_blockstates(
             .error
             .as_deref()
             .unwrap_or("the canonical voxel catalogue is unavailable");
-        let message = format!(
-            "pinned Minecraft source blockstates were not loaded because {reason}"
-        );
+        let message =
+            format!("pinned Minecraft source blockstates were not loaded because {reason}");
         warn!("{message}; no candidate definitions or fallback models were created");
         runtime.error = Some(message);
         return;
@@ -2694,10 +2705,7 @@ fn stream_terrain_chunks(
         roots,
     } = params;
     let _performance_timer = performance_timer.start("terrain.stream_terrain_chunks");
-    if *mode.get() != AppMode::Simulation
-        || state.world_revision_exhausted
-        || !model_assets.ready
-    {
+    if *mode.get() != AppMode::Simulation || state.world_revision_exhausted || !model_assets.ready {
         return;
     }
 
@@ -2923,8 +2931,7 @@ fn stream_terrain_chunks(
             if let Some(retry) = state.generation_retry.get(&coord) {
                 info!(
                     "[VOXEL GENERATION] retrying region {coord:?} after stale snapshot attempt {}: {}",
-                    retry.attempts,
-                    retry.last_error
+                    retry.attempts, retry.last_error
                 );
             }
             candidates.push((distance, coord));
@@ -2962,7 +2969,9 @@ fn stream_terrain_chunks(
                 record_stale_voxel_generation(
                     &mut state,
                     coord,
-                    format!("could not capture target/cardinal owner identity at dispatch: {error}"),
+                    format!(
+                        "could not capture target/cardinal owner identity at dispatch: {error}"
+                    ),
                 );
                 continue;
             }
@@ -3441,8 +3450,7 @@ mod voxel_material_resolver_tests {
         );
 
         let flower = config.blocks.blocks.get_mut("dandelion").unwrap();
-        flower.textures.normal =
-            Some("textures/block/dandelion_missing_n.png".to_owned());
+        flower.textures.normal = Some("textures/block/dandelion_missing_n.png".to_owned());
         let flower_maps = FaceTextureMaps {
             albedo: Some(flower.textures.albedo.clone()),
             normal: flower.textures.normal.clone(),
@@ -3588,10 +3596,8 @@ fn build_voxel_region_output(
     target_chunk: Option<[i64; 2]>,
     model_assets: Option<&MinecraftModelAssetCatalog>,
 ) -> Result<VoxelBuildOutput, String> {
-    let owner_revision = voxel_state_cache::voxel_product_owner_revision(
-        owner_epoch,
-        terrain_origin_absolute,
-    )?;
+    let owner_revision =
+        voxel_state_cache::voxel_product_owner_revision(owner_epoch, terrain_origin_absolute)?;
     let mut spawn_columns =
         voxel_state_cache::build_voxel_spawn_columns_for_chunk(region, registry, target_chunk)?;
     spawn_columns.retain(|column| {
@@ -3784,7 +3790,10 @@ fn sync_voxel_chunk_read_views(
             let mut epoch = match owner.read_epoch() {
                 Ok(epoch) => epoch,
                 Err(error) => {
-                    error!("Could not read canonical voxel owner for {:?}: {error}", root.coord);
+                    error!(
+                        "Could not read canonical voxel owner for {:?}: {error}",
+                        root.coord
+                    );
                     continue;
                 }
             };
@@ -3799,13 +3808,15 @@ fn sync_voxel_chunk_read_views(
                 continue;
             }
             if ledger_revision > epoch.edit_ledger_revision() {
-                let edit_snapshot = match voxel_edit_ledger.snapshot_region(
-                    &config.world.id,
-                    epoch.region().terrain_coord,
-                ) {
+                let edit_snapshot = match voxel_edit_ledger
+                    .snapshot_region(&config.world.id, epoch.region().terrain_coord)
+                {
                     Ok(snapshot) => snapshot,
                     Err(error) => {
-                        error!("Could not snapshot remote voxel edits for {:?}: {error}", root.coord);
+                        error!(
+                            "Could not snapshot remote voxel edits for {:?}: {error}",
+                            root.coord
+                        );
                         continue;
                     }
                 };
@@ -3818,25 +3829,35 @@ fn sync_voxel_chunk_read_views(
                     );
                     continue;
                 }
-                let replayed_region = match edit_snapshot.apply_to_region(epoch.region(), epoch.registry()) {
-                    Ok(region) => region,
-                    Err(error) => {
-                        error!("Could not replay world edit overlay into {:?}: {error}", root.coord);
-                        continue;
-                    }
-                };
+                let replayed_region =
+                    match edit_snapshot.apply_to_region(epoch.region(), epoch.registry()) {
+                        Ok(region) => region,
+                        Err(error) => {
+                            error!(
+                                "Could not replay world edit overlay into {:?}: {error}",
+                                root.coord
+                            );
+                            continue;
+                        }
+                    };
                 if let Err(error) = owner.publish_region_with_edit_ledger_revision(
                     replayed_region,
                     epoch.world_revision(),
                     ledger_revision,
                 ) {
-                    error!("Could not synchronize voxel owner overlay cursor for {:?}: {error}", root.coord);
+                    error!(
+                        "Could not synchronize voxel owner overlay cursor for {:?}: {error}",
+                        root.coord
+                    );
                     continue;
                 }
                 epoch = match owner.read_epoch() {
                     Ok(epoch) => epoch,
                     Err(error) => {
-                        error!("Could not reread synchronized voxel owner for {:?}: {error}", root.coord);
+                        error!(
+                            "Could not reread synchronized voxel owner for {:?}: {error}",
+                            root.coord
+                        );
                         continue;
                     }
                 };
@@ -3855,13 +3876,7 @@ fn sync_voxel_chunk_read_views(
                     Some(epoch.edit_ledger_revision()),
                 )
             } else {
-                (
-                    root_region,
-                    root_registry,
-                    state.world_revision,
-                    None,
-                    None,
-                )
+                (root_region, root_registry, state.world_revision, None, None)
             };
         let shape_table = match CollisionShapeTable::from_registry(registry) {
             Ok(table) => table,
@@ -3870,7 +3885,8 @@ fn sync_voxel_chunk_read_views(
                     "Terrain {:?} has no source-representable collision shape table: {error}",
                     root.coord
                 );
-                behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                behavior_owner_event_cursor
+                    .forget_owner_region(&mut behavior_scheduler, region_key);
                 owner_runtime.by_region.remove(&region_key);
                 continue;
             }
@@ -3934,123 +3950,125 @@ fn sync_voxel_chunk_read_views(
             );
             continue;
         }
-            let published_notices = events.latest_sequence().saturating_sub(previous_sequence);
-            if published_notices > 0 {
-                info!(
-                    "[VOXEL INTERFACE] terrain {:?} published {} source-chunk lifecycle notices (world revision {})",
-                    root.coord, published_notices, state.world_revision
-                );
-            }
+        let published_notices = events.latest_sequence().saturating_sub(previous_sequence);
+        if published_notices > 0 {
+            info!(
+                "[VOXEL INTERFACE] terrain {:?} published {} source-chunk lifecycle notices (world revision {})",
+                root.coord, published_notices, state.world_revision
+            );
+        }
 
-            let existing = owner_runtime.by_region.get(&region_key).cloned();
-            let owner = if let Some(owner) = existing {
-                let epoch = match owner.read_epoch() {
+        let existing = owner_runtime.by_region.get(&region_key).cloned();
+        let owner = if let Some(owner) = existing {
+            let epoch = match owner.read_epoch() {
+                Ok(epoch) => epoch,
+                Err(error) => {
+                    error!("Could not read terrain voxel owner epoch: {error}");
+                    behavior_owner_event_cursor
+                        .forget_owner_region(&mut behavior_scheduler, region_key);
+                    owner_runtime.by_region.remove(&region_key);
+                    continue;
+                }
+            };
+            let incompatible_region = epoch.world_id() != config.world.id
+                || epoch.region().terrain_coord != region.terrain_coord
+                || epoch.region().source_chunk_origin != region.source_chunk_origin
+                || epoch.region().dimension_bounds != region.dimension_bounds;
+
+            if incompatible_region {
+                None
+            } else {
+                let registry_changed = epoch.shape_table().registry_fingerprint()
+                    != shape_table.registry_fingerprint();
+                let shape_table_changed = epoch.shape_table_revision() != shape_table.revision();
+                let mut revision_published = false;
+                if registry_changed {
+                    if let Err(error) = owner.replace_registry_and_shape_table(
+                        registry.clone(),
+                        shape_table.clone(),
+                        state.world_revision,
+                    ) {
+                        error!("Could not publish terrain voxel registry/shape epoch: {error}");
+                        behavior_owner_event_cursor
+                            .forget_owner_region(&mut behavior_scheduler, region_key);
+                        owner_runtime.by_region.remove(&region_key);
+                        continue;
+                    }
+                    revision_published = true;
+                } else if shape_table_changed {
+                    if let Err(error) =
+                        owner.replace_shape_table(shape_table.clone(), state.world_revision)
+                    {
+                        error!("Could not publish terrain collision shape epoch: {error}");
+                        behavior_owner_event_cursor
+                            .forget_owner_region(&mut behavior_scheduler, region_key);
+                        owner_runtime.by_region.remove(&region_key);
+                        continue;
+                    }
+                    revision_published = true;
+                }
+
+                let latest = match owner.read_epoch() {
                     Ok(epoch) => epoch,
                     Err(error) => {
-                        error!("Could not read terrain voxel owner epoch: {error}");
-                        behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                        error!("Could not reread terrain voxel owner epoch: {error}");
+                        behavior_owner_event_cursor
+                            .forget_owner_region(&mut behavior_scheduler, region_key);
                         owner_runtime.by_region.remove(&region_key);
                         continue;
                     }
                 };
-                let incompatible_region = epoch.world_id() != config.world.id
-                    || epoch.region().terrain_coord != region.terrain_coord
-                    || epoch.region().source_chunk_origin != region.source_chunk_origin
-                    || epoch.region().dimension_bounds != region.dimension_bounds;
-
-                if incompatible_region {
-                    None
-                } else {
-                    let registry_changed = epoch.shape_table().registry_fingerprint()
-                        != shape_table.registry_fingerprint();
-                    let shape_table_changed =
-                        epoch.shape_table_revision() != shape_table.revision();
-                    let mut revision_published = false;
-                    if registry_changed {
-                        if let Err(error) = owner.replace_registry_and_shape_table(
-                            registry.clone(),
-                            shape_table.clone(),
-                            state.world_revision,
-                        ) {
-                            error!("Could not publish terrain voxel registry/shape epoch: {error}");
-                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
-                            owner_runtime.by_region.remove(&region_key);
-                            continue;
-                        }
-                        revision_published = true;
-                    } else if shape_table_changed {
-                        if let Err(error) =
-                            owner.replace_shape_table(shape_table.clone(), state.world_revision)
-                        {
-                            error!("Could not publish terrain collision shape epoch: {error}");
-                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
-                            owner_runtime.by_region.remove(&region_key);
-                            continue;
-                        }
-                        revision_published = true;
-                    }
-
-                    let latest = match owner.read_epoch() {
-                        Ok(epoch) => epoch,
-                        Err(error) => {
-                            error!("Could not reread terrain voxel owner epoch: {error}");
-                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
-                            owner_runtime.by_region.remove(&region_key);
-                            continue;
-                        }
-                    };
-                    if latest.region() != region
-                        || (latest.world_revision() != state.world_revision && !revision_published)
-                    {
-                        if let Err(error) =
-                            owner.publish_region(region.clone(), state.world_revision)
-                        {
-                            error!("Could not publish terrain source-region revision: {error}");
-                            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
-                            owner_runtime.by_region.remove(&region_key);
-                            continue;
-                        }
-                    }
-                    Some(owner)
-                }
-            } else {
-                None
-            };
-
-            let owner = if let Some(owner) = owner {
-                owner
-            } else {
-                match create_initial_terrain_voxel_owner(
-                    config.world.id.clone(),
-                    state.world_revision,
-                    region,
-                    registry.clone(),
-                    voxel_edit_ledger.revision_for_world(&config.world.id),
-                ) {
-                    Ok(owner) => Arc::new(owner),
-                    Err(error) => {
-                        error!(
-                            "Could not construct terrain VoxelWorldOwner for {:?}: {error}",
-                            root.coord
-                        );
-                        behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+                if latest.region() != region
+                    || (latest.world_revision() != state.world_revision && !revision_published)
+                {
+                    if let Err(error) = owner.publish_region(region.clone(), state.world_revision) {
+                        error!("Could not publish terrain source-region revision: {error}");
+                        behavior_owner_event_cursor
+                            .forget_owner_region(&mut behavior_scheduler, region_key);
                         owner_runtime.by_region.remove(&region_key);
                         continue;
                     }
                 }
-            };
-            if owner_runtime
-                .by_region
-                .get(&region_key)
-                .is_some_and(|current| !Arc::ptr_eq(current, &owner))
-            {
-                behavior_owner_event_cursor
-                    .forget_owner_region(&mut behavior_scheduler, region_key);
+                Some(owner)
             }
-            owner_runtime.by_region.insert(region_key, owner);
-            owner_runtime
-                .published_regions
-                .insert(region_key, (root_entity, state.world_revision));
+        } else {
+            None
+        };
+
+        let owner = if let Some(owner) = owner {
+            owner
+        } else {
+            match create_initial_terrain_voxel_owner(
+                config.world.id.clone(),
+                state.world_revision,
+                region,
+                registry.clone(),
+                voxel_edit_ledger.revision_for_world(&config.world.id),
+            ) {
+                Ok(owner) => Arc::new(owner),
+                Err(error) => {
+                    error!(
+                        "Could not construct terrain VoxelWorldOwner for {:?}: {error}",
+                        root.coord
+                    );
+                    behavior_owner_event_cursor
+                        .forget_owner_region(&mut behavior_scheduler, region_key);
+                    owner_runtime.by_region.remove(&region_key);
+                    continue;
+                }
+            }
+        };
+        if owner_runtime
+            .by_region
+            .get(&region_key)
+            .is_some_and(|current| !Arc::ptr_eq(current, &owner))
+        {
+            behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_key);
+        }
+        owner_runtime.by_region.insert(region_key, owner);
+        owner_runtime
+            .published_regions
+            .insert(region_key, (root_entity, state.world_revision));
     }
     let unloaded_owner_regions = owner_runtime
         .by_region
@@ -4059,8 +4077,7 @@ fn sync_voxel_chunk_read_views(
         .filter(|region_origin| !live_region_origins.contains(region_origin))
         .collect::<Vec<_>>();
     for region_origin in unloaded_owner_regions {
-        behavior_owner_event_cursor
-            .forget_owner_region(&mut behavior_scheduler, region_origin);
+        behavior_owner_event_cursor.forget_owner_region(&mut behavior_scheduler, region_origin);
     }
     owner_runtime
         .by_region
@@ -4173,7 +4190,12 @@ fn sync_voxel_chunk_read_views(
             }
             continue;
         }
-        let Ok(snapshot) = make_voxel_region_build_snapshot(root_entity, owner.clone(), &owner_runtime, model_assets.catalog.clone()) else {
+        let Ok(snapshot) = make_voxel_region_build_snapshot(
+            root_entity,
+            owner.clone(),
+            &owner_runtime,
+            model_assets.catalog.clone(),
+        ) else {
             continue;
         };
         let terrain_origin_absolute =
@@ -4184,7 +4206,10 @@ fn sync_voxel_chunk_read_views(
         ) {
             Ok(revision) => revision,
             Err(error) => {
-                warn!("Could not capture VoxelTerrain product revision for {:?}: {error}", root.coord);
+                warn!(
+                    "Could not capture VoxelTerrain product revision for {:?}: {error}",
+                    root.coord
+                );
                 continue;
             }
         };
@@ -4194,7 +4219,10 @@ fn sync_voxel_chunk_read_views(
             &snapshot.registry,
             terrain_origin_absolute,
         ) {
-            warn!("VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}", root.coord);
+            warn!(
+                "VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}",
+                root.coord
+            );
             for source_chunk in root.voxel_chunks.keys().copied() {
                 products.set(
                     region_origin,
@@ -4281,10 +4309,7 @@ fn rebuild_voxel_region_snapshots(
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
-    if *mode.get() != AppMode::Simulation
-        || !block_materials.is_ready()
-        || !model_assets.ready
-    {
+    if *mode.get() != AppMode::Simulation || !block_materials.is_ready() || !model_assets.ready {
         return;
     }
 
@@ -4351,14 +4376,9 @@ fn rebuild_voxel_region_snapshots(
                 continue;
             }
         };
-        let loaded_root_entity = state
-            .loaded
-            .get(&request.identity.terrain_coord)
-            .copied();
-        let terrain_origin_absolute = voxel_terrain_origin_absolute(
-            request.identity.terrain_coord,
-            *grid,
-        );
+        let loaded_root_entity = state.loaded.get(&request.identity.terrain_coord).copied();
+        let terrain_origin_absolute =
+            voxel_terrain_origin_absolute(request.identity.terrain_coord, *grid);
         let current_owner_revision = voxel_state_cache::voxel_product_owner_revision(
             &current_snapshot.owner_epoch,
             terrain_origin_absolute,
@@ -4507,13 +4527,15 @@ fn rebuild_voxel_region_snapshots(
                     &mut products,
                     task_key,
                     request.identity.clone(),
-                    format!("could not capture final owner epoch before product installation: {error}"),
+                    format!(
+                        "could not capture final owner epoch before product installation: {error}"
+                    ),
                 );
                 continue;
             }
         };
-        let produced_identity_matches_request = request.identity.product_identity.as_ref()
-            == Some(&chunk_build.product_identity);
+        let produced_identity_matches_request =
+            request.identity.product_identity.as_ref() == Some(&chunk_build.product_identity);
         let install_owner_revision = match voxel_state_cache::voxel_product_owner_revision(
             &install_snapshot.owner_epoch,
             terrain_origin_absolute,
@@ -4543,7 +4565,8 @@ fn rebuild_voxel_region_snapshots(
             || !final_product_current
             || final_scheduler_identity.as_ref() != Some(&request.identity)
         {
-            let failure_identity = final_scheduler_identity.unwrap_or_else(|| request.identity.clone());
+            let failure_identity =
+                final_scheduler_identity.unwrap_or_else(|| request.identity.clone());
             record_voxel_rebuild_failure(
                 &mut state,
                 &mut products,
@@ -4631,10 +4654,9 @@ fn rebuild_voxel_region_snapshots(
         )
         .expect("voxel material keys were preflighted before chunk replacement");
 
-        let installed_identity = VoxelChunkBuildIdentity::from_product_identity(
-            chunk_build.product_identity.clone(),
-        )
-        .expect("revision-aware rebuild output contains an owner-bound product identity");
+        let installed_identity =
+            VoxelChunkBuildIdentity::from_product_identity(chunk_build.product_identity.clone())
+                .expect("revision-aware rebuild output contains an owner-bound product identity");
         publish_voxel_chunk_installed_product(
             &mut root.voxel_chunks,
             &mut products,
@@ -4736,7 +4758,10 @@ fn rebuild_voxel_region_snapshots(
         ) {
             Ok(revision) => revision,
             Err(error) => {
-                warn!("Could not capture VoxelTerrain product revision for {:?}: {error}", root.coord);
+                warn!(
+                    "Could not capture VoxelTerrain product revision for {:?}: {error}",
+                    root.coord
+                );
                 invalidate_region_collision_products(&mut root, &mut commands);
                 continue;
             }
@@ -4747,7 +4772,10 @@ fn rebuild_voxel_region_snapshots(
             &snapshot.registry,
             terrain_origin_absolute,
         ) {
-            warn!("VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}", root.coord);
+            warn!(
+                "VoxelTerrain product snapshot for {:?} does not match its owner epoch: {error}",
+                root.coord
+            );
             invalidate_region_collision_products(&mut root, &mut commands);
             continue;
         }
@@ -5115,7 +5143,14 @@ struct VoxelInteractionInputSystemParams<'w, 's> {
     voxel_store: ResMut<'w, VoxelChunkReadStore>,
     voxel_events: ResMut<'w, VoxelChunkEventFeed>,
     origin: Res<'w, WorldOrigin>,
-    players: Query<'w, 's, (&'static Transform, &'static crate::entity::PlayerCapsuleGeometry)>,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            &'static crate::entity::PlayerCapsuleGeometry,
+        ),
+    >,
     commands: Commands<'w, 's>,
     roots: Query<'w, 's, &'static mut TerrainChunkRoot>,
 }
@@ -5270,10 +5305,7 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
             return;
         };
         let destination_address = block_chunk_address(destination.x, destination.z);
-        let destination_chunk = [
-            destination_address.chunk_x,
-            destination_address.chunk_z,
-        ];
+        let destination_chunk = [destination_address.chunk_x, destination_address.chunk_z];
         let destination_region = [
             destination_chunk[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
                 * SOURCE_CHUNKS_PER_TERRAIN_REGION,
@@ -5322,25 +5354,32 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
             return;
         };
         let block_id = hit.state.block_id.to_string();
-        let Some(block_entry) = catalogue.ordered_entries.iter().find(|entry| {
-            entry.block_id == block_id
-        }) else {
+        let Some(block_entry) = catalogue
+            .ordered_entries
+            .iter()
+            .find(|entry| entry.block_id == block_id)
+        else {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] no pinned block semantics exist for {}", hit.state.block_id);
+            warn!(
+                "[VOXEL MINING] no pinned block semantics exist for {}",
+                hit.state.block_id
+            );
             return;
         };
         if block_entry.status != crate::voxel::MappingStatus::Available {
             mining_session.block_current_target(mining_target);
             warn!(
                 "[VOXEL MINING] {} remains {:?}; candidate-specific model/material/collision acceptance is required before it can be mined",
-                hit.state.block_id,
-                block_entry.status
+                hit.state.block_id, block_entry.status
             );
             return;
         }
         let Some(semantics) = block_entry.target_semantics.as_ref() else {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] {} has no admitted target mining semantics", hit.state.block_id);
+            warn!(
+                "[VOXEL MINING] {} has no admitted target mining semantics",
+                hit.state.block_id
+            );
             return;
         };
         let Some(item_registry) = item_runtime.registry.as_ref() else {
@@ -5355,17 +5394,26 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
         };
         if !item_runtime.inventory_valid {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] active world inventory failed validation; survival mining is disabled");
+            warn!(
+                "[VOXEL MINING] active world inventory failed validation; survival mining is disabled"
+            );
             return;
         }
-        let Some(block_definition) = current_epoch.registry().definition(&hit.state.block_id) else {
+        let Some(block_definition) = current_epoch.registry().definition(&hit.state.block_id)
+        else {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] {} has no canonical runtime block-state definition", hit.state.block_id);
+            warn!(
+                "[VOXEL MINING] {} has no canonical runtime block-state definition",
+                hit.state.block_id
+            );
             return;
         };
         if !block_definition.capabilities.interactions.breakable || !hit.breakable {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] {} is not admitted as breakable", hit.state.block_id);
+            warn!(
+                "[VOXEL MINING] {} is not admitted as breakable",
+                hit.state.block_id
+            );
             return;
         }
         let mining = match item_registry.resolve_target_mining_properties(
@@ -5379,19 +5427,26 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
             Ok(mining) => mining,
             Err(error) => {
                 mining_session.block_current_target(mining_target);
-                warn!("[VOXEL MINING] {} has invalid source mining semantics: {error}", hit.state.block_id);
+                warn!(
+                    "[VOXEL MINING] {} has invalid source mining semantics: {error}",
+                    hit.state.block_id
+                );
                 return;
             }
         };
         if mining.diggable != Some(true) || mining.hardness.is_none() {
             mining_session.block_current_target(mining_target);
-            warn!("[VOXEL MINING] {} is not diggable in the pinned target semantics", hit.state.block_id);
+            warn!(
+                "[VOXEL MINING] {} is not diggable in the pinned target semantics",
+                hit.state.block_id
+            );
             return;
         }
         let can_harvest = mining.can_harvest_with(selected_tool.as_ref());
         // Mining speed and harvest eligibility are independent source properties: an item may
         // mine a material faster without satisfying the block's required-tool/drop predicate.
-        let tool_speed = selected_tool.as_ref()
+        let tool_speed = selected_tool
+            .as_ref()
             .map(|item_id| item_registry.mining_speed(item_id, mining.material.as_deref()))
             .unwrap_or(1.0);
         let hardness = mining.hardness.unwrap_or(-1.0);
@@ -5405,7 +5460,10 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
             Ok(complete) => complete,
             Err(error) => {
                 mining_session.block_current_target(mining_target);
-                warn!("[VOXEL MINING] {} cannot advance: {error}", hit.state.block_id);
+                warn!(
+                    "[VOXEL MINING] {} cannot advance: {error}",
+                    hit.state.block_id
+                );
                 return;
             }
         };
@@ -5422,18 +5480,28 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
         }
 
         let drops = if can_harvest {
-            match loot_registry.evaluate_player_break(&hit.state, selected_stack.as_ref(), item_registry) {
+            match loot_registry.evaluate_player_break(
+                &hit.state,
+                selected_stack.as_ref(),
+                item_registry,
+            ) {
                 Ok(drops) => drops,
                 Err(error) => {
                     mining_session.block_current_target(mining_target);
-                    warn!("[VOXEL MINING] {} loot table is blocked: {error}", hit.state.block_id);
+                    warn!(
+                        "[VOXEL MINING] {} loot table is blocked: {error}",
+                        hit.state.block_id
+                    );
                     return;
                 }
             }
         } else {
             Vec::new()
         };
-        if drops.iter().any(|drop| !mining.drop_items.contains(&drop.item_id)) {
+        if drops
+            .iter()
+            .any(|drop| !mining.drop_items.contains(&drop.item_id))
+        {
             mining_session.block_current_target(mining_target);
             warn!(
                 "[VOXEL MINING] {} loot table produced an item outside the pinned block drop-item set",
@@ -5447,7 +5515,9 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
         let mut next_inventory = inventory.clone();
         let should_damage_tool = selected_tool.as_ref().is_some_and(|tool_id| {
             mining.harvest_tools.contains(tool_id)
-                || item_registry.definition(tool_id).is_some_and(|definition| definition.is_mining_tool())
+                || item_registry
+                    .definition(tool_id)
+                    .is_some_and(|definition| definition.is_mining_tool())
         });
         if should_damage_tool {
             if let Err(error) = next_inventory.damage_selected_item(1, item_registry) {
@@ -5492,18 +5562,18 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
                     region_origin,
                     commit.source_chunk_coord,
                 );
-                disable_invalidated_voxel_colliders(
-                    &mut commands,
-                    &mut roots,
-                    &invalidated,
-                );
+                disable_invalidated_voxel_colliders(&mut commands, &mut roots, &invalidated);
                 info!(
                     "[VOXEL BREAK COMMIT] block={} position=({}, {}, {}) drops={} tool={:?} owner_epoch={} chunk_revision={} ledger_revision={}",
                     hit.state.block_id,
                     commit.position.x,
                     commit.position.y,
                     commit.position.z,
-                    drops.iter().map(|drop| format!("{}x{}", drop.count, drop.item_id)).collect::<Vec<_>>().join(","),
+                    drops
+                        .iter()
+                        .map(|drop| format!("{}x{}", drop.count, drop.item_id))
+                        .collect::<Vec<_>>()
+                        .join(","),
                     selected_tool,
                     commit.owner_epoch_sequence,
                     commit.chunk_revision,
@@ -5537,9 +5607,7 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
     let placement_epoch = match placement_owner.read_epoch() {
         Ok(epoch) => epoch,
         Err(error) => {
-            warn!(
-                "[VOXEL PLACE] rejected: destination owner epoch is unavailable: {error}"
-            );
+            warn!("[VOXEL PLACE] rejected: destination owner epoch is unavailable: {error}");
             *target = VoxelInteractionTarget::default();
             return;
         }
@@ -5603,11 +5671,7 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
                 committed_region_origin,
                 commit.source_chunk_coord,
             );
-            disable_invalidated_voxel_colliders(
-                &mut commands,
-                &mut roots,
-                &invalidated,
-            );
+            disable_invalidated_voxel_colliders(&mut commands, &mut roots, &invalidated);
             info!(
                 "[VOXEL PLACE COMMIT] block={} position=({}, {}, {}) owner_epoch={} chunk_revision={} ledger_revision={}",
                 commit.state.block_id,
@@ -5656,7 +5720,11 @@ fn draw_voxel_interaction_highlight(
     let Some(definition) = epoch.registry().definition(&hit.state.block_id) else {
         return;
     };
-    let position_offset = match definition.capabilities.position_offset.resolve(hit.position) {
+    let position_offset = match definition
+        .capabilities
+        .position_offset
+        .resolve(hit.position)
+    {
         Ok(offset) => offset,
         Err(error) => {
             warn!(
@@ -6016,7 +6084,10 @@ mod voxel_rebuild_identity_tests {
         ));
 
         let mut legacy_identity = installed;
-        legacy_identity.get_mut(&first_chunk).unwrap().render_identity = Some(identity());
+        legacy_identity
+            .get_mut(&first_chunk)
+            .unwrap()
+            .render_identity = Some(identity());
         assert!(!voxel_region_collision_products_ready(
             &epoch,
             &region,
@@ -6030,11 +6101,8 @@ mod voxel_rebuild_identity_tests {
         let owner = owner_fixture("phase-a-unloaded-collision-readiness", [0, 0], true);
         let original_epoch = owner.read_epoch().unwrap();
         let original_region = original_epoch.region().clone();
-        let original_owner_revision = voxel_state_cache::voxel_product_owner_revision(
-            &original_epoch,
-            DVec3::ZERO,
-        )
-        .unwrap();
+        let original_owner_revision =
+            voxel_state_cache::voxel_product_owner_revision(&original_epoch, DVec3::ZERO).unwrap();
         let original_identities = voxel_state_cache::build_voxel_product_identities(
             &original_region,
             None,
@@ -6058,11 +6126,8 @@ mod voxel_rebuild_identity_tests {
 
         let unloaded_epoch = owner.mark_chunk_unloaded([0, 0]).unwrap();
         let unloaded_region = unloaded_epoch.region().clone();
-        let unloaded_owner_revision = voxel_state_cache::voxel_product_owner_revision(
-            &unloaded_epoch,
-            DVec3::ZERO,
-        )
-        .unwrap();
+        let unloaded_owner_revision =
+            voxel_state_cache::voxel_product_owner_revision(&unloaded_epoch, DVec3::ZERO).unwrap();
         let unloaded_identities = voxel_state_cache::build_voxel_product_identities(
             &unloaded_region,
             None,
@@ -6111,15 +6176,13 @@ mod voxel_rebuild_identity_tests {
 
         let mut owner_runtime = TerrainVoxelOwnerRuntime::default();
         owner_runtime.by_region.insert([0, 0], target_owner.clone());
-        owner_runtime.by_region.insert([8, 0], neighbour_owner.clone());
+        owner_runtime
+            .by_region
+            .insert([8, 0], neighbour_owner.clone());
         let root_entity = World::new().spawn_empty().id();
-        let snapshot = make_voxel_region_build_snapshot(
-            root_entity,
-            target_owner,
-            &owner_runtime,
-            None,
-        )
-        .unwrap();
+        let snapshot =
+            make_voxel_region_build_snapshot(root_entity, target_owner, &owner_runtime, None)
+                .unwrap();
 
         assert!(
             snapshot
@@ -6128,11 +6191,9 @@ mod voxel_rebuild_identity_tests {
                 .all(|chunk| chunk.chunk_coord != [8, 0]),
             "a currently loaded neighboring owner must supersede and remove a stale generator halo copy for an explicitly unloaded source chunk"
         );
-        let owner_revision = voxel_state_cache::voxel_product_owner_revision(
-            &snapshot.owner_epoch,
-            DVec3::ZERO,
-        )
-        .unwrap();
+        let owner_revision =
+            voxel_state_cache::voxel_product_owner_revision(&snapshot.owner_epoch, DVec3::ZERO)
+                .unwrap();
         let identities = voxel_state_cache::build_voxel_product_identities(
             &snapshot.build_region,
             Some([7, 0]),
@@ -6142,7 +6203,10 @@ mod voxel_rebuild_identity_tests {
         let east = &identities[&[7, 0]].cardinal_neighbors[1];
         assert_eq!(east.chunk_coord, [8, 0]);
         assert_eq!(east.chunk_revision, None);
-        assert_eq!(east.source, voxel_state_cache::VoxelNeighborChunkSource::Unavailable);
+        assert_eq!(
+            east.source,
+            voxel_state_cache::VoxelNeighborChunkSource::Unavailable
+        );
     }
 
     #[test]
@@ -6237,13 +6301,7 @@ mod voxel_rebuild_identity_tests {
             &products,
         ));
         assert!(
-            !voxel_movement_path_is_current(
-                near_edge,
-                DVec3::ZERO,
-                0.32,
-                grid,
-                &products,
-            ),
+            !voxel_movement_path_is_current(near_edge, DVec3::ZERO, 0.32, grid, &products,),
             "the player's configured horizontal capsule radius overlaps the unready next chunk"
         );
         products.set(
@@ -6316,7 +6374,10 @@ mod voxel_rebuild_identity_tests {
             .clone()
             .with_replaced_source_chunk(changed_owned)
             .unwrap();
-        assert!(!source_region_matches_owner_epoch(&stale_root_region, &epoch));
+        assert!(!source_region_matches_owner_epoch(
+            &stale_root_region,
+            &epoch
+        ));
     }
 
     #[test]
@@ -6426,10 +6487,7 @@ mod voxel_rebuild_identity_tests {
                 } => {
                     assert_eq!(*actual, attempts);
                     assert_eq!(*terminal, attempts == VOXEL_REBUILD_MAX_ATTEMPTS);
-                    assert_eq!(
-                        render_identity.as_ref(),
-                        Some(&installed_render_identity)
-                    );
+                    assert_eq!(render_identity.as_ref(), Some(&installed_render_identity));
                     assert_eq!(
                         collision_identity.as_ref(),
                         Some(&installed_collision_identity)
@@ -6612,11 +6670,19 @@ mod voxel_rebuild_identity_tests {
         assert_eq!(source_epoch.edit_ledger_revision(), 0);
         assert_eq!(snapshots.edit_ledger_revision(), 0);
         assert_eq!(
-            snapshots.sample_neighborhood(BlockPosition { x: 128, y: 3, z: 0 }).unwrap(),
+            snapshots
+                .sample_neighborhood(BlockPosition { x: 128, y: 3, z: 0 })
+                .unwrap(),
             crate::voxel::BlockBehaviorNeighborhoodSample::Loaded(BlockStateKey::air())
         );
         assert_eq!(
-            snapshots.sample_neighborhood(BlockPosition { x: 128, y: 3, z: 128 }).unwrap(),
+            snapshots
+                .sample_neighborhood(BlockPosition {
+                    x: 128,
+                    y: 3,
+                    z: 128
+                })
+                .unwrap(),
             crate::voxel::BlockBehaviorNeighborhoodSample::Unavailable,
             "diagonal owners are outside the six-axis behavior neighborhood"
         );
@@ -6693,10 +6759,7 @@ mod voxel_rebuild_identity_tests {
         );
         pillar.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
             axis_property: "axis".to_owned(),
-            allowed_axes: ["x", "y", "z"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
         };
         registry.register(pillar).unwrap();
 
@@ -6811,7 +6874,9 @@ mod voxel_rebuild_identity_tests {
 
         let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
         let chunks = (0..8)
-            .flat_map(|z| (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap()))
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
             .collect::<Vec<_>>();
         let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
@@ -6857,7 +6922,11 @@ mod voxel_rebuild_identity_tests {
         let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
         assert_eq!(broken.edit_ledger_revision, 1);
         assert_eq!(
-            broken.epoch.region().get_block_state(plant_position).unwrap(),
+            broken
+                .epoch
+                .region()
+                .get_block_state(plant_position)
+                .unwrap(),
             Some(plant_state.clone())
         );
 
@@ -6925,12 +6994,16 @@ mod voxel_rebuild_identity_tests {
         assert_eq!(committed.edit_ledger_revision, 2);
         assert_eq!(ledger.revision_for_world(world_id), 2);
         assert_eq!(
-            owner.read_epoch().unwrap().region().get_block_state(plant_position).unwrap(),
+            owner
+                .read_epoch()
+                .unwrap()
+                .region()
+                .get_block_state(plant_position)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(scheduler.pending_count(), 0);
     }
-
 
     #[test]
     fn owner_event_runner_removes_flower_after_farmland_support_is_broken() {
@@ -6942,9 +7015,7 @@ mod voxel_rebuild_identity_tests {
 
         let mut registry = BlockStateRegistry::new();
         registry
-            .register(
-                crate::voxel::BlockStateDefinition::full_cube("minecraft:farmland").unwrap(),
-            )
+            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:farmland").unwrap())
             .unwrap();
         registry
             .register_block_tag(
@@ -6971,7 +7042,9 @@ mod voxel_rebuild_identity_tests {
 
         let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
         let chunks = (0..8)
-            .flat_map(|z| (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap()))
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
             .collect::<Vec<_>>();
         let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
@@ -7017,7 +7090,11 @@ mod voxel_rebuild_identity_tests {
         let broken = owner.break_target_with_ledger(&hit, &mut ledger).unwrap();
         assert_eq!(broken.edit_ledger_revision, 1);
         assert_eq!(
-            broken.epoch.region().get_block_state(plant_position).unwrap(),
+            broken
+                .epoch
+                .region()
+                .get_block_state(plant_position)
+                .unwrap(),
             Some(plant_state.clone())
         );
 
@@ -7085,7 +7162,12 @@ mod voxel_rebuild_identity_tests {
         assert_eq!(committed.edit_ledger_revision, 2);
         assert_eq!(ledger.revision_for_world(world_id), 2);
         assert_eq!(
-            owner.read_epoch().unwrap().region().get_block_state(plant_position).unwrap(),
+            owner
+                .read_epoch()
+                .unwrap()
+                .region()
+                .get_block_state(plant_position)
+                .unwrap(),
             Some(BlockStateKey::air())
         );
         assert_eq!(scheduler.pending_count(), 0);
@@ -7158,12 +7240,9 @@ mod voxel_rebuild_identity_tests {
 
         let mut registry = BlockStateRegistry::new();
         registry
-            .register(
-                crate::voxel::BlockStateDefinition::full_cube("minecraft:oak_log").unwrap(),
-            )
+            .register(crate::voxel::BlockStateDefinition::full_cube("minecraft:oak_log").unwrap())
             .unwrap();
-        let mut leaves =
-            crate::voxel::BlockStateDefinition::full_cube("test:leaves").unwrap();
+        let mut leaves = crate::voxel::BlockStateDefinition::full_cube("test:leaves").unwrap();
         leaves.properties.insert(
             "distance".to_owned(),
             crate::voxel::StatePropertyDefinition::enumeration(
@@ -7191,7 +7270,9 @@ mod voxel_rebuild_identity_tests {
 
         let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
         let chunks = (0..8)
-            .flat_map(|z| (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap()))
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
             .collect::<Vec<_>>();
         let mut region = crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
@@ -7329,10 +7410,7 @@ mod voxel_rebuild_identity_tests {
         .unwrap()
         .expect("the near leaf must publish its recalculated distance");
         assert_eq!(first_commit.writes.len(), 1);
-        assert_eq!(
-            first_commit.writes[0].state.property("distance"),
-            Some("3")
-        );
+        assert_eq!(first_commit.writes[0].state.property("distance"), Some("3"));
         assert_eq!(first_commit.edit_ledger_revision, 2);
 
         // The first leaf's canonical state change is itself a neighbor event. The next leaf
@@ -7534,12 +7612,9 @@ mod voxel_rebuild_identity_tests {
         let placed_state = BlockStateKey::simple("test:placed").unwrap();
         let destination = placement_hit.placement_position().unwrap();
         let placement_commit = owner
-            .place_target_with_ledger(
-                &placement_hit,
-                placed_state.clone(),
-                &mut ledger,
-                |_, _| true,
-            )
+            .place_target_with_ledger(&placement_hit, placed_state.clone(), &mut ledger, |_, _| {
+                true
+            })
             .unwrap();
         let placed = placement_commit.epoch;
         assert_eq!(placement_commit.edit_ledger_revision, 2);
@@ -7725,15 +7800,15 @@ mod voxel_generation_snapshot_tests {
     use std::{collections::BTreeSet, sync::Arc};
 
     use super::{
-        VOXEL_GENERATION_MAX_STALE_RETRIES, TerrainStreamingState, TerrainVoxelOwnerRuntime,
+        TerrainStreamingState, TerrainVoxelOwnerRuntime, VOXEL_GENERATION_MAX_STALE_RETRIES,
         capture_voxel_generation_boundary_overrides, capture_voxel_generation_snapshot_identity,
         merge_voxel_generation_boundary_overrides, record_stale_voxel_generation,
         voxel_generation_snapshot_is_current,
     };
     use crate::voxel::{
         BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry,
-        CollisionShapeTable, DimensionBounds, VoxelChunk, VoxelChunkRegion,
-        VoxelEditLedger, VoxelWorldOwner,
+        CollisionShapeTable, DimensionBounds, VoxelChunk, VoxelChunkRegion, VoxelEditLedger,
+        VoxelWorldOwner,
     };
 
     #[test]
@@ -7742,18 +7817,13 @@ mod voxel_generation_snapshot_tests {
         let coord = [-3, 2];
 
         for attempt in 1..=VOXEL_GENERATION_MAX_STALE_RETRIES {
-            record_stale_voxel_generation(
-                &mut state,
-                coord,
-                format!("stale snapshot {attempt}"),
-            );
+            record_stale_voxel_generation(&mut state, coord, format!("stale snapshot {attempt}"));
             assert_eq!(
                 state.generation_retry.get(&coord).unwrap().attempts,
                 attempt
             );
             assert!(
-                state.generation_retry.get(&coord).unwrap().retry_after
-                    > std::time::Instant::now()
+                state.generation_retry.get(&coord).unwrap().retry_after > std::time::Instant::now()
             );
             assert_eq!(
                 state.failed.contains(&coord),
@@ -7790,7 +7860,11 @@ mod voxel_generation_snapshot_tests {
         let mut west_generated = VoxelChunk::new([-9, 0], bounds).unwrap();
         west_generated
             .set_block_state_registered(
-                BlockPosition { x: -144, y: -64, z: 0 },
+                BlockPosition {
+                    x: -144,
+                    y: -64,
+                    z: 0,
+                },
                 dirt.clone(),
                 &registry,
             )
@@ -7813,8 +7887,7 @@ mod voxel_generation_snapshot_tests {
             )
             .unwrap();
         let merged =
-            merge_voxel_generation_boundary_overrides(generated_region, [live_east_owner])
-                .unwrap();
+            merge_voxel_generation_boundary_overrides(generated_region, [live_east_owner]).unwrap();
 
         assert_eq!(merged.boundary_chunk_count(), 2);
         assert_eq!(
@@ -7832,7 +7905,11 @@ mod voxel_generation_snapshot_tests {
                 .boundary_chunks()
                 .find(|chunk| chunk.chunk_coord == [-9, 0])
                 .unwrap()
-                .get_block_state(BlockPosition { x: -144, y: -64, z: 0 })
+                .get_block_state(BlockPosition {
+                    x: -144,
+                    y: -64,
+                    z: 0
+                })
                 .unwrap(),
             dirt,
             "unloaded cardinal regions retain their generated/ledger-replayed fallback halo"
@@ -7908,19 +7985,21 @@ mod voxel_generation_snapshot_tests {
         .unwrap();
 
         assert!(
-            voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners)
-                .unwrap()
+            voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners).unwrap()
         );
         ledger
             .record(
                 "world",
-                BlockPosition { x: -1, y: -64, z: 0 },
+                BlockPosition {
+                    x: -1,
+                    y: -64,
+                    z: 0,
+                },
                 BlockStateKey::air(),
             )
             .unwrap();
         assert!(
-            !voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners)
-                .unwrap(),
+            !voxel_generation_snapshot_is_current(&captured, "world", 1, &ledger, &owners).unwrap(),
             "an explicit AIR edit at a negative coordinate must stale the target/cardinal snapshot"
         );
     }
@@ -7933,9 +8012,7 @@ mod voxel_generation_snapshot_tests {
             .register(BlockStateDefinition::full_cube("test:stone").unwrap())
             .unwrap();
         let chunks = (0..8)
-            .flat_map(|z| {
-                (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap())
-            })
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
             .collect::<Vec<_>>();
         let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
@@ -7957,15 +8034,8 @@ mod voxel_generation_snapshot_tests {
 
         // Region [-1, 0] depends on source chunk [0, 0] as its east cardinal halo.
         let captured =
-            capture_voxel_generation_snapshot_identity(
-                "world",
-                1,
-                [-1, 0],
-                bounds,
-                0,
-                &owners,
-            )
-            .unwrap();
+            capture_voxel_generation_snapshot_identity("world", 1, [-1, 0], bounds, 0, &owners)
+                .unwrap();
         let epoch = owner.read_epoch().unwrap();
         let mut changed = epoch.region().source_chunk([0, 0]).unwrap().clone();
         changed
@@ -7975,24 +8045,24 @@ mod voxel_generation_snapshot_tests {
                 &registry,
             )
             .unwrap();
-        owner.publish_chunk(changed, epoch.world_revision()).unwrap();
+        owner
+            .publish_chunk(changed, epoch.world_revision())
+            .unwrap();
 
-        let boundary_overrides = capture_voxel_generation_boundary_overrides(
-            "world",
-            1,
-            [-1, 0],
-            bounds,
-            &owners,
-        )
-        .unwrap();
+        let boundary_overrides =
+            capture_voxel_generation_boundary_overrides("world", 1, [-1, 0], bounds, &owners)
+                .unwrap();
         assert_eq!(boundary_overrides.len(), 8);
-        assert!(boundary_overrides.iter().any(|chunk| {
-            chunk.chunk_coord == [0, 0]
-                && chunk
-                    .get_block_state(BlockPosition { x: 0, y: -64, z: 0 })
-                    .unwrap()
-                    == BlockStateKey::simple("test:stone").unwrap()
-        }), "initial meshing must use the loaded cardinal owner's current chunk as halo context");
+        assert!(
+            boundary_overrides.iter().any(|chunk| {
+                chunk.chunk_coord == [0, 0]
+                    && chunk
+                        .get_block_state(BlockPosition { x: 0, y: -64, z: 0 })
+                        .unwrap()
+                        == BlockStateKey::simple("test:stone").unwrap()
+            }),
+            "initial meshing must use the loaded cardinal owner's current chunk as halo context"
+        );
 
         let current =
             capture_voxel_generation_snapshot_identity("world", 1, [-1, 0], bounds, 0, &owners)

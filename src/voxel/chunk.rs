@@ -115,9 +115,7 @@ impl fmt::Display for VoxelAccessError {
                 formatter,
                 "block position {position:?} belongs to chunk {actual:?}, not {expected:?}"
             ),
-            Self::RevisionOverflow => {
-                formatter.write_str("voxel chunk revision counter exhausted")
-            }
+            Self::RevisionOverflow => formatter.write_str("voxel chunk revision counter exhausted"),
             Self::InvalidSection(message) => write!(formatter, "invalid voxel section: {message}"),
         }
     }
@@ -624,10 +622,7 @@ mod tests {
         let position = BlockPosition { x: 0, y: 0, z: 0 };
 
         let error = chunk
-            .set_block_state(
-                position,
-                BlockStateKey::simple("minecraft:stone").unwrap(),
-            )
+            .set_block_state(position, BlockStateKey::simple("minecraft:stone").unwrap())
             .unwrap_err();
 
         assert!(matches!(error, VoxelAccessError::RevisionOverflow));
@@ -645,10 +640,8 @@ mod tests {
             .unwrap();
         chunk.chunk_revision = u64::MAX;
         let before = chunk.clone();
-        let replacement = VoxelSection::uniform(
-            BlockStateKey::simple("minecraft:dirt").unwrap(),
-        )
-        .unwrap();
+        let replacement =
+            VoxelSection::uniform(BlockStateKey::simple("minecraft:dirt").unwrap()).unwrap();
 
         let error = chunk.replace_section(0, replacement).unwrap_err();
 
@@ -668,10 +661,7 @@ mod tests {
 
         chunk.set_block_state(position, stone).unwrap();
         chunk
-            .set_block_state(
-                BlockPosition { x: 0, y: 32, z: 0 },
-                BlockStateKey::air(),
-            )
+            .set_block_state(BlockPosition { x: 0, y: 32, z: 0 }, BlockStateKey::air())
             .unwrap();
         chunk.replace_section(0, existing_section).unwrap();
         chunk

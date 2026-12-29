@@ -196,7 +196,6 @@ pub fn fingerprint_serializable<T: Serialize>(value: &T) -> Result<String, Strin
     Ok(blake3_digest_hex(&bytes))
 }
 
-
 /// All current input identities needed to reproduce the Granite offscreen render receipt.
 /// The producer and later consumers must derive this from live project files rather than
 /// accepting arbitrary fingerprint values from the caller.
@@ -229,27 +228,39 @@ pub fn granite_render_acceptance_expectation(
     let live_catalogue_source = fs::read(&live_catalogue_path)
         .map_err(|error| format!("could not read the live voxel block catalogue: {error}"))?;
     if live_catalogue_source.as_slice() != catalogue_source {
-        return Err("supplied voxel catalogue bytes differ from data/voxel_block_catalogue.json".to_owned());
+        return Err(
+            "supplied voxel catalogue bytes differ from data/voxel_block_catalogue.json".to_owned(),
+        );
     }
-    let catalogue: serde_json::Value = serde_json::from_slice(catalogue_source)
-        .map_err(|error| format!("voxel block catalogue is invalid for render acceptance: {error}"))?;
-    if catalogue.get("schema_version").and_then(serde_json::Value::as_u64)
-        != Some(u64::from(crate::voxel::VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION))
+    let catalogue: serde_json::Value =
+        serde_json::from_slice(catalogue_source).map_err(|error| {
+            format!("voxel block catalogue is invalid for render acceptance: {error}")
+        })?;
+    if catalogue
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(
+            crate::voxel::VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION,
+        ))
     {
-        return Err("render acceptance requires the current typed voxel catalogue schema".to_owned());
+        return Err(
+            "render acceptance requires the current typed voxel catalogue schema".to_owned(),
+        );
     }
     let entries = catalogue
         .get("entries")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "voxel block catalogue has no entries array".to_owned())?;
     let mut granite_entries = entries.iter().filter(|entry| {
-        entry.get("block_id").and_then(serde_json::Value::as_str)
-            == Some("minecraft:granite")
+        entry.get("block_id").and_then(serde_json::Value::as_str) == Some("minecraft:granite")
     });
-    let granite_entry = granite_entries.next()
+    let granite_entry = granite_entries
+        .next()
         .ok_or_else(|| "voxel block catalogue has no minecraft:granite candidate".to_owned())?;
     if granite_entries.next().is_some() {
-        return Err("voxel block catalogue contains duplicate minecraft:granite candidates".to_owned());
+        return Err(
+            "voxel block catalogue contains duplicate minecraft:granite candidates".to_owned(),
+        );
     }
     // The source-pack fields are Option<Value> in CatalogueEntry. Missing JSON
     // members deserialize to None, so canonicalize omitted and explicit-null values alike
@@ -262,50 +273,82 @@ pub fn granite_render_acceptance_expectation(
         "material_handle",
     ] {
         if granite_entry.get(field).is_none() {
-            return Err(format!("Granite candidate is missing descriptor field '{field}'"));
+            return Err(format!(
+                "Granite candidate is missing descriptor field '{field}'"
+            ));
         }
     }
-    let canonical_state = granite_entry.get("canonical_state")
+    let canonical_state = granite_entry
+        .get("canonical_state")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "Granite candidate has no canonical state descriptor".to_owned())?;
-    let properties = canonical_state.get("properties")
+    let properties = canonical_state
+        .get("properties")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "Granite canonical state has no property map".to_owned())?;
-    let default_properties = canonical_state.get("default_properties")
+    let default_properties = canonical_state
+        .get("default_properties")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "Granite canonical state has no default property map".to_owned())?;
     if !properties.is_empty() || !default_properties.is_empty() {
-        return Err("Granite receipt fixture covers only the property-free minecraft:granite state".to_owned());
+        return Err(
+            "Granite receipt fixture covers only the property-free minecraft:granite state"
+                .to_owned(),
+        );
     }
-    if granite_entry.get("definition").is_none_or(serde_json::Value::is_null) {
+    if granite_entry
+        .get("definition")
+        .is_none_or(serde_json::Value::is_null)
+    {
         return Err("Granite candidate has no runtime block-state definition".to_owned());
     }
-    if granite_entry.get("canonical_source").and_then(serde_json::Value::as_str)
+    if granite_entry
+        .get("canonical_source")
+        .and_then(serde_json::Value::as_str)
         != Some("pinned_minecraft_1_19_2_block_index")
-        || granite_entry.get("material_handle").and_then(serde_json::Value::as_str)
+        || granite_entry
+            .get("material_handle")
+            .and_then(serde_json::Value::as_str)
             != Some("granite")
         || !granite_entry["source_pack_override"].is_null()
         || !granite_entry["source_pack_state"].is_null()
     {
         return Err("Granite render fixture expects the vanilla model and the project granite material handle".to_owned());
     }
-    let target = catalogue.get("target")
+    let target = catalogue
+        .get("target")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "voxel block catalogue has no pinned target reference".to_owned())?;
     for (field, expected) in [
         ("minecraft_version", "1.19.2"),
-        ("client_jar_sha1", "055b30d860ead928cba3849ba920c88b6950b654"),
-        ("client_jar_sha256", "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db"),
-        ("prismarine_blocks_sha256", "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f"),
+        (
+            "client_jar_sha1",
+            "055b30d860ead928cba3849ba920c88b6950b654",
+        ),
+        (
+            "client_jar_sha256",
+            "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db",
+        ),
+        (
+            "prismarine_blocks_sha256",
+            "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f",
+        ),
     ] {
         if target.get(field).and_then(serde_json::Value::as_str) != Some(expected) {
-            return Err(format!("render acceptance catalogue target {field} does not match pinned Minecraft 1.19.2"));
+            return Err(format!(
+                "render acceptance catalogue target {field} does not match pinned Minecraft 1.19.2"
+            ));
         }
     }
-    if catalogue.get("source_archive_sha256").and_then(serde_json::Value::as_str)
+    if catalogue
+        .get("source_archive_sha256")
+        .and_then(serde_json::Value::as_str)
         != Some("c1a720af75b16c3140f20cf384bb71e767d0a1461a34ac5be754bb6278b91119")
     {
-        return Err("render acceptance catalogue source archive hash is not the pinned source pack".to_owned());
+        return Err(
+            "render acceptance catalogue source archive hash is not the pinned source pack"
+                .to_owned(),
+        );
     }
 
     let candidate_block_id = "minecraft:granite".to_owned();
@@ -356,7 +399,9 @@ pub fn granite_render_acceptance_expectation(
         .get("blocks")
         .and_then(|blocks| blocks.get("granite"))
         .filter(|material| material.is_object())
-        .ok_or_else(|| "project material configuration has no Granite material object".to_owned())?;
+        .ok_or_else(|| {
+            "project material configuration has no Granite material object".to_owned()
+        })?;
     let material_definition_blake3_256 = fingerprint_serializable(granite_material_definition)?;
 
     let manifest_relative = "textures/compiled/granite/manifest.json";
@@ -367,27 +412,40 @@ pub fn granite_render_acceptance_expectation(
     )?;
     let material_manifest: serde_json::Value = serde_json::from_slice(&material_manifest_bytes)
         .map_err(|error| format!("compiled Granite material manifest is invalid: {error}"))?;
-    let outputs = material_manifest.get("outputs")
+    let outputs = material_manifest
+        .get("outputs")
         .and_then(serde_json::Value::as_object)
         .filter(|outputs| !outputs.is_empty())
         .ok_or_else(|| "compiled Granite material manifest has no output files".to_owned())?;
     let mut compiled_outputs_blake3_256 = BTreeMap::new();
     let mut output_identities = BTreeSet::new();
     for output in outputs.values() {
-        let filename = output.as_str()
+        let filename = output
+            .as_str()
             .ok_or_else(|| "compiled Granite output name must be a string".to_owned())?;
         let mut components = Path::new(filename).components();
         let is_simple_filename = matches!(components.next(), Some(Component::Normal(_)))
             && components.next().is_none()
-            && Path::new(filename).file_name().and_then(|name| name.to_str()) == Some(filename);
+            && Path::new(filename)
+                .file_name()
+                .and_then(|name| name.to_str())
+                == Some(filename);
         if !is_simple_filename {
-            return Err(format!("compiled Granite output '{filename}' is not a simple file name"));
+            return Err(format!(
+                "compiled Granite output '{filename}' is not a simple file name"
+            ));
         }
         if !output_identities.insert(filename.to_ascii_lowercase()) {
-            return Err(format!("compiled Granite manifest aliases output file '{filename}'"));
+            return Err(format!(
+                "compiled Granite manifest aliases output file '{filename}'"
+            ));
         }
         let relative = format!("textures/compiled/granite/{filename}");
-        let bytes = read_relative(assets_root, &relative, &format!("compiled Granite output '{filename}'"))?;
+        let bytes = read_relative(
+            assets_root,
+            &relative,
+            &format!("compiled Granite output '{filename}'"),
+        )?;
         compiled_outputs_blake3_256.insert(filename.to_owned(), blake3_digest_hex(&bytes));
     }
 
@@ -398,7 +456,8 @@ pub fn granite_render_acceptance_expectation(
     )?;
     let renderer = VoxelRenderAcceptanceRenderer {
         contract_id: "physics_sandbox:granite_pbr_offscreen_v1".to_owned(),
-        test_name: "candidate_production_pbr_materials_render_offscreen_with_compiled_textures".to_owned(),
+        test_name: "candidate_production_pbr_materials_render_offscreen_with_compiled_textures"
+            .to_owned(),
         test_source_blake3_256: blake3_digest_hex(&renderer_source_bytes),
         bevy_version: "0.20.1".to_owned(),
         target_width: 512,
@@ -471,8 +530,14 @@ pub fn verify_render_acceptance_receipt(
         || receipt.candidate_block_id != expected_candidate_block_id
         || receipt.canonical_state_keys.is_empty()
         || receipt.canonical_state_keys.as_slice() != expected_canonical_state_keys
-        || receipt.canonical_state_keys.iter().any(|state| state.trim().is_empty())
-        || receipt.canonical_state_keys.windows(2).any(|pair| pair[0] >= pair[1])
+        || receipt
+            .canonical_state_keys
+            .iter()
+            .any(|state| state.trim().is_empty())
+        || receipt
+            .canonical_state_keys
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
     {
         return Err("render acceptance receipt candidate or canonical state coverage is stale, empty or non-canonical".to_owned());
     }
@@ -482,20 +547,43 @@ pub fn verify_render_acceptance_receipt(
 
     let fingerprints = &receipt.fingerprints;
     for (name, value) in [
-        ("catalogue_candidate_blake3_256", fingerprints.catalogue_candidate_blake3_256.as_str()),
-        ("model_dependency_closure_blake3_256", fingerprints.model_dependency_closure_blake3_256.as_str()),
-        ("material_definition_blake3_256", fingerprints.material_definition_blake3_256.as_str()),
-        ("compiled_manifest_blake3_256", fingerprints.compiled_manifest_blake3_256.as_str()),
-        ("renderer_contract_blake3_256", fingerprints.renderer_contract_blake3_256.as_str()),
+        (
+            "catalogue_candidate_blake3_256",
+            fingerprints.catalogue_candidate_blake3_256.as_str(),
+        ),
+        (
+            "model_dependency_closure_blake3_256",
+            fingerprints.model_dependency_closure_blake3_256.as_str(),
+        ),
+        (
+            "material_definition_blake3_256",
+            fingerprints.material_definition_blake3_256.as_str(),
+        ),
+        (
+            "compiled_manifest_blake3_256",
+            fingerprints.compiled_manifest_blake3_256.as_str(),
+        ),
+        (
+            "renderer_contract_blake3_256",
+            fingerprints.renderer_contract_blake3_256.as_str(),
+        ),
     ] {
         validate_digest_hex(value, name)?;
     }
     if fingerprints.compiled_outputs_blake3_256.is_empty() {
-        return Err("render acceptance receipt has no compiled material output fingerprints".to_owned());
+        return Err(
+            "render acceptance receipt has no compiled material output fingerprints".to_owned(),
+        );
     }
     for (path, digest) in &fingerprints.compiled_outputs_blake3_256 {
-        if path.is_empty() || path.chars().any(|character| character == '/' || character == '\\') {
-            return Err(format!("render acceptance receipt has an unsafe compiled output key '{path}'"));
+        if path.is_empty()
+            || path
+                .chars()
+                .any(|character| character == '/' || character == '\\')
+        {
+            return Err(format!(
+                "render acceptance receipt has an unsafe compiled output key '{path}'"
+            ));
         }
         validate_digest_hex(digest, &format!("compiled output {path}"))?;
     }
@@ -527,7 +615,9 @@ pub fn verify_render_acceptance_receipt(
         return Err("render acceptance renderer contract contains invalid dimensions, sampling, span, thresholds or views".to_owned());
     }
     if fingerprint_serializable(renderer)? != fingerprints.renderer_contract_blake3_256 {
-        return Err("renderer contract fingerprint does not match the receipt renderer settings".to_owned());
+        return Err(
+            "renderer contract fingerprint does not match the receipt renderer settings".to_owned(),
+        );
     }
 
     if receipt.adapter.name.trim().is_empty() || receipt.adapter.backend.trim().is_empty() {
@@ -555,7 +645,10 @@ pub fn verify_render_acceptance_receipt(
             || view.candidate_crop[2] == 0
             || view.candidate_crop[3] == 0
         {
-            return Err(format!("render acceptance view '{}' has invalid identity, camera or crop geometry", view.view_id));
+            return Err(format!(
+                "render acceptance view '{}' has invalid identity, camera or crop geometry",
+                view.view_id
+            ));
         }
         let crop_right = view.candidate_crop[0]
             .checked_add(view.candidate_crop[2])
@@ -564,24 +657,39 @@ pub fn verify_render_acceptance_receipt(
             .checked_add(view.candidate_crop[3])
             .ok_or_else(|| format!("render acceptance view '{}' crop Y overflows", view.view_id))?;
         if crop_right > renderer.target_width || crop_bottom > renderer.target_height {
-            return Err(format!("render acceptance view '{}' crop extends outside the readback image", view.view_id));
+            return Err(format!(
+                "render acceptance view '{}' crop extends outside the readback image",
+                view.view_id
+            ));
         }
         if views.insert(view.view_id.as_str(), view).is_some() {
-            return Err(format!("duplicate render acceptance view id '{}'", view.view_id));
+            return Err(format!(
+                "duplicate render acceptance view id '{}'",
+                view.view_id
+            ));
         }
     }
     if receipt.readbacks.len() != views.len() {
-        return Err("render acceptance receipt must contain exactly one readback per declared view".to_owned());
+        return Err(
+            "render acceptance receipt must contain exactly one readback per declared view"
+                .to_owned(),
+        );
     }
 
     let mut seen_artifact_paths = BTreeSet::new();
     let mut seen_readback_views = BTreeSet::new();
     for readback in &receipt.readbacks {
         let view = views.get(readback.view_id.as_str()).ok_or_else(|| {
-            format!("readback references undeclared render view '{}'", readback.view_id)
+            format!(
+                "readback references undeclared render view '{}'",
+                readback.view_id
+            )
         })?;
         if !seen_readback_views.insert(readback.view_id.as_str()) {
-            return Err(format!("duplicate readback for render view '{}'", readback.view_id));
+            return Err(format!(
+                "duplicate readback for render view '{}'",
+                readback.view_id
+            ));
         }
         if readback.digest_algorithm != VOXEL_RENDER_ACCEPTANCE_DIGEST_ALGORITHM {
             return Err(format!(
@@ -596,14 +704,25 @@ pub fn verify_render_acceptance_receipt(
             || readback.minimum_covered_pixels != renderer.minimum_covered_pixels
             || readback.minimum_unique_colors != renderer.minimum_unique_colors
         {
-            return Err(format!("readback '{}' metadata differs from its renderer contract", readback.relative_path));
+            return Err(format!(
+                "readback '{}' metadata differs from its renderer contract",
+                readback.relative_path
+            ));
         }
         let expected_byte_length = u64::from(readback.width)
             .checked_mul(u64::from(readback.height))
             .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| format!("readback '{}' RGBA byte length overflows", readback.relative_path))?;
+            .ok_or_else(|| {
+                format!(
+                    "readback '{}' RGBA byte length overflows",
+                    readback.relative_path
+                )
+            })?;
         if readback.byte_length != expected_byte_length {
-            return Err(format!("readback '{}' byte length is inconsistent with its RGBA dimensions", readback.relative_path));
+            return Err(format!(
+                "readback '{}' byte length is inconsistent with its RGBA dimensions",
+                readback.relative_path
+            ));
         }
 
         let canonical_artifact =
@@ -611,15 +730,28 @@ pub fn verify_render_acceptance_receipt(
         // Canonicalize identity case-insensitively for the Windows runtime filesystem.
         let artifact_identity = canonical_artifact.to_string_lossy().to_ascii_lowercase();
         if !seen_artifact_paths.insert(artifact_identity) {
-            return Err(format!("readbacks alias the same artifact file '{}'", readback.relative_path));
+            return Err(format!(
+                "readbacks alias the same artifact file '{}'",
+                readback.relative_path
+            ));
         }
-        let bytes = fs::read(&canonical_artifact)
-            .map_err(|error| format!("could not read render readback '{}': {error}", readback.relative_path))?;
+        let bytes = fs::read(&canonical_artifact).map_err(|error| {
+            format!(
+                "could not read render readback '{}': {error}",
+                readback.relative_path
+            )
+        })?;
         if bytes.len() as u64 != readback.byte_length {
-            return Err(format!("readback '{}' persisted byte length does not match the receipt", readback.relative_path));
+            return Err(format!(
+                "readback '{}' persisted byte length does not match the receipt",
+                readback.relative_path
+            ));
         }
         if blake3_digest_hex(&bytes) != readback.digest_hex {
-            return Err(format!("readback '{}' BLAKE3-256 digest does not match its content", readback.relative_path));
+            return Err(format!(
+                "readback '{}' BLAKE3-256 digest does not match its content",
+                readback.relative_path
+            ));
         }
 
         let background: [u8; 4] = bytes[..4]
@@ -635,16 +767,28 @@ pub fn verify_render_acceptance_receipt(
                     .try_into()
                     .expect("crop bounds and RGBA byte length were validated");
                 unique_colors.insert(pixel);
-                covered_pixels += if pixel != background && pixel[3] != 0 { 1 } else { 0 };
+                covered_pixels += if pixel != background && pixel[3] != 0 {
+                    1
+                } else {
+                    0
+                };
             }
         }
-        if covered_pixels != readback.covered_pixels || unique_colors.len() as u64 != readback.unique_colors {
-            return Err(format!("readback '{}' pixel metrics do not match the stored crop", readback.relative_path));
+        if covered_pixels != readback.covered_pixels
+            || unique_colors.len() as u64 != readback.unique_colors
+        {
+            return Err(format!(
+                "readback '{}' pixel metrics do not match the stored crop",
+                readback.relative_path
+            ));
         }
         if covered_pixels < readback.minimum_covered_pixels
             || (unique_colors.len() as u64) < readback.minimum_unique_colors
         {
-            return Err(format!("readback '{}' does not meet its recorded candidate crop thresholds", readback.relative_path));
+            return Err(format!(
+                "readback '{}' does not meet its recorded candidate crop thresholds",
+                readback.relative_path
+            ));
         }
     }
     Ok(())
@@ -659,10 +803,13 @@ pub fn load_verified_render_acceptance_receipt(
     expected_fingerprints: &VoxelRenderAcceptanceFingerprints,
 ) -> Result<VoxelRenderAcceptanceReceipt, String> {
     let path = resolve_safe_relative_artifact(project_root, receipt_relative_path)?;
-    let bytes = std::fs::read(&path)
-        .map_err(|error| format!("could not read render acceptance receipt '{receipt_relative_path}': {error}"))?;
-    let receipt: VoxelRenderAcceptanceReceipt = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("render acceptance receipt '{receipt_relative_path}' is invalid: {error}"))?;
+    let bytes = std::fs::read(&path).map_err(|error| {
+        format!("could not read render acceptance receipt '{receipt_relative_path}': {error}")
+    })?;
+    let receipt: VoxelRenderAcceptanceReceipt =
+        serde_json::from_slice(&bytes).map_err(|error| {
+            format!("render acceptance receipt '{receipt_relative_path}' is invalid: {error}")
+        })?;
     verify_render_acceptance_receipt(
         &receipt,
         project_root,
@@ -703,10 +850,16 @@ pub fn load_current_granite_render_acceptance_receipt(
 ) -> Result<VoxelRenderAcceptanceReceipt, String> {
     let path = resolve_safe_relative_artifact(project_root, receipt_relative_path)?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        format!("could not read Granite render acceptance receipt '{receipt_relative_path}': {error}")
+        format!(
+            "could not read Granite render acceptance receipt '{receipt_relative_path}': {error}"
+        )
     })?;
-    let receipt: VoxelRenderAcceptanceReceipt = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Granite render acceptance receipt '{receipt_relative_path}' is invalid: {error}"))?;
+    let receipt: VoxelRenderAcceptanceReceipt =
+        serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "Granite render acceptance receipt '{receipt_relative_path}' is invalid: {error}"
+            )
+        })?;
     verify_granite_render_acceptance_receipt(
         &receipt,
         project_root,
@@ -728,8 +881,10 @@ pub fn build_current_granite_render_acceptance_evidence_record(
     let receipt_bytes = std::fs::read(&receipt_path).map_err(|error| {
         format!("could not read Granite capture receipt '{receipt_relative_path}': {error}")
     })?;
-    let receipt: VoxelRenderAcceptanceReceipt = serde_json::from_slice(&receipt_bytes)
-        .map_err(|error| format!("Granite capture receipt '{receipt_relative_path}' is invalid: {error}"))?;
+    let receipt: VoxelRenderAcceptanceReceipt =
+        serde_json::from_slice(&receipt_bytes).map_err(|error| {
+            format!("Granite capture receipt '{receipt_relative_path}' is invalid: {error}")
+        })?;
     verify_granite_render_acceptance_receipt(
         &receipt,
         project_root,
@@ -737,26 +892,38 @@ pub fn build_current_granite_render_acceptance_evidence_record(
         catalogue_source,
     )?;
 
-    let readbacks = receipt.readbacks.iter().map(|readback| {
-        let view = receipt.renderer.views.iter()
-            .find(|view| view.view_id == readback.view_id)
-            .ok_or_else(|| format!("capture receipt readback '{}' has no declared view", readback.view_id))?;
-        Ok(VoxelRenderAcceptanceEvidenceReadback {
-            view_id: readback.view_id.clone(),
-            canonical_state_keys: receipt.canonical_state_keys.clone(),
-            candidate_crop: view.candidate_crop,
-            width: readback.width,
-            height: readback.height,
-            pixel_format: readback.pixel_format.clone(),
-            byte_length: readback.byte_length,
-            digest_algorithm: readback.digest_algorithm.clone(),
-            digest_hex: readback.digest_hex.clone(),
-            covered_pixels: readback.covered_pixels,
-            unique_colors: readback.unique_colors,
-            minimum_covered_pixels: readback.minimum_covered_pixels,
-            minimum_unique_colors: readback.minimum_unique_colors,
+    let readbacks = receipt
+        .readbacks
+        .iter()
+        .map(|readback| {
+            let view = receipt
+                .renderer
+                .views
+                .iter()
+                .find(|view| view.view_id == readback.view_id)
+                .ok_or_else(|| {
+                    format!(
+                        "capture receipt readback '{}' has no declared view",
+                        readback.view_id
+                    )
+                })?;
+            Ok(VoxelRenderAcceptanceEvidenceReadback {
+                view_id: readback.view_id.clone(),
+                canonical_state_keys: receipt.canonical_state_keys.clone(),
+                candidate_crop: view.candidate_crop,
+                width: readback.width,
+                height: readback.height,
+                pixel_format: readback.pixel_format.clone(),
+                byte_length: readback.byte_length,
+                digest_algorithm: readback.digest_algorithm.clone(),
+                digest_hex: readback.digest_hex.clone(),
+                covered_pixels: readback.covered_pixels,
+                unique_colors: readback.unique_colors,
+                minimum_covered_pixels: readback.minimum_covered_pixels,
+                minimum_unique_colors: readback.minimum_unique_colors,
+            })
         })
-    }).collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
 
     Ok(VoxelRenderAcceptanceEvidenceRecord {
         schema_version: VOXEL_RENDER_ACCEPTANCE_EVIDENCE_RECORD_SCHEMA_VERSION,
@@ -798,14 +965,18 @@ pub fn verify_current_granite_render_acceptance_evidence_record(
         || record.fingerprints != expectation.fingerprints
         || record.renderer != expectation.renderer
     {
-        return Err("Granite render evidence record fingerprints or renderer contract are stale".to_owned());
+        return Err(
+            "Granite render evidence record fingerprints or renderer contract are stale".to_owned(),
+        );
     }
     validate_digest_hex(
         &record.capture_receipt_blake3_256,
         "capture receipt BLAKE3-256",
     )?;
     if record.adapter.name.trim().is_empty() || record.adapter.backend.trim().is_empty() {
-        return Err("Granite render evidence record has no GPU adapter/backend identity".to_owned());
+        return Err(
+            "Granite render evidence record has no GPU adapter/backend identity".to_owned(),
+        );
     }
     if record.pipeline.visible_material_instances < 4
         || record.pipeline.visible_prepared_materials < 4
@@ -815,7 +986,10 @@ pub fn verify_current_granite_render_acceptance_evidence_record(
         || record.pipeline.queued_pipelines != 0
         || record.pipeline.creating_pipelines != 0
     {
-        return Err("Granite render evidence record has incomplete or failed material pipeline diagnostics".to_owned());
+        return Err(
+            "Granite render evidence record has incomplete or failed material pipeline diagnostics"
+                .to_owned(),
+        );
     }
     if record.readbacks.len() != expectation.renderer.views.len() {
         return Err("Granite render evidence record must contain exactly one summary for every required view".to_owned());
@@ -824,11 +998,22 @@ pub fn verify_current_granite_render_acceptance_evidence_record(
     let mut seen_views = std::collections::BTreeSet::new();
     for readback in &record.readbacks {
         if !seen_views.insert(readback.view_id.as_str()) {
-            return Err(format!("duplicate Granite render evidence view '{}'", readback.view_id));
+            return Err(format!(
+                "duplicate Granite render evidence view '{}'",
+                readback.view_id
+            ));
         }
-        let view = expectation.renderer.views.iter()
+        let view = expectation
+            .renderer
+            .views
+            .iter()
             .find(|view| view.view_id == readback.view_id)
-            .ok_or_else(|| format!("Granite render evidence contains unexpected view '{}'", readback.view_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "Granite render evidence contains unexpected view '{}'",
+                    readback.view_id
+                )
+            })?;
         if readback.candidate_crop != view.candidate_crop
             || readback.width != expectation.renderer.target_width
             || readback.height != expectation.renderer.target_height
@@ -837,20 +1022,32 @@ pub fn verify_current_granite_render_acceptance_evidence_record(
             || readback.minimum_covered_pixels != expectation.renderer.minimum_covered_pixels
             || readback.minimum_unique_colors != expectation.renderer.minimum_unique_colors
         {
-            return Err(format!("Granite render evidence view '{}' differs from the current renderer contract", readback.view_id));
+            return Err(format!(
+                "Granite render evidence view '{}' differs from the current renderer contract",
+                readback.view_id
+            ));
         }
-        validate_digest_hex(&readback.digest_hex, &format!("Granite {} readback digest", readback.view_id))?;
+        validate_digest_hex(
+            &readback.digest_hex,
+            &format!("Granite {} readback digest", readback.view_id),
+        )?;
         let expected_byte_length = u64::from(readback.width)
             .checked_mul(u64::from(readback.height))
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or_else(|| format!("Granite '{}' RGBA byte length overflows", readback.view_id))?;
         if readback.byte_length != expected_byte_length {
-            return Err(format!("Granite '{}' readback byte length differs from its RGBA dimensions", readback.view_id));
+            return Err(format!(
+                "Granite '{}' readback byte length differs from its RGBA dimensions",
+                readback.view_id
+            ));
         }
         if readback.covered_pixels < readback.minimum_covered_pixels
             || readback.unique_colors < readback.minimum_unique_colors
         {
-            return Err(format!("Granite '{}' crop metrics are below the verified thresholds", readback.view_id));
+            return Err(format!(
+                "Granite '{}' crop metrics are below the verified thresholds",
+                readback.view_id
+            ));
         }
     }
     Ok(())
@@ -868,8 +1065,10 @@ pub fn load_current_granite_render_acceptance_evidence_record(
     let bytes = std::fs::read(&path).map_err(|error| {
         format!("could not read Granite render evidence record '{record_relative_path}': {error}")
     })?;
-    let record: VoxelRenderAcceptanceEvidenceRecord = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Granite render evidence record '{record_relative_path}' is invalid: {error}"))?;
+    let record: VoxelRenderAcceptanceEvidenceRecord =
+        serde_json::from_slice(&bytes).map_err(|error| {
+            format!("Granite render evidence record '{record_relative_path}' is invalid: {error}")
+        })?;
     verify_current_granite_render_acceptance_evidence_record(
         &record,
         project_root,
@@ -913,9 +1112,11 @@ pub fn verify_current_render_acceptance_evidence_record(
         .and_then(serde_json::Value::as_array)
         .filter(|range| range.len() == 2)
         .ok_or_else(|| format!("{candidate_block_id} canonical state range is missing"))?;
-    let minimum_state = state_range[0].as_u64()
+    let minimum_state = state_range[0]
+        .as_u64()
         .ok_or_else(|| format!("{candidate_block_id} canonical minimum state ID is invalid"))?;
-    let maximum_state = state_range[1].as_u64()
+    let maximum_state = state_range[1]
+        .as_u64()
         .ok_or_else(|| format!("{candidate_block_id} canonical maximum state ID is invalid"))?;
     let expected_state_count = maximum_state
         .checked_sub(minimum_state)
@@ -928,24 +1129,38 @@ pub fn verify_current_render_acceptance_evidence_record(
         .ok_or_else(|| format!("{candidate_block_id} canonical property domains are missing"))?;
     let mut allowed_values = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
     for (name, property) in property_domains {
-        let values = property.get("allowed_values")
+        let values = property
+            .get("allowed_values")
             .and_then(serde_json::Value::as_array)
             .filter(|values| !values.is_empty())
-            .ok_or_else(|| format!("{candidate_block_id} canonical property '{name}' has no values"))?;
-        let values = values.iter()
-            .map(|value| value.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{candidate_block_id} canonical property '{name}' has a non-string value")))
+            .ok_or_else(|| {
+                format!("{candidate_block_id} canonical property '{name}' has no values")
+            })?;
+        let values = values
+            .iter()
+            .map(|value| {
+                value.as_str().map(str::to_owned).ok_or_else(|| {
+                    format!(
+                        "{candidate_block_id} canonical property '{name}' has a non-string value"
+                    )
+                })
+            })
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         if values.len() != property["allowed_values"].as_array().map_or(0, Vec::len) {
-            return Err(format!("{candidate_block_id} canonical property '{name}' repeats an allowed value"));
+            return Err(format!(
+                "{candidate_block_id} canonical property '{name}' repeats an allowed value"
+            ));
         }
         allowed_values.insert(name.clone(), values);
     }
-    let domain_cardinality = allowed_values.values().try_fold(1_u64, |count, values| {
-        count.checked_mul(values.len() as u64)
-    }).ok_or_else(|| format!("{candidate_block_id} canonical state cardinality overflows"))?;
-    if expected_state_count == 0 || domain_cardinality != expected_state_count as u64
+    let domain_cardinality = allowed_values
+        .values()
+        .try_fold(1_u64, |count, values| {
+            count.checked_mul(values.len() as u64)
+        })
+        .ok_or_else(|| format!("{candidate_block_id} canonical state cardinality overflows"))?;
+    if expected_state_count == 0
+        || domain_cardinality != expected_state_count as u64
         || record.canonical_state_keys.len() != expected_state_count
     {
         return Err(format!(
@@ -956,7 +1171,9 @@ pub fn verify_current_render_acceptance_evidence_record(
     for key in &record.canonical_state_keys {
         let values = if allowed_values.is_empty() {
             if key != candidate_block_id {
-                return Err(format!("render evidence contains non-canonical property-free state '{key}'"));
+                return Err(format!(
+                    "render evidence contains non-canonical property-free state '{key}'"
+                ));
             }
             BTreeMap::new()
         } else {
@@ -964,32 +1181,46 @@ pub fn verify_current_render_acceptance_evidence_record(
                 .strip_prefix(candidate_block_id)
                 .and_then(|suffix| suffix.strip_prefix('['))
                 .and_then(|suffix| suffix.strip_suffix(']'))
-                .ok_or_else(|| format!("render evidence state key '{key}' has an invalid block/state identity"))?;
+                .ok_or_else(|| {
+                    format!("render evidence state key '{key}' has an invalid block/state identity")
+                })?;
             let mut properties = BTreeMap::new();
             let mut previous_name: Option<&str> = None;
             for property in properties_text.split(',') {
-                let (name, value) = property.split_once('=')
-                    .ok_or_else(|| format!("render evidence state key '{key}' has a malformed property"))?;
-                if name.is_empty() || value.is_empty()
+                let (name, value) = property.split_once('=').ok_or_else(|| {
+                    format!("render evidence state key '{key}' has a malformed property")
+                })?;
+                if name.is_empty()
+                    || value.is_empty()
                     || previous_name.is_some_and(|previous| previous >= name)
-                    || properties.insert(name.to_owned(), value.to_owned()).is_some()
+                    || properties
+                        .insert(name.to_owned(), value.to_owned())
+                        .is_some()
                 {
-                    return Err(format!("render evidence state key '{key}' has duplicate or non-canonical properties"));
+                    return Err(format!(
+                        "render evidence state key '{key}' has duplicate or non-canonical properties"
+                    ));
                 }
                 previous_name = Some(name);
             }
             if properties.len() != allowed_values.len()
                 || properties.iter().any(|(name, value)| {
-                    !allowed_values.get(name).is_some_and(|values| values.contains(value))
+                    !allowed_values
+                        .get(name)
+                        .is_some_and(|values| values.contains(value))
                 })
             {
-                return Err(format!("render evidence state key '{key}' is outside the canonical property domain"));
+                return Err(format!(
+                    "render evidence state key '{key}' is outside the canonical property domain"
+                ));
             }
             properties
         };
         let combination = values.into_iter().collect::<Vec<_>>();
         if !seen_combinations.insert(combination) {
-            return Err(format!("render evidence repeats a canonical state combination for {candidate_block_id}"));
+            return Err(format!(
+                "render evidence repeats a canonical state combination for {candidate_block_id}"
+            ));
         }
     }
 
@@ -1012,10 +1243,11 @@ pub fn verify_current_render_acceptance_evidence_record(
     }
 
     if material_handle.trim().is_empty()
-        || material_handle != std::path::Path::new(material_handle)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
+        || material_handle
+            != std::path::Path::new(material_handle)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
         || material_handle.contains('/')
         || material_handle.contains('\\')
         || matches!(material_handle, "." | "..")
@@ -1024,8 +1256,7 @@ pub fn verify_current_render_acceptance_evidence_record(
             "render evidence candidate {candidate_block_id} has an unsafe material handle"
         ));
     }
-    let material_config_path =
-        resolve_safe_relative_artifact(data_root, "blocks.json")?;
+    let material_config_path = resolve_safe_relative_artifact(data_root, "blocks.json")?;
     let material_config_bytes = std::fs::read(&material_config_path)
         .map_err(|error| format!("could not read project material configuration: {error}"))?;
     let material_config: serde_json::Value = serde_json::from_slice(&material_config_bytes)
@@ -1035,7 +1266,9 @@ pub fn verify_current_render_acceptance_evidence_record(
         .and_then(|blocks| blocks.get(material_handle))
         .filter(|value| value.is_object())
         .ok_or_else(|| {
-            format!("render evidence candidate {candidate_block_id} has no material '{material_handle}'")
+            format!(
+                "render evidence candidate {candidate_block_id} has no material '{material_handle}'"
+            )
         })?;
     if fingerprint_serializable(material)? != record.fingerprints.material_definition_blake3_256 {
         return Err(format!(
@@ -1045,28 +1278,36 @@ pub fn verify_current_render_acceptance_evidence_record(
 
     let manifest_relative = format!("textures/compiled/{material_handle}/manifest.json");
     let manifest_path = resolve_safe_relative_artifact(assets_root, &manifest_relative)?;
-    let manifest_bytes = std::fs::read(&manifest_path)
-        .map_err(|error| format!("could not read compiled material manifest '{manifest_relative}': {error}"))?;
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|error| {
+        format!("could not read compiled material manifest '{manifest_relative}': {error}")
+    })?;
     if blake3_digest_hex(&manifest_bytes) != record.fingerprints.compiled_manifest_blake3_256 {
         return Err(format!(
             "render evidence compiled manifest for {candidate_block_id} is stale"
         ));
     }
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
-        .map_err(|error| format!("compiled material manifest '{manifest_relative}' is invalid: {error}"))?;
-    let outputs = manifest.get("outputs")
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
+        format!("compiled material manifest '{manifest_relative}' is invalid: {error}")
+    })?;
+    let outputs = manifest
+        .get("outputs")
         .and_then(serde_json::Value::as_object)
         .filter(|outputs| !outputs.is_empty())
-        .ok_or_else(|| format!("compiled material manifest '{manifest_relative}' has no outputs"))?;
+        .ok_or_else(|| {
+            format!("compiled material manifest '{manifest_relative}' has no outputs")
+        })?;
     let mut current_outputs = BTreeMap::new();
     let mut seen_output_names = std::collections::BTreeSet::new();
     for output in outputs.values() {
-        let filename = output.as_str()
-            .ok_or_else(|| format!("compiled material '{material_handle}' has a non-string output path"))?;
+        let filename = output.as_str().ok_or_else(|| {
+            format!("compiled material '{material_handle}' has a non-string output path")
+        })?;
         let mut components = std::path::Path::new(filename).components();
         if !matches!(components.next(), Some(std::path::Component::Normal(_)))
             || components.next().is_some()
-            || std::path::Path::new(filename).file_name().and_then(|name| name.to_str())
+            || std::path::Path::new(filename)
+                .file_name()
+                .and_then(|name| name.to_str())
                 != Some(filename)
             || !seen_output_names.insert(filename.to_ascii_lowercase())
         {
@@ -1076,8 +1317,9 @@ pub fn verify_current_render_acceptance_evidence_record(
         }
         let relative = format!("textures/compiled/{material_handle}/{filename}");
         let output_path = resolve_safe_relative_artifact(assets_root, &relative)?;
-        let bytes = std::fs::read(&output_path)
-            .map_err(|error| format!("could not read compiled material output '{relative}': {error}"))?;
+        let bytes = std::fs::read(&output_path).map_err(|error| {
+            format!("could not read compiled material output '{relative}': {error}")
+        })?;
         current_outputs.insert(filename.to_owned(), blake3_digest_hex(&bytes));
     }
     if current_outputs != record.fingerprints.compiled_outputs_blake3_256 {
@@ -1155,16 +1397,23 @@ pub fn verify_current_render_acceptance_evidence_record(
                 readback.view_id
             ));
         }
-        let view = record.renderer.views.iter()
+        let view = record
+            .renderer
+            .views
+            .iter()
             .find(|view| view.view_id == readback.view_id)
-            .ok_or_else(|| format!(
-                "render evidence record for {candidate_block_id} has unexpected view '{}'",
-                readback.view_id
-            ))?;
+            .ok_or_else(|| {
+                format!(
+                    "render evidence record for {candidate_block_id} has unexpected view '{}'",
+                    readback.view_id
+                )
+            })?;
         let [crop_x, crop_y, crop_width, crop_height] = view.candidate_crop;
-        let crop_right = crop_x.checked_add(crop_width)
+        let crop_right = crop_x
+            .checked_add(crop_width)
             .ok_or_else(|| format!("render evidence view '{}' crop overflows", readback.view_id))?;
-        let crop_bottom = crop_y.checked_add(crop_height)
+        let crop_bottom = crop_y
+            .checked_add(crop_height)
             .ok_or_else(|| format!("render evidence view '{}' crop overflows", readback.view_id))?;
         let crop_area = u64::from(crop_width) * u64::from(crop_height);
         if readback.canonical_state_keys != record.canonical_state_keys
@@ -1196,7 +1445,12 @@ pub fn verify_current_render_acceptance_evidence_record(
         let expected_byte_length = u64::from(readback.width)
             .checked_mul(u64::from(readback.height))
             .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| format!("render evidence view '{}' byte length overflows", readback.view_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "render evidence view '{}' byte length overflows",
+                    readback.view_id
+                )
+            })?;
         if readback.byte_length != expected_byte_length {
             return Err(format!(
                 "render evidence readback '{}' byte length differs from RGBA dimensions",
@@ -1230,9 +1484,8 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
     )?;
     let index_bytes = std::fs::read(&index_path)
         .map_err(|error| format!("could not read render acceptance evidence index: {error}"))?;
-    let index: VoxelRenderAcceptanceEvidenceIndex =
-        serde_json::from_slice(&index_bytes)
-            .map_err(|error| format!("render acceptance evidence index is invalid: {error}"))?;
+    let index: VoxelRenderAcceptanceEvidenceIndex = serde_json::from_slice(&index_bytes)
+        .map_err(|error| format!("render acceptance evidence index is invalid: {error}"))?;
     if index.schema_version != VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_SCHEMA_VERSION {
         return Err(format!(
             "unsupported render acceptance evidence index schema {}; expected {}",
@@ -1244,8 +1497,10 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
     let mut seen_paths = std::collections::BTreeSet::new();
     let mut selected = None;
     for entry in &index.records {
-        let candidate_id = super::id::NamespacedId::parse(&entry.candidate_block_id)
-            .map_err(|error| format!("render acceptance evidence index has an invalid candidate ID: {error}"))?;
+        let candidate_id =
+            super::id::NamespacedId::parse(&entry.candidate_block_id).map_err(|error| {
+                format!("render acceptance evidence index has an invalid candidate ID: {error}")
+            })?;
         if candidate_id.to_string() != entry.candidate_block_id {
             return Err(format!(
                 "render acceptance evidence index candidate ID '{}' is not canonical",
@@ -1256,7 +1511,9 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
         if !seen_candidates.insert(entry.candidate_block_id.as_str())
             || !seen_paths.insert(normalized_path)
         {
-            return Err("render acceptance evidence index contains duplicate identities/paths".to_owned());
+            return Err(
+                "render acceptance evidence index contains duplicate identities/paths".to_owned(),
+            );
         }
         if std::path::Path::new(&entry.record_relative_path)
             .components()
@@ -1271,7 +1528,9 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
             &entry.record_blake3_256,
             "render acceptance evidence index record BLAKE3-256",
         )?;
-        if !entry.record_relative_path.starts_with("voxel_render_acceptance/")
+        if !entry
+            .record_relative_path
+            .starts_with("voxel_render_acceptance/")
             || entry.record_relative_path == VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_RELATIVE_PATH
         {
             return Err(format!(
@@ -1283,16 +1542,20 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
             selected = Some(entry);
         }
     }
-    let selected = selected.ok_or_else(|| format!(
-        "no reviewed render acceptance evidence index entry exists for {candidate_block_id}"
-    ))?;
-    if !selected.record_blake3_256.eq_ignore_ascii_case(expected_record_blake3_256) {
+    let selected = selected.ok_or_else(|| {
+        format!(
+            "no reviewed render acceptance evidence index entry exists for {candidate_block_id}"
+        )
+    })?;
+    if !selected
+        .record_blake3_256
+        .eq_ignore_ascii_case(expected_record_blake3_256)
+    {
         return Err(format!(
             "render acceptance evidence index digest for {candidate_block_id} differs from catalogue-pinned digest"
         ));
     }
-    let record_path =
-        resolve_safe_relative_artifact(data_root, &selected.record_relative_path)?;
+    let record_path = resolve_safe_relative_artifact(data_root, &selected.record_relative_path)?;
     let record_bytes = std::fs::read(&record_path)
         .map_err(|error| format!("could not read indexed render evidence record: {error}"))?;
     if !blake3_digest_hex(&record_bytes).eq_ignore_ascii_case(expected_record_blake3_256) {
@@ -1300,9 +1563,10 @@ pub fn load_current_indexed_render_acceptance_evidence_record(
             "indexed render evidence record bytes for {candidate_block_id} differ from catalogue-pinned digest"
         ));
     }
-    let record: VoxelRenderAcceptanceEvidenceRecord =
-        serde_json::from_slice(&record_bytes)
-            .map_err(|error| format!("indexed render evidence record for {candidate_block_id} is invalid: {error}"))?;
+    let record: VoxelRenderAcceptanceEvidenceRecord = serde_json::from_slice(&record_bytes)
+        .map_err(|error| {
+            format!("indexed render evidence record for {candidate_block_id} is invalid: {error}")
+        })?;
     verify_current_render_acceptance_evidence_record(
         &record,
         project_root,
@@ -1326,7 +1590,9 @@ fn resolve_safe_relative_artifact(
 
     let relative = std::path::Path::new(relative_path);
     if relative.as_os_str().is_empty() || relative.is_absolute() {
-        return Err(format!("evidence path '{relative_path}' must be a non-empty relative path"));
+        return Err(format!(
+            "evidence path '{relative_path}' must be a non-empty relative path"
+        ));
     }
     let canonical_root = std::fs::canonicalize(project_root)
         .map_err(|error| format!("could not resolve evidence root: {error}"))?;
@@ -1334,21 +1600,32 @@ fn resolve_safe_relative_artifact(
     for component in relative.components() {
         match component {
             Component::Normal(part) => candidate.push(part),
-            _ => return Err(format!("evidence path '{relative_path}' contains a non-normal path component")),
+            _ => {
+                return Err(format!(
+                    "evidence path '{relative_path}' contains a non-normal path component"
+                ));
+            }
         }
-        let metadata = std::fs::symlink_metadata(&candidate)
-            .map_err(|error| format!("could not inspect evidence path '{relative_path}': {error}"))?;
+        let metadata = std::fs::symlink_metadata(&candidate).map_err(|error| {
+            format!("could not inspect evidence path '{relative_path}': {error}")
+        })?;
         if metadata.file_type().is_symlink() {
-            return Err(format!("evidence path '{relative_path}' traverses a symbolic link"));
+            return Err(format!(
+                "evidence path '{relative_path}' traverses a symbolic link"
+            ));
         }
     }
     let canonical_candidate = std::fs::canonicalize(&candidate)
         .map_err(|error| format!("could not resolve evidence file '{relative_path}': {error}"))?;
     if !canonical_candidate.starts_with(&canonical_root) {
-        return Err(format!("evidence file '{relative_path}' resolves outside the project root"));
+        return Err(format!(
+            "evidence file '{relative_path}' resolves outside the project root"
+        ));
     }
     if !canonical_candidate.is_file() {
-        return Err(format!("evidence path '{relative_path}' is not a regular file"));
+        return Err(format!(
+            "evidence path '{relative_path}' is not a regular file"
+        ));
     }
     Ok(canonical_candidate)
 }
@@ -1412,12 +1689,21 @@ mod tests {
             }]
         });
         let catalogue_source = serde_json::to_vec(&catalogue).unwrap();
-        fs::write(root.join("data/voxel_block_catalogue.json"), &catalogue_source).unwrap();
-        fs::write(root.join("data/blocks.json"), br#"{"blocks":{"granite":{"albedo":"granite.png"}}}"#).unwrap();
+        fs::write(
+            root.join("data/voxel_block_catalogue.json"),
+            &catalogue_source,
+        )
+        .unwrap();
+        fs::write(
+            root.join("data/blocks.json"),
+            br#"{"blocks":{"granite":{"albedo":"granite.png"}}}"#,
+        )
+        .unwrap();
         fs::write(
             assets_root.join("textures/compiled/granite/manifest.json"),
             br#"{"outputs":{"albedo":"granite.ktx2"}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         fs::write(
             assets_root.join("textures/compiled/granite/granite.ktx2"),
             b"compiled-granite-fixture",
@@ -1437,8 +1723,9 @@ mod tests {
         use std::fs;
 
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
-        let expectation = granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
-            .expect("fixture inputs should produce current expectations");
+        let expectation =
+            granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
+                .expect("fixture inputs should produce current expectations");
         let catalogue: serde_json::Value = serde_json::from_slice(&catalogue_source).unwrap();
         let entry = &catalogue["entries"][0];
         let candidate_descriptor = serde_json::json!({
@@ -1465,11 +1752,13 @@ mod tests {
         fs::copy(
             root.join("assets/textures/compiled/granite/manifest.json"),
             compiled_material_directory.join("manifest.json"),
-        ).unwrap();
+        )
+        .unwrap();
         fs::copy(
             root.join("assets/textures/compiled/granite/granite.ktx2"),
             compiled_material_directory.join("granite.ktx2"),
-        ).unwrap();
+        )
+        .unwrap();
         let record_relative_path = "voxel_render_acceptance/minecraft_granite.json";
 
         let mut record = VoxelRenderAcceptanceEvidenceRecord {
@@ -1498,8 +1787,11 @@ mod tests {
                 creating_pipelines: 0,
             },
             capture_receipt_blake3_256: "b".repeat(64),
-            readbacks: expectation.renderer.views.iter().map(|view| {
-                VoxelRenderAcceptanceEvidenceReadback {
+            readbacks: expectation
+                .renderer
+                .views
+                .iter()
+                .map(|view| VoxelRenderAcceptanceEvidenceReadback {
                     view_id: view.view_id.clone(),
                     canonical_state_keys: expectation.canonical_state_keys.clone(),
                     candidate_crop: view.candidate_crop,
@@ -1507,15 +1799,16 @@ mod tests {
                     height: expectation.renderer.target_height,
                     pixel_format: expectation.renderer.pixel_format.clone(),
                     byte_length: u64::from(expectation.renderer.target_width)
-                        * u64::from(expectation.renderer.target_height) * 4,
+                        * u64::from(expectation.renderer.target_height)
+                        * 4,
                     digest_algorithm: VOXEL_RENDER_ACCEPTANCE_DIGEST_ALGORITHM.to_owned(),
                     digest_hex: "a".repeat(64),
                     covered_pixels: 576,
                     unique_colors: 9,
                     minimum_covered_pixels: expectation.renderer.minimum_covered_pixels,
                     minimum_unique_colors: expectation.renderer.minimum_unique_colors,
-                }
-            }).collect(),
+                })
+                .collect(),
         };
 
         let persist = |record: &VoxelRenderAcceptanceEvidenceRecord| -> String {
@@ -1533,7 +1826,8 @@ mod tests {
             fs::write(
                 data_root.join(VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_RELATIVE_PATH),
                 serde_json::to_vec_pretty(&index).unwrap(),
-            ).unwrap();
+            )
+            .unwrap();
             digest
         };
 
@@ -1548,8 +1842,12 @@ mod tests {
             "granite",
             &expectation.fingerprints.model_dependency_closure_blake3_256,
             &canonical_state_descriptor,
-        ).expect("reviewed indexed evidence should verify against current fixture inputs");
-        assert_eq!(loaded.status, VoxelRenderAcceptanceEvidenceStatus::ReviewedForAdmission);
+        )
+        .expect("reviewed indexed evidence should verify against current fixture inputs");
+        assert_eq!(
+            loaded.status,
+            VoxelRenderAcceptanceEvidenceStatus::ReviewedForAdmission
+        );
 
         let mut property_record = record.clone();
         let mut property_descriptor = candidate_descriptor.clone();
@@ -1587,7 +1885,8 @@ mod tests {
             "granite",
             &expectation.fingerprints.model_dependency_closure_blake3_256,
             &property_state,
-        ).expect("all unique axis states should satisfy the fixture's two-state domain");
+        )
+        .expect("all unique axis states should satisfy the fixture's two-state domain");
         property_record.readbacks[0].canonical_state_keys.pop();
         let incomplete_view = verify_current_render_acceptance_evidence_record(
             &property_record,
@@ -1599,7 +1898,8 @@ mod tests {
             "granite",
             &expectation.fingerprints.model_dependency_closure_blake3_256,
             &property_state,
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(incomplete_view.contains("differs from the current crop/renderer contract"));
 
         record.status = VoxelRenderAcceptanceEvidenceStatus::PendingReview;
@@ -1614,7 +1914,8 @@ mod tests {
             "granite",
             &expectation.fingerprints.model_dependency_closure_blake3_256,
             &canonical_state_descriptor,
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(pending_error.contains("pending independent review"));
 
         record.status = VoxelRenderAcceptanceEvidenceStatus::ReviewedForAdmission;
@@ -1622,7 +1923,8 @@ mod tests {
         fs::write(
             data_root.join("blocks.json"),
             br#"{"blocks":{"granite":{"albedo":"changed.png"}}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let stale_error = load_current_indexed_render_acceptance_evidence_record(
             &root,
             &data_root,
@@ -1633,7 +1935,8 @@ mod tests {
             "granite",
             &expectation.fingerprints.model_dependency_closure_blake3_256,
             &canonical_state_descriptor,
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(stale_error.contains("material definition"));
 
         let index_path = data_root.join(VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_RELATIVE_PATH);
@@ -1769,8 +2072,7 @@ mod tests {
         let artifact = root.join("readbacks").join("oblique.rgba");
         fs::write(&artifact, [1_u8, 2, 3, 4]).unwrap();
 
-        let resolved =
-            resolve_safe_relative_artifact(&root, "readbacks/oblique.rgba").unwrap();
+        let resolved = resolve_safe_relative_artifact(&root, "readbacks/oblique.rgba").unwrap();
         assert_eq!(resolved, fs::canonicalize(&artifact).unwrap());
         assert!(resolve_safe_relative_artifact(&root, "readbacks/missing.rgba").is_err());
 
@@ -1782,8 +2084,9 @@ mod tests {
         use std::{collections::BTreeSet, fs};
 
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
-        let expectation = granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
-            .expect("fixture inputs should produce current expectations");
+        let expectation =
+            granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
+                .expect("fixture inputs should produce current expectations");
         let evidence_root = root.join("target/voxel-render-acceptance/minecraft_granite");
         fs::create_dir_all(&evidence_root).unwrap();
         let mut readbacks = Vec::new();
@@ -1807,9 +2110,8 @@ mod tests {
                 }
             }
             let filename = format!("{}.rgba", view.view_id);
-            let relative_path = format!(
-                "target/voxel-render-acceptance/minecraft_granite/{filename}"
-            );
+            let relative_path =
+                format!("target/voxel-render-acceptance/minecraft_granite/{filename}");
             fs::write(evidence_root.join(&filename), &pixels).unwrap();
             readbacks.push(VoxelRenderAcceptanceReadback {
                 view_id: view.view_id.clone(),
@@ -1860,8 +2162,7 @@ mod tests {
         )
         .unwrap();
 
-        let receipt_relative_path =
-            "target/voxel-render-acceptance/minecraft_granite/receipt.json";
+        let receipt_relative_path = "target/voxel-render-acceptance/minecraft_granite/receipt.json";
         let loaded = load_current_granite_render_acceptance_receipt(
             &root,
             &assets_root,
@@ -1900,8 +2201,7 @@ mod tests {
             &catalogue_source,
         )
         .expect("reviewed evidence summary should match current project inputs");
-        let promoted_record_relative_path =
-            "data/voxel_render_acceptance/minecraft_granite.json";
+        let promoted_record_relative_path = "data/voxel_render_acceptance/minecraft_granite.json";
         let promoted_record_path = root.join(promoted_record_relative_path);
         fs::create_dir_all(promoted_record_path.parent().unwrap()).unwrap();
         fs::write(
@@ -1951,7 +2251,10 @@ mod tests {
         let first = granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
             .expect("complete Granite inputs should produce an expectation");
         assert_eq!(first.candidate_block_id, "minecraft:granite");
-        assert_eq!(first.canonical_state_keys, vec!["minecraft:granite".to_owned()]);
+        assert_eq!(
+            first.canonical_state_keys,
+            vec!["minecraft:granite".to_owned()]
+        );
         assert_eq!(first.renderer.views.len(), 2);
         assert_eq!(first.renderer.views[0].candidate_crop, [324, 244, 24, 24]);
         assert_eq!(
@@ -1983,15 +2286,11 @@ mod tests {
         use std::fs;
 
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
-        let explicit = granite_render_acceptance_expectation(
-            &root,
-            &assets_root,
-            &catalogue_source,
-        )
-        .expect("explicit null source overrides must produce an expectation");
+        let explicit =
+            granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
+                .expect("explicit null source overrides must produce an expectation");
 
-        let mut catalogue: serde_json::Value =
-            serde_json::from_slice(&catalogue_source).unwrap();
+        let mut catalogue: serde_json::Value = serde_json::from_slice(&catalogue_source).unwrap();
         let entry = catalogue["entries"][0]
             .as_object_mut()
             .expect("Granite fixture entry must be an object");
@@ -2004,12 +2303,11 @@ mod tests {
         )
         .unwrap();
 
-        let omitted = granite_render_acceptance_expectation(
-            &root,
-            &assets_root,
-            &omitted_source_fields,
-        )
-        .expect("omitted Option fields must retain the same None semantics as explicit null");
+        let omitted =
+            granite_render_acceptance_expectation(&root, &assets_root, &omitted_source_fields)
+                .expect(
+                    "omitted Option fields must retain the same None semantics as explicit null",
+                );
         assert_eq!(
             explicit.fingerprints.catalogue_candidate_blake3_256,
             omitted.fingerprints.catalogue_candidate_blake3_256,
@@ -2028,7 +2326,11 @@ mod tests {
         catalogue["entries"][0]["canonical_state"]["properties"]["axis"] =
             serde_json::json!({"allowed_values": ["x", "y", "z"]});
         let stateful_catalogue = serde_json::to_vec(&catalogue).unwrap();
-        fs::write(root.join("data/voxel_block_catalogue.json"), &stateful_catalogue).unwrap();
+        fs::write(
+            root.join("data/voxel_block_catalogue.json"),
+            &stateful_catalogue,
+        )
+        .unwrap();
         assert!(
             granite_render_acceptance_expectation(&root, &assets_root, &stateful_catalogue)
                 .unwrap_err()
@@ -2043,7 +2345,11 @@ mod tests {
             .unwrap()
             .push(duplicate_entry);
         let duplicate_catalogue = serde_json::to_vec(&duplicate_catalogue).unwrap();
-        fs::write(root.join("data/voxel_block_catalogue.json"), &duplicate_catalogue).unwrap();
+        fs::write(
+            root.join("data/voxel_block_catalogue.json"),
+            &duplicate_catalogue,
+        )
+        .unwrap();
         assert!(
             granite_render_acceptance_expectation(&root, &assets_root, &duplicate_catalogue)
                 .unwrap_err()

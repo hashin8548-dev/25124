@@ -204,9 +204,10 @@ pub(super) fn generate_chunk_with_edit_snapshot(
     edit_snapshot: VoxelRegionEditSnapshot,
 ) -> Result<TerrainChunkData, String> {
     let mut data = generate_chunk(coord, parameters, grid, registry)?;
-    let generated_region = data.voxel_region.as_ref().ok_or_else(|| {
-        format!("VoxelTerrain worker returned no canonical region for {coord:?}")
-    })?;
+    let generated_region = data
+        .voxel_region
+        .as_ref()
+        .ok_or_else(|| format!("VoxelTerrain worker returned no canonical region for {coord:?}"))?;
     let edited_region = edit_snapshot.apply_to_region(generated_region, registry)?;
     data.voxel_region = Some(edited_region);
     Ok(data)
@@ -1074,7 +1075,11 @@ mod tests {
         let snapshot = ledger.snapshot_region("world", [-1, -1]).unwrap();
 
         let generated = super::generate_chunk_with_edit_snapshot(
-            [-1, -1], parameters, grid, &registry, snapshot,
+            [-1, -1],
+            parameters,
+            grid,
+            &registry,
+            snapshot,
         )
         .expect("base generation and edit replay should both succeed");
         assert_eq!(generated.start_cell, [-128, -128]);

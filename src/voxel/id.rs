@@ -33,8 +33,7 @@ impl<'de> Deserialize<'de> for NamespacedId {
                 Self::parse(&value).map_err(serde::de::Error::custom)
             }
             Representation::Components(components) => {
-                Self::new(&components.namespace, &components.path)
-                    .map_err(serde::de::Error::custom)
+                Self::new(&components.namespace, &components.path).map_err(serde::de::Error::custom)
             }
         }
     }
@@ -216,12 +215,9 @@ mod tests {
 
     #[test]
     fn namespaced_ids_deserialize_from_canonical_strings_and_legacy_components() {
-        let from_string: NamespacedId =
-            serde_json::from_str(r#""Minecraft:Oak_Log""#).unwrap();
-        let from_components: NamespacedId = serde_json::from_str(
-            r#"{"namespace":"Minecraft","path":"Oak_Log"}"#,
-        )
-        .unwrap();
+        let from_string: NamespacedId = serde_json::from_str(r#""Minecraft:Oak_Log""#).unwrap();
+        let from_components: NamespacedId =
+            serde_json::from_str(r#"{"namespace":"Minecraft","path":"Oak_Log"}"#).unwrap();
 
         assert_eq!(from_string.to_string(), "minecraft:oak_log");
         assert_eq!(from_components, from_string);

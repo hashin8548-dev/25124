@@ -63,11 +63,15 @@ fn measure(label: &str, operations: u32, mut operation: impl FnMut()) {
 fn phase_a_voxel_performance_public_substrate_microbenchmarks() {
     let registry = registry();
 
-    measure("empty_region_materialization_64_chunks", REGION_ITERATIONS, || {
-        let region = empty_region();
-        assert_eq!(region.source_chunk_count(), 64);
-        black_box(region);
-    });
+    measure(
+        "empty_region_materialization_64_chunks",
+        REGION_ITERATIONS,
+        || {
+            let region = empty_region();
+            assert_eq!(region.source_chunk_count(), 64);
+            black_box(region);
+        },
+    );
 
     let region = empty_region();
     let mut ledger = VoxelEditLedger::default();
@@ -105,7 +109,11 @@ fn phase_a_voxel_performance_public_substrate_microbenchmarks() {
             for offset in 0_i64..16 {
                 chunk
                     .set_block_state_registered(
-                        BlockPosition { x: offset, y: 2, z: 0 },
+                        BlockPosition {
+                            x: offset,
+                            y: 2,
+                            z: 0,
+                        },
                         BlockStateKey::simple("minecraft:granite").unwrap(),
                         &registry,
                     )

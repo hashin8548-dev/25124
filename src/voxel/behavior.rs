@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use serde::{Deserialize, Serialize, de::{Deserializer, MapAccess, SeqAccess, Visitor}, ser::Serializer};
+use serde::{
+    Deserialize, Serialize,
+    de::{Deserializer, MapAccess, SeqAccess, Visitor},
+    ser::Serializer,
+};
 
 use super::{
     BlockFace, BlockPosition, BlockStateDefinition, BlockStateKey, BlockStateRegistry,
@@ -126,9 +130,7 @@ pub struct BlockMiningProperties {
     pub material: Option<String>,
 }
 
-fn deserialize_harvest_tools<'de, D>(
-    deserializer: D,
-) -> Result<BTreeMap<u32, bool>, D::Error>
+fn deserialize_harvest_tools<'de, D>(deserializer: D) -> Result<BTreeMap<u32, bool>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -189,15 +191,16 @@ where
     deserializer.deserialize_any(HarvestToolsVisitor)
 }
 
-fn serialize_harvest_tools<S>(
-    tools: &BTreeMap<u32, bool>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
+fn serialize_harvest_tools<S>(tools: &BTreeMap<u32, bool>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
     if tools.values().all(|eligible| *eligible) {
-        tools.keys().copied().collect::<Vec<_>>().serialize(serializer)
+        tools
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+            .serialize(serializer)
     } else {
         tools.serialize(serializer)
     }
@@ -380,13 +383,13 @@ impl BlockSupportRule {
     /// This must run before the air fast path: an unavailable support sample cannot
     /// turn an unknown tag or unsupported attached-face predicate into a valid negative.
     /// Structural validation above bounds this traversal to the support-rule node budget.
-    fn validate_runtime_references(
-        &self,
-        registry: &BlockStateRegistry,
-    ) -> Result<(), String> {
+    fn validate_runtime_references(&self, registry: &BlockStateRegistry) -> Result<(), String> {
         match self {
             Self::BlockTag { tag } => {
-                if registry.block_tags().any(|(registered, _)| registered == tag) {
+                if registry
+                    .block_tags()
+                    .any(|(registered, _)| registered == tag)
+                {
                     Ok(())
                 } else {
                     Err(format!("block tag '{tag}' is not registered"))
@@ -437,17 +440,13 @@ impl BlockSupportRule {
 
         match self {
             Self::None | Self::AnyBlockBelow => Ok(true),
-            Self::FullCubeBelow => {
-                Ok(support_definition.capabilities.support_faces.is_full_cube())
-            }
+            Self::FullCubeBelow => Ok(support_definition.capabilities.support_faces.is_full_cube()),
             Self::SolidFaceBelow => Ok(support_definition
                 .capabilities
                 .support_faces
                 .supports_full_face(BlockFace::Up)),
             Self::BlockIds { ids } => Ok(ids.iter().any(|id| id == &support_state.block_id)),
-            Self::BlockTag { tag } => {
-                registry.block_tag_contains(tag, &support_state.block_id)
-            },
+            Self::BlockTag { tag } => registry.block_tag_contains(tag, &support_state.block_id),
             Self::AnyOf { rules } => {
                 if any_of_depth >= Self::MAX_ANY_OF_DEPTH {
                     return Err(format!(
@@ -456,7 +455,9 @@ impl BlockSupportRule {
                     ));
                 }
                 if rules.is_empty() {
-                    return Err("block support any-of rule must contain at least one rule".to_owned());
+                    return Err(
+                        "block support any-of rule must contain at least one rule".to_owned()
+                    );
                 }
                 if rules.len() > Self::MAX_ANY_OF_BRANCHES {
                     return Err(format!(
@@ -469,7 +470,8 @@ impl BlockSupportRule {
                 for rule in rules {
                     if rule.is_none() {
                         return Err(
-                            "block support any-of rule cannot contain the 'none' sentinel".to_owned(),
+                            "block support any-of rule cannot contain the 'none' sentinel"
+                                .to_owned(),
                         );
                     }
                     // Deliberately evaluate every branch so malformed or unknown predicates
@@ -750,9 +752,9 @@ impl BlockBehaviorHandler {
             Self::LeafDistanceDecay { .. } | Self::PlantSupport { .. } => {
                 trigger == BlockBehaviorTrigger::NeighborUpdate
             }
-            Self::Composite { handlers } => {
-                handlers.iter().any(|handler| handler.supports_trigger(trigger))
-            }
+            Self::Composite { handlers } => handlers
+                .iter()
+                .any(|handler| handler.supports_trigger(trigger)),
             Self::Unclassified
             | Self::Static
             | Self::AxisOrientedPlacement { .. }
@@ -1065,9 +1067,12 @@ pub fn resolve_block_placement_state(
     registry: &BlockStateRegistry,
 ) -> Result<BlockStateKey, String> {
     let canonical = registry.canonicalize(state)?;
-    let definition = registry
-        .definition(&canonical.block_id)
-        .ok_or_else(|| format!("placement block '{}' has no registered definition", canonical.block_id))?;
+    let definition = registry.definition(&canonical.block_id).ok_or_else(|| {
+        format!(
+            "placement block '{}' has no registered definition",
+            canonical.block_id
+        )
+    })?;
     let mut rules = Vec::new();
     collect_axis_placement_rules(&definition.capabilities.behavior, &mut rules);
 
@@ -1851,10 +1856,7 @@ mod tests {
         let mut capabilities = BlockCapabilities::full_cube();
         capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
             axis_property: "axis".to_owned(),
-            allowed_axes: ["x", "y", "z"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
         };
         let mut definition = BlockStateDefinition {
             block_id: NamespacedId::parse("test:pillar").unwrap(),
@@ -1894,8 +1896,7 @@ mod tests {
             (BlockFace::East, "x"),
         ];
         for (face, expected_axis) in cases {
-            let placed =
-                resolve_block_placement_state(&selected, face, &registry).unwrap();
+            let placed = resolve_block_placement_state(&selected, face, &registry).unwrap();
             assert_eq!(placed.property("axis"), Some(expected_axis));
             assert_eq!(placed.property("waterlogged"), Some("true"));
         }
@@ -1906,11 +1907,7 @@ mod tests {
         let mut restricted = BlockStateDefinition::full_cube("test:vertical_pillar").unwrap();
         restricted.properties.insert(
             "axis".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["y".to_owned()],
-                Some("y".to_owned()),
-            )
-            .unwrap(),
+            StatePropertyDefinition::enumeration(["y".to_owned()], Some("y".to_owned())).unwrap(),
         );
         restricted.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
             axis_property: "axis".to_owned(),
@@ -1935,10 +1932,7 @@ mod tests {
         );
         let axis_rule = BlockBehaviorHandler::AxisOrientedPlacement {
             axis_property: "axis".to_owned(),
-            allowed_axes: ["x", "y", "z"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
         };
         ambiguous.capabilities.behavior = BlockBehaviorHandler::Composite {
             handlers: vec![axis_rule.clone(), axis_rule],
@@ -1983,21 +1977,31 @@ mod tests {
             )
             .unwrap();
 
-        assert!(BlockSupportRule::AnyBlockBelow
-            .is_satisfied_by(&stone_state, &stone_definition, &registry)
-            .unwrap());
-        assert!(BlockSupportRule::FullCubeBelow
-            .is_satisfied_by(&stone_state, &stone_definition, &registry)
-            .unwrap());
-        assert!(BlockSupportRule::SolidFaceBelow
-            .is_satisfied_by(&stone_state, &stone_definition, &registry)
-            .unwrap());
-        assert!(BlockSupportRule::SolidFaceBelow
-            .is_satisfied_by(&partial_state, &partial, &registry)
-            .unwrap());
-        assert!(!BlockSupportRule::FullCubeBelow
-            .is_satisfied_by(&partial_state, &partial, &registry)
-            .unwrap());
+        assert!(
+            BlockSupportRule::AnyBlockBelow
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap()
+        );
+        assert!(
+            BlockSupportRule::FullCubeBelow
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap()
+        );
+        assert!(
+            BlockSupportRule::SolidFaceBelow
+                .is_satisfied_by(&stone_state, &stone_definition, &registry)
+                .unwrap()
+        );
+        assert!(
+            BlockSupportRule::SolidFaceBelow
+                .is_satisfied_by(&partial_state, &partial, &registry)
+                .unwrap()
+        );
+        assert!(
+            !BlockSupportRule::FullCubeBelow
+                .is_satisfied_by(&partial_state, &partial, &registry)
+                .unwrap()
+        );
         assert!(
             !BlockSupportRule::SolidFaceBelow
                 .is_satisfied_by(&state("test:collision_only"), &collision_only, &registry)
@@ -2005,31 +2009,39 @@ mod tests {
             "collision geometry must not implicitly grant block support"
         );
 
-        assert!(BlockSupportRule::BlockIds {
-            ids: vec![NamespacedId::parse("minecraft:stone").unwrap()],
-        }
-        .is_satisfied_by(&stone_state, &stone_definition, &registry)
-        .unwrap());
-        assert!(!BlockSupportRule::BlockIds {
-            ids: vec![NamespacedId::parse("minecraft:dirt").unwrap()],
-        }
-        .is_satisfied_by(&stone_state, &stone_definition, &registry)
-        .unwrap());
+        assert!(
+            BlockSupportRule::BlockIds {
+                ids: vec![NamespacedId::parse("minecraft:stone").unwrap()],
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap()
+        );
+        assert!(
+            !BlockSupportRule::BlockIds {
+                ids: vec![NamespacedId::parse("minecraft:dirt").unwrap()],
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap()
+        );
 
         let dirt_tag = NamespacedId::parse("minecraft:dirt").unwrap();
         let grass_state = state("minecraft:grass_block");
         let grass_definition = BlockStateDefinition::full_cube("minecraft:grass_block").unwrap();
         registry.register(grass_definition.clone()).unwrap();
         assert!(
-            BlockSupportRule::BlockTag { tag: dirt_tag.clone() }
-                .is_satisfied_by(&grass_state, &grass_definition, &registry)
-                .unwrap(),
+            BlockSupportRule::BlockTag {
+                tag: dirt_tag.clone()
+            }
+            .is_satisfied_by(&grass_state, &grass_definition, &registry)
+            .unwrap(),
             "members of a known tag must satisfy the tag rule"
         );
         assert!(
-            !BlockSupportRule::BlockTag { tag: dirt_tag.clone() }
-                .is_satisfied_by(&stone_state, &stone_definition, &registry)
-                .unwrap(),
+            !BlockSupportRule::BlockTag {
+                tag: dirt_tag.clone()
+            }
+            .is_satisfied_by(&stone_state, &stone_definition, &registry)
+            .unwrap(),
             "non-members of a known tag must not satisfy the tag rule"
         );
         assert!(
@@ -2048,8 +2060,7 @@ mod tests {
         );
 
         let farmland_state = state("minecraft:farmland");
-        let farmland_definition =
-            BlockStateDefinition::full_cube("minecraft:farmland").unwrap();
+        let farmland_definition = BlockStateDefinition::full_cube("minecraft:farmland").unwrap();
         registry.register(farmland_definition.clone()).unwrap();
         let dirt_or_farmland = BlockSupportRule::AnyOf {
             rules: vec![
@@ -2128,7 +2139,10 @@ mod tests {
         );
         assert!(
             BlockSupportRule::AnyOf {
-                rules: vec![BlockSupportRule::AnyBlockBelow; BlockSupportRule::MAX_ANY_OF_BRANCHES + 1],
+                rules: vec![
+                    BlockSupportRule::AnyBlockBelow;
+                    BlockSupportRule::MAX_ANY_OF_BRANCHES + 1
+                ],
             }
             .validate(&BTreeMap::new())
             .is_err(),
@@ -2136,7 +2150,10 @@ mod tests {
         );
         assert!(
             BlockSupportRule::AnyOf {
-                rules: vec![BlockSupportRule::AnyBlockBelow; BlockSupportRule::MAX_ANY_OF_BRANCHES + 1],
+                rules: vec![
+                    BlockSupportRule::AnyBlockBelow;
+                    BlockSupportRule::MAX_ANY_OF_BRANCHES + 1
+                ],
             }
             .is_satisfied_by(&stone_state, &stone_definition, &registry)
             .is_err(),
@@ -2198,9 +2215,11 @@ mod tests {
             properties: BTreeMap::new(),
             capabilities: super::super::BlockCapabilities::air(),
         };
-        assert!(!BlockSupportRule::AnyBlockBelow
-            .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
-            .unwrap());
+        assert!(
+            !BlockSupportRule::AnyBlockBelow
+                .is_satisfied_by(&BlockStateKey::air(), &air_definition, &registry)
+                .unwrap()
+        );
         assert!(
             BlockSupportRule::AnyOf {
                 rules: vec![
@@ -2341,9 +2360,7 @@ mod tests {
             properties: BTreeMap::new(),
             capabilities,
         };
-        let error = BlockStateRegistry::new()
-            .register(definition)
-            .unwrap_err();
+        let error = BlockStateRegistry::new().register(definition).unwrap_err();
         assert!(
             error.contains("not admitted for runtime registration"),
             "a typed candidate with a blocked lifecycle must not enter BlockStateRegistry: {error}"
@@ -2394,10 +2411,12 @@ mod tests {
             legacy.harvest_tools,
             BTreeMap::from([(737, true), (747, false)])
         );
-        assert!(serde_json::from_str::<BlockMiningProperties>(
-            r#"{"harvest_tool_item_ids": [737, 737], "drop_item_numeric_ids": []}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<BlockMiningProperties>(
+                r#"{"harvest_tool_item_ids": [737, 737], "drop_item_numeric_ids": []}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

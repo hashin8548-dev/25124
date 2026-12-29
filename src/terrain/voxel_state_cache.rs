@@ -210,8 +210,12 @@ fn fingerprint_bytes(mut fingerprint: u64, bytes: impl IntoIterator<Item = u8>) 
 /// canonical section/palette contents in stable order, so this detects same-revision content
 /// replacement as well as ordinary revision increments.
 pub(super) fn voxel_chunk_content_fingerprint(chunk: &VoxelChunk) -> Result<u64, String> {
-    let encoded = serde_json::to_vec(chunk)
-        .map_err(|error| format!("could not fingerprint voxel chunk {:?}: {error}", chunk.chunk_coord))?;
+    let encoded = serde_json::to_vec(chunk).map_err(|error| {
+        format!(
+            "could not fingerprint voxel chunk {:?}: {error}",
+            chunk.chunk_coord
+        )
+    })?;
     let fingerprint = fingerprint_bytes(
         0xcbf2_9ce4_8422_2325_u64,
         (encoded.len() as u64).to_le_bytes(),
@@ -392,8 +396,8 @@ fn build_voxel_product_identities_from_layout(
                     .checked_add(dz)
                     .ok_or_else(|| "voxel product neighbor Z coordinate overflows".to_owned())?,
             ];
-            let owner_marks_unloaded = owner
-                .is_some_and(|owner| owner.unloaded_chunk_coords.contains(&neighbor_coord));
+            let owner_marks_unloaded =
+                owner.is_some_and(|owner| owner.unloaded_chunk_coords.contains(&neighbor_coord));
             let owned = (!owner_marks_unloaded)
                 .then(|| region.source_chunk(neighbor_coord))
                 .flatten();

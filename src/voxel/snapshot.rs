@@ -495,8 +495,8 @@ mod tests {
     use super::*;
     use crate::voxel::{
         BlockCapabilities, BlockPositionOffset, BlockStateDefinition, BlockSupportFaces,
-        DimensionBounds, FaceCullingRule, FaceOcclusion, SelectionShape,
-        SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelChunk,
+        DimensionBounds, FaceCullingRule, FaceOcclusion, SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        SelectionShape, VoxelChunk,
     };
 
     fn registry_with_stone() -> BlockStateRegistry {
@@ -638,12 +638,9 @@ mod tests {
         first
             .register_block_tag(
                 NamespacedId::parse("minecraft:dirt").unwrap(),
-                [
-                    "minecraft:dirt",
-                    "minecraft:coarse_dirt",
-                ]
-                .into_iter()
-                .map(|id| NamespacedId::parse(id).unwrap()),
+                ["minecraft:dirt", "minecraft:coarse_dirt"]
+                    .into_iter()
+                    .map(|id| NamespacedId::parse(id).unwrap()),
             )
             .unwrap();
         second

@@ -1509,8 +1509,7 @@ mod tests {
 
         let height_at = |x: f32, y: f32| {
             let tau = std::f32::consts::TAU;
-            0.28 * (tau * x / edge as f32).sin()
-                + 0.19 * (tau * y / edge as f32).cos()
+            0.28 * (tau * x / edge as f32).sin() + 0.19 * (tau * y / edge as f32).cos()
         };
         let encode = |value: f32| {
             ((value * 0.5 + 0.5) * f32::from(u16::MAX))
@@ -1532,12 +1531,11 @@ mod tests {
         });
         normal.save(&normal_path).unwrap();
 
-        let specular =
-            ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(edge, edge, |x, y| {
-                let smoothness = (56_000_u32 - x * 1_200) as u16;
-                let metalness = (y * 3_500) as u16;
-                Rgba([smoothness, metalness, 0, u16::MAX])
-            });
+        let specular = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(edge, edge, |x, y| {
+            let smoothness = (56_000_u32 - x * 1_200) as u16;
+            let metalness = (y * 3_500) as u16;
+            Rgba([smoothness, metalness, 0, u16::MAX])
+        });
         specular.save(&specular_path).unwrap();
 
         for path in [&albedo_path, &normal_path, &specular_path] {
@@ -1567,19 +1565,21 @@ mod tests {
         });
 
         assert!(
-            compile_block("oak_planks_rgba16_fixture", &settings, &source_root, &asset_root)
-                .unwrap(),
+            compile_block(
+                "oak_planks_rgba16_fixture",
+                &settings,
+                &source_root,
+                &asset_root
+            )
+            .unwrap(),
             "first compile should create the derived KTX2 product"
         );
 
         // The same loader used by compile_block must accept RGBA16 companions and
         // return the explicitly quantized 8-bit representation used by BC formats.
-        let loaded_normal = load_optional_map(
-            Some(&normal_path),
-            "16-bit fixture normal",
-            (edge, edge),
-        )
-        .expect("the 16-bit normal PNG should be accepted by the offline compiler");
+        let loaded_normal =
+            load_optional_map(Some(&normal_path), "16-bit fixture normal", (edge, edge))
+                .expect("the 16-bit normal PNG should be accepted by the offline compiler");
         let decoded_normal = image::open(&normal_path).unwrap().to_rgba8();
         assert_eq!(loaded_normal, decoded_normal);
         assert_eq!(loaded_normal.dimensions(), (edge, edge));
@@ -1601,7 +1601,10 @@ mod tests {
         ];
         for (key, filename, vk_format, mip_levels) in expected_outputs {
             let output_path = output.join(filename);
-            assert!(output_path.is_file(), "missing compiled runtime output {filename}");
+            assert!(
+                output_path.is_file(),
+                "missing compiled runtime output {filename}"
+            );
             assert_eq!(
                 verify_ktx2(&output_path).unwrap(),
                 (edge, edge, mip_levels, vk_format),
@@ -1636,8 +1639,13 @@ mod tests {
         assert_eq!(fs::read(&specular_path).unwrap(), original_bytes[2]);
 
         assert!(
-            !compile_block("oak_planks_rgba16_fixture", &settings, &source_root, &asset_root)
-                .unwrap(),
+            !compile_block(
+                "oak_planks_rgba16_fixture",
+                &settings,
+                &source_root,
+                &asset_root
+            )
+            .unwrap(),
             "identical source fingerprints/settings and verified outputs should hit the compiler cache"
         );
 

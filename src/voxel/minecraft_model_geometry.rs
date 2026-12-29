@@ -6,11 +6,11 @@
 
 use std::f32::consts::PI;
 
-use super::minecraft_model::{
-    parse_minecraft_resource_identifier, MinecraftElementRotation, MinecraftElementRotationAxis,
-    MinecraftModelFace, ResolvedMinecraftBlockModel, TextureReferenceResolution,
-};
 use super::NamespacedId;
+use super::minecraft_model::{
+    MinecraftElementRotation, MinecraftElementRotationAxis, MinecraftModelFace,
+    ResolvedMinecraftBlockModel, TextureReferenceResolution, parse_minecraft_resource_identifier,
+};
 
 const MODEL_UNITS: f32 = 16.0;
 const DEGENERATE_NORMAL_EPSILON_SQUARED: f32 = 1.0e-20;
@@ -58,10 +58,8 @@ impl ResolvedMinecraftBlockModel {
     /// A model containing any unresolved face texture is rejected as a whole; this avoids
     /// returning a partial model that would make missing source bindings visually disappear.
     pub fn emit_material_batches(&self) -> Result<Vec<MinecraftModelMaterialBatch>, String> {
-        let mut grouped = std::collections::BTreeMap::<
-            NamespacedId,
-            Vec<MinecraftModelQuad>,
-        >::new();
+        let mut grouped =
+            std::collections::BTreeMap::<NamespacedId, Vec<MinecraftModelQuad>>::new();
 
         for quad in self.emit_quads()? {
             let texture_id = match &quad.texture {
@@ -188,11 +186,7 @@ fn face_corner_flags(face: MinecraftModelFace) -> [[bool; 3]; 4] {
     }
 }
 
-fn default_uv_rect(
-    face: MinecraftModelFace,
-    from: [f32; 3],
-    to: [f32; 3],
-) -> [f32; 4] {
+fn default_uv_rect(face: MinecraftModelFace, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
     let [from_x, from_y, from_z] = from;
     let [to_x, to_y, to_z] = to;
 
@@ -205,18 +199,8 @@ fn default_uv_rect(
             MODEL_UNITS - from_x,
             MODEL_UNITS - from_y,
         ],
-        MinecraftModelFace::South => [
-            from_x,
-            MODEL_UNITS - to_y,
-            to_x,
-            MODEL_UNITS - from_y,
-        ],
-        MinecraftModelFace::West => [
-            from_z,
-            MODEL_UNITS - to_y,
-            to_z,
-            MODEL_UNITS - from_y,
-        ],
+        MinecraftModelFace::South => [from_x, MODEL_UNITS - to_y, to_x, MODEL_UNITS - from_y],
+        MinecraftModelFace::West => [from_z, MODEL_UNITS - to_y, to_z, MODEL_UNITS - from_y],
         MinecraftModelFace::East => [
             MODEL_UNITS - to_z,
             MODEL_UNITS - to_y,
@@ -430,7 +414,9 @@ mod tests {
             to: [5.0, 7.0, 11.0],
             ..cube_element()
         };
-        let quads = resolved(vec![element], BTreeMap::new()).emit_quads().unwrap();
+        let quads = resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap();
         let expected = [
             [1.0, 5.0, 5.0, 13.0],
             [1.0, 3.0, 5.0, 11.0],
@@ -488,7 +474,9 @@ mod tests {
                 .into_iter()
                 .collect(),
         };
-        let quad = &resolved(vec![element], BTreeMap::new()).emit_quads().unwrap()[0];
+        let quad = &resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap()[0];
         assert!(!quad.shade);
         close(quad.vertices[1].position[0], 0.75);
         close(quad.vertices[1].position[1], 0.75);
@@ -506,7 +494,9 @@ mod tests {
                 .into_iter()
                 .collect(),
         };
-        let quad = &resolved(vec![element], BTreeMap::new()).emit_quads().unwrap()[0];
+        let quad = &resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap()[0];
         assert_eq!(quad.normal, Some([0.0, 0.0, -1.0]));
         assert_eq!(
             quad.texture,
@@ -531,7 +521,9 @@ mod tests {
                 .into_iter()
                 .collect(),
         };
-        let quad = &resolved(vec![element], BTreeMap::new()).emit_quads().unwrap()[0];
+        let quad = &resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap()[0];
         assert_eq!(quad.normal, None);
     }
 
@@ -548,9 +540,21 @@ mod tests {
             to: [17.0, 16.0, 16.0],
             ..cube_element()
         };
-        let quads = resolved(vec![element], BTreeMap::new()).emit_quads().unwrap();
-        assert!(quads.iter().flat_map(|quad| quad.vertices).any(|v| v.position[0] < 0.0));
-        assert!(quads.iter().flat_map(|quad| quad.vertices).any(|v| v.position[0] > 1.0));
+        let quads = resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap();
+        assert!(
+            quads
+                .iter()
+                .flat_map(|quad| quad.vertices)
+                .any(|v| v.position[0] < 0.0)
+        );
+        assert!(
+            quads
+                .iter()
+                .flat_map(|quad| quad.vertices)
+                .any(|v| v.position[0] > 1.0)
+        );
     }
 
     #[test]
@@ -575,13 +579,27 @@ mod tests {
             .emit_material_batches()
             .unwrap();
         assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].albedo_texture, NamespacedId::parse("base:block/stem").unwrap());
+        assert_eq!(
+            batches[0].albedo_texture,
+            NamespacedId::parse("base:block/stem").unwrap()
+        );
         assert_eq!(batches[0].quads.len(), 3);
-        assert_eq!(batches[1].albedo_texture, NamespacedId::parse("owner:block/petal").unwrap());
+        assert_eq!(
+            batches[1].albedo_texture,
+            NamespacedId::parse("owner:block/petal").unwrap()
+        );
         assert_eq!(batches[1].quads.len(), 3);
         assert_eq!(
-            batches[1].quads.iter().map(|quad| quad.face).collect::<Vec<_>>(),
-            vec![MinecraftModelFace::North, MinecraftModelFace::West, MinecraftModelFace::East]
+            batches[1]
+                .quads
+                .iter()
+                .map(|quad| quad.face)
+                .collect::<Vec<_>>(),
+            vec![
+                MinecraftModelFace::North,
+                MinecraftModelFace::West,
+                MinecraftModelFace::East
+            ]
         );
     }
 
@@ -635,7 +653,9 @@ mod tests {
                 .into_iter()
                 .collect(),
         };
-        let quad = &resolved(vec![element], BTreeMap::new()).emit_quads().unwrap()[0];
+        let quad = &resolved(vec![element], BTreeMap::new())
+            .emit_quads()
+            .unwrap()[0];
         close(quad.vertices[0].position[0], 0.5 + 0.25 * 2.0_f32.sqrt());
         close(quad.vertices[0].position[1], 0.5);
     }

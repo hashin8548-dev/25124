@@ -21,7 +21,7 @@ use crate::{
     physics::DestructionJournal,
     ui::{MenuFeedback, MenuFeedbackTone},
     voxel::{
-        VoxelEditLedger, VoxelInventory, VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+        VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelEditLedger, VoxelInventory, VoxelItemRegistry,
     },
     world::WorldOrigin,
 };
@@ -114,10 +114,13 @@ fn preserve_unavailable_legacy_block_data(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let known_sequence_is_unchanged = previous_known.len() == current_column.len()
-            && previous_known.iter().zip(current_column).all(|(previous, current)| {
-                previous.block_id == current.block_id
-                    && previous.mass_units == current.mass_units
-            });
+            && previous_known
+                .iter()
+                .zip(current_column)
+                .all(|(previous, current)| {
+                    previous.block_id == current.block_id
+                        && previous.mass_units == current.mass_units
+                });
 
         if !known_sequence_is_unchanged {
             return Err(format!(
@@ -150,10 +153,10 @@ impl Plugin for PersistencePlugin {
             .add_systems(
                 Update,
                 save_world_on_f5
-                .after(crate::world::ChunkStreamingUpdateSet)
-                .after(crate::blocks::BlockUpdateSet)
-                .after(crate::terrain::TerrainStreamingUpdateSet),
-        );
+                    .after(crate::world::ChunkStreamingUpdateSet)
+                    .after(crate::blocks::BlockUpdateSet)
+                    .after(crate::terrain::TerrainStreamingUpdateSet),
+            );
     }
 }
 
@@ -253,7 +256,8 @@ fn save_world_on_f5(
         Ok(persisted) => persisted,
         Err(reason) => {
             error!("Could not safely snapshot legacy terrain material data: {reason}");
-            menu_feedback.message = format!("Save failed to preserve legacy terrain data: {reason}");
+            menu_feedback.message =
+                format!("Save failed to preserve legacy terrain data: {reason}");
             menu_feedback.tone = MenuFeedbackTone::Notice;
             return;
         }
@@ -342,16 +346,15 @@ mod tests {
         physics::DestructionJournal,
         ui::{MenuFeedback, MenuFeedbackTone},
         voxel::{
-            BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory,
-            VoxelItemRegistry, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+            BlockPosition, BlockStateKey, NamespacedId, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
+            VoxelEditLedger, VoxelInventory, VoxelItemRegistry,
         },
         world::WorldOrigin,
     };
 
     use super::{
         CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
-        WorldSaveTarget, WorldStateFile, preserve_unavailable_legacy_block_data,
-        save_world_on_f5,
+        WorldSaveTarget, WorldStateFile, preserve_unavailable_legacy_block_data, save_world_on_f5,
     };
 
     fn unique_save_path(label: &str) -> PathBuf {
@@ -622,10 +625,16 @@ mod tests {
             saved.voxel_inventory_schema_version,
             super::CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
         );
-        assert_eq!(saved.voxel_inventory.slot(0).unwrap().item_id.to_string(), "minecraft:stone");
+        assert_eq!(
+            saved.voxel_inventory.slot(0).unwrap().item_id.to_string(),
+            "minecraft:stone"
+        );
         assert_eq!(saved.voxel_inventory.slot(0).unwrap().count, 12);
         let saved_pickaxe = saved.voxel_inventory.slot(1).unwrap();
-        assert_eq!(saved_pickaxe.item_id.to_string(), "minecraft:diamond_pickaxe");
+        assert_eq!(
+            saved_pickaxe.item_id.to_string(),
+            "minecraft:diamond_pickaxe"
+        );
         assert_eq!(
             saved_pickaxe.enchantment_level(&NamespacedId::parse("minecraft:silk_touch").unwrap()),
             Some(1)
@@ -663,7 +672,11 @@ mod tests {
         ledger
             .record(
                 &world_id,
-                BlockPosition { x: -1, y: -17, z: 4 },
+                BlockPosition {
+                    x: -1,
+                    y: -17,
+                    z: 4,
+                },
                 BlockStateKey::simple("minecraft:stone").unwrap(),
             )
             .expect("active-world edit should be recorded in memory");
@@ -694,7 +707,10 @@ mod tests {
         assert_eq!(feedback.tone, MenuFeedbackTone::Notice);
         assert!(feedback.message.contains("Save failed"));
         assert!(!feedback.message.starts_with("Saved"));
-        assert!(!save_path.exists(), "a failed F5 write must not create a save");
+        assert!(
+            !save_path.exists(),
+            "a failed F5 write must not create a save"
+        );
 
         std::fs::remove_file(&blocking_parent).expect("isolated blocker should be removed");
     }

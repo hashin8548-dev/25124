@@ -14,8 +14,8 @@ use std::{
 use serde::Deserialize;
 
 use super::{
-    BlockStateRegistry, MinecraftModelQuad, MinecraftResourcePackStack,
-    ModelGeometry, NamespacedId, MAX_MINECRAFT_RESOURCE_ROOTS,
+    BlockStateRegistry, MAX_MINECRAFT_RESOURCE_ROOTS, MinecraftModelQuad,
+    MinecraftResourcePackStack, ModelGeometry, NamespacedId,
 };
 
 /// Maximum size of the explicit local resource-pack root manifest.
@@ -256,9 +256,12 @@ fn registered_custom_model_ids(registry: &BlockStateRegistry) -> BTreeSet<Namesp
     let mut model_ids = BTreeSet::new();
     for definition in registry.definitions() {
         let capabilities = &definition.capabilities;
-        for model in std::iter::once(&capabilities.model)
-            .chain(capabilities.model_variants.iter().map(|variant| &variant.model))
-        {
+        for model in std::iter::once(&capabilities.model).chain(
+            capabilities
+                .model_variants
+                .iter()
+                .map(|variant| &variant.model),
+        ) {
             if let ModelGeometry::Custom { model_id } = &model.geometry {
                 model_ids.insert(model_id.clone());
             }
@@ -374,17 +377,13 @@ fn load_one_model(
             quads: batch.quads,
         });
     }
-    Ok(CachedMinecraftModel {
-        material_batches,
-    })
+    Ok(CachedMinecraftModel { material_batches })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MinecraftModelAssetCatalog, minecraft_model_material_key};
-    use crate::voxel::{
-        BlockStateDefinition, BlockStateRegistry, ModelGeometry, NamespacedId,
-    };
+    use crate::voxel::{BlockStateDefinition, BlockStateRegistry, ModelGeometry, NamespacedId};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -429,7 +428,9 @@ mod tests {
             model_id: NamespacedId::parse(model_id).expect("test model ID must be valid"),
         };
         let mut registry = BlockStateRegistry::new();
-        registry.register(definition).expect("test definition must register");
+        registry
+            .register(definition)
+            .expect("test definition must register");
         registry
     }
 
@@ -471,12 +472,7 @@ mod tests {
     #[test]
     fn registered_custom_models_resolve_all_namespaced_textures_to_asset_paths() {
         let directory = TestDirectory::new();
-        write_fixture(
-            directory.path(),
-            TWO_TEXTURE_MODEL,
-            &["leaf", "stem"],
-            ".",
-        );
+        write_fixture(directory.path(), TWO_TEXTURE_MODEL, &["leaf", "stem"], ".");
         let registry = fixture_registry("minecraft:block/test");
         let catalog = MinecraftModelAssetCatalog::load(
             &directory.path().join("data"),
@@ -496,7 +492,14 @@ mod tests {
             model.material_batches[1].asset_path,
             "textures/block/stem.png"
         );
-        assert_eq!(model.material_batches.iter().map(|batch| batch.quads.len()).sum::<usize>(), 2);
+        assert_eq!(
+            model
+                .material_batches
+                .iter()
+                .map(|batch| batch.quads.len())
+                .sum::<usize>(),
+            2
+        );
         assert_eq!(
             minecraft_model_material_key(
                 &NamespacedId::parse("minecraft:test_block").unwrap(),
@@ -631,7 +634,12 @@ mod tests {
     #[test]
     fn resource_roots_cannot_escape_the_active_asset_server_root() {
         let directory = TestDirectory::new();
-        write_fixture(directory.path(), TWO_TEXTURE_MODEL, &["leaf", "stem"], "../outside");
+        write_fixture(
+            directory.path(),
+            TWO_TEXTURE_MODEL,
+            &["leaf", "stem"],
+            "../outside",
+        );
         let registry = fixture_registry("minecraft:block/test");
         let error = MinecraftModelAssetCatalog::load(
             &directory.path().join("data"),
@@ -656,7 +664,10 @@ mod tests {
             &registry,
         )
         .unwrap_err();
-        assert!(malformed.contains("manifest") && malformed.contains("invalid"), "{malformed}");
+        assert!(
+            malformed.contains("manifest") && malformed.contains("invalid"),
+            "{malformed}"
+        );
 
         fs::write(
             &manifest_path,
@@ -681,8 +692,15 @@ mod tests {
         let mut manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
         let duplicate = manifest["namespace_roots"][0].clone();
-        manifest["namespace_roots"].as_array_mut().unwrap().push(duplicate);
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        manifest["namespace_roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
 
         let error = MinecraftModelAssetCatalog::load(
             &directory.path().join("data"),

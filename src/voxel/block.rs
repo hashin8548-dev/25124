@@ -1005,9 +1005,7 @@ impl BlockStateDefinition {
         }
         self.capabilities.validate()?;
         self.capabilities.support.validate(&self.properties)?;
-        if self.capabilities.waterloggable
-            && !self.properties.contains_key("waterlogged")
-        {
+        if self.capabilities.waterloggable && !self.properties.contains_key("waterlogged") {
             return Err(format!(
                 "{} is waterloggable but has no canonical 'waterlogged' state property",
                 self.block_id
@@ -1121,9 +1119,7 @@ impl BlockStateRegistry {
         Ok(members.contains(block_id))
     }
 
-    pub fn block_tags(
-        &self,
-    ) -> impl Iterator<Item = (&NamespacedId, &BTreeSet<NamespacedId>)> {
+    pub fn block_tags(&self) -> impl Iterator<Item = (&NamespacedId, &BTreeSet<NamespacedId>)> {
         self.block_tags.iter()
     }
 
@@ -1219,12 +1215,12 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
-        BlockBehaviorHandler, BlockFace, BlockLightProperties, BlockMiningProperties,
-        BlockPersistenceProperties, BlockSupportFaces, BlockSupportRule, BlockCapabilities,
-        BlockPositionOffset, BlockModel, BlockModelVariant, BlockStateDefinition, BlockStateRegistry, CollisionShape,
-        FaceCullingRule, FaceOcclusion, FaceTextureMaps, FaceUvTransform,
-        FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry, PhysicalProperties,
-        RenderClass, SelectionShape, StatePropertyDefinition, UnitBox,
+        BlockBehaviorHandler, BlockCapabilities, BlockFace, BlockLightProperties,
+        BlockMiningProperties, BlockModel, BlockModelVariant, BlockPersistenceProperties,
+        BlockPositionOffset, BlockStateDefinition, BlockStateRegistry, BlockSupportFaces,
+        BlockSupportRule, CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps,
+        FaceUvTransform, FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry,
+        PhysicalProperties, RenderClass, SelectionShape, StatePropertyDefinition, UnitBox,
     };
     use crate::voxel::{
         BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, CollisionShapeTable,
@@ -1954,11 +1950,34 @@ mod tests {
             max_horizontal_offset: 0.25,
         };
         let cases = [
-            (BlockPosition { x: 0, y: 0, z: 0 }, [0xbd80_0000, 0xbd80_0000]),
-            (BlockPosition { x: 1, y: 0, z: 0 }, [0x3cee_eef0, 0xbb88_8888]),
-            (BlockPosition { x: 1, y: 24, z: 8 }, [0xbd3b_bbbc, 0xbd19_999a]),
-            (BlockPosition { x: -1, y: -64, z: -1 }, [0xbcaa_aaaa, 0xbcaa_aaaa]),
-            (BlockPosition { x: 17, y: 12, z: -31 }, [0x3caa_aaac, 0xbd19_999a]),
+            (
+                BlockPosition { x: 0, y: 0, z: 0 },
+                [0xbd80_0000, 0xbd80_0000],
+            ),
+            (
+                BlockPosition { x: 1, y: 0, z: 0 },
+                [0x3cee_eef0, 0xbb88_8888],
+            ),
+            (
+                BlockPosition { x: 1, y: 24, z: 8 },
+                [0xbd3b_bbbc, 0xbd19_999a],
+            ),
+            (
+                BlockPosition {
+                    x: -1,
+                    y: -64,
+                    z: -1,
+                },
+                [0xbcaa_aaaa, 0xbcaa_aaaa],
+            ),
+            (
+                BlockPosition {
+                    x: 17,
+                    y: 12,
+                    z: -31,
+                },
+                [0x3caa_aaac, 0xbd19_999a],
+            ),
         ];
         for (position, expected_bits) in cases {
             let resolved = offset.resolve(position).unwrap();
@@ -2023,7 +2042,12 @@ mod tests {
 
         let mut invalid = capabilities.clone();
         invalid.model.culling = FaceCullingRule::OpaqueFullFace;
-        assert!(invalid.validate().unwrap_err().contains("FaceCullingRule::Never"));
+        assert!(
+            invalid
+                .validate()
+                .unwrap_err()
+                .contains("FaceCullingRule::Never")
+        );
 
         let mut invalid = capabilities.clone();
         invalid.selection = SelectionShape::FullCube;
