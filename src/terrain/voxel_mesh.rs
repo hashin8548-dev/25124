@@ -8313,6 +8313,21 @@ mod owner_map_source_pbr_gpu_tests {
         }
     }
 
+    fn poll_owner_map_readback_device(
+        render_device: Res<bevy::render::renderer::RenderDevice>,
+        mut frames: Local<u32>,
+    ) {
+        *frames += 1;
+        if let Err(error) =
+            render_device.poll(bevy::render::render_resource::PollType::Poll)
+        {
+            warn!(
+                "Owner-map readback device poll failed at render frame {}: {error}",
+                *frames
+            );
+        }
+    }
+
     fn trace_owner_map_readback_source(
         handles: Query<(&bevy::render::sync_world::MainEntity, &Readback)>,
         gpu_images: Res<
@@ -9238,6 +9253,11 @@ mod owner_map_source_pbr_gpu_tests {
             bevy::render::Render,
             trace_owner_map_readback_source
                 .after(bevy::render::RenderSystems::PrepareResources),
+        );
+        render_app.add_systems(
+            bevy::render::Render,
+            poll_owner_map_readback_device
+                .in_set(bevy::render::RenderSystems::PostCleanup),
         );
 
         assert!(
