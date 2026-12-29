@@ -8978,30 +8978,38 @@ mod owner_map_source_pbr_gpu_tests {
             Image::new_target_texture(OWNER_EDGE, OWNER_EDGE, TextureFormat::Rgba8UnormSrgb, None);
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target_handle = images.add(target);
-        commands.spawn((
-            Camera3d::default(),
-            AmbientLight {
-                color: Color::WHITE,
-                brightness: 100.0,
-                ..default()
-            },
-            bevy::camera::Exposure { ev100: 14.0 },
-            Camera {
-                clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
-                ..default()
-            },
-            RenderTarget::Image(target_handle.clone().into()),
-            Projection::Orthographic(OrthographicProjection {
-                scale: 5.0 / OWNER_EDGE as f32,
-                ..OrthographicProjection::default_3d()
-            }),
-            Msaa::Off,
-            bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
-            bevy::core_pipeline::tonemapping::DebandDither::Disabled,
-            Transform::from_translation(Vec3::new(3.5, 2.3, 10.0)).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-        let readback_entity = commands.spawn(Readback::texture(target_handle)).id();
-        readbacks.entity = Some(readback_entity);
+        let camera_entity = commands
+            .spawn((
+                Camera3d {
+                    depth_texture_usages: (TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::COPY_SRC)
+                        .into(),
+                    ..default()
+                },
+                AmbientLight {
+                    color: Color::WHITE,
+                    brightness: 100.0,
+                    ..default()
+                },
+                bevy::camera::Exposure { ev100: 14.0 },
+                Camera {
+                    clear_color: ClearColorConfig::Custom(Color::srgb(0.02, 0.025, 0.04)),
+                    ..default()
+                },
+                RenderTarget::Image(target_handle.clone().into()),
+                Projection::Orthographic(OrthographicProjection {
+                    scale: 5.0 / OWNER_EDGE as f32,
+                    ..OrthographicProjection::default_3d()
+                }),
+                Msaa::Off,
+                bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
+                bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+                Transform::from_translation(Vec3::new(3.5, 2.3, 10.0))
+                    .looking_at(Vec3::ZERO, Vec3::Y),
+                Readback::texture(target_handle),
+            ))
+            .id();
+        readbacks.entity = Some(camera_entity);
         readbacks.scene_ready = true;
     }
 
