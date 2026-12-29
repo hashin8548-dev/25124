@@ -1,5 +1,5 @@
 name: 25124 Local Windows JIT Validation
-run-name: 25124 Local Windows JIT / ${{ inputs.request_id }}
+run-name: 25124 Local Windows JIT / ${{ github.event.inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: 25124-local-windows-jit-${{ inputs.request_id }}
+  group: 25124-local-windows-jit-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -199,3 +199,4 @@ jobs:
           if (Test-Path -LiteralPath $rustRoot) {
             Remove-Item -LiteralPath $rustRoot -Recurse -Force -ErrorAction Continue
           }
+
