@@ -2174,7 +2174,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pinned_1_19_2_bedrock_and_sand_variants_render_from_catalogue_data() {
+    fn pinned_1_19_2_bedrock_and_dirt_variants_render_from_catalogue_data() {
         let cases = [
             (
                 "minecraft:bedrock",
@@ -2204,24 +2204,6 @@ pub(super) mod tests {
                     })
                     .to_vec(),
             ),
-            (
-                "minecraft:red_sand",
-                [0, 90, 180, 270]
-                    .map(|y_rotation_degrees| BlockModelTransform {
-                        y_rotation_degrees,
-                        ..Default::default()
-                    })
-                    .to_vec(),
-            ),
-            (
-                "minecraft:sand",
-                [0, 90, 180, 270]
-                    .map(|y_rotation_degrees| BlockModelTransform {
-                        y_rotation_degrees,
-                        ..Default::default()
-                    })
-                    .to_vec(),
-            ),
         ];
 
         for (block_id, expected_transforms) in cases {
@@ -2231,6 +2213,44 @@ pub(super) mod tests {
                 assert_eq!(actual_transform, expected_transform);
                 assert_mesh_faces_and_uv(&output, block_id, position, actual_transform, None);
             }
+        }
+    }
+
+    #[test]
+    fn pinned_1_19_2_sand_variants_remain_unresolved_and_not_registerable() {
+        let catalogue: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/voxel_block_catalogue.json"))
+                .expect("pinned 1.19.2 voxel catalogue must parse");
+
+        for block_id in ["minecraft:sand", "minecraft:red_sand"] {
+            let entry = catalogue["entries"]
+                .as_array()
+                .expect("voxel catalogue entries must be an array")
+                .iter()
+                .find(|entry| entry["block_id"].as_str() == Some(block_id))
+                .unwrap_or_else(|| panic!("pinned catalogue entry missing for {block_id}"));
+            assert_eq!(
+                entry["status"].as_str(),
+                Some("unresolved"),
+                "{block_id} must remain outside runtime candidate admission"
+            );
+
+            let definition: BlockStateDefinition =
+                serde_json::from_value(entry["definition"].clone())
+                    .unwrap_or_else(|error| panic!("{block_id} definition must deserialize: {error}"));
+            assert!(
+                !definition.capabilities.behavior.is_registerable(),
+                "{block_id} gravity/falling behavior must remain blocked until its owner lifecycle exists"
+            );
+
+            let mut registry = BlockStateRegistry::new();
+            let error = registry
+                .register(definition)
+                .expect_err("unresolved sand identities must not enter the runtime state registry");
+            assert!(
+                error.contains("not admitted for runtime registration"),
+                "{block_id} must preserve the explicit runtime admission guard: {error}"
+            );
         }
     }
 
@@ -8335,6 +8355,90 @@ mod owner_map_source_pbr_gpu_tests {
         )
     }
 
+    #[derive(Clone, Copy)]
+    enum OwnerMapTexturePipeline {
+        CompiledKtx2,
+        SourcePng,
+    }
+
+    fn owner_source_fingerprint(path: &std::path::Path) -> String {
+        const FNV1A64_OFFSET: u64 = 0xcbf29ce484222325;
+        const FNV1A64_PRIME: u64 = 0x00000100000001b3;
+
+        let bytes = fs::read(path)
+            .unwrap_or_else(|error| panic!("could not read owner source {}: {error}", path.display()));
+        let mut hash = FNV1A64_OFFSET;
+        for byte in &bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(FNV1A64_PRIME);
+        }
+        format!("{hash:016x}:{}", bytes.len())
+    }
+
+    fn assert_owner_compiled_manifest_sources(
+        key: &str,
+        assets_root: &std::path::Path,
+        albedo_filename: &str,
+        normal_filename: &str,
+        specular_filename: &str,
+    ) {
+        let (block_id, face) = key.split_once("::").unwrap_or((key, ""));
+        let mut manifest_path = assets_root.join("textures/compiled").join(block_id);
+        if !face.is_empty() {
+            manifest_path.push("faces");
+            manifest_path.push(face);
+        }
+        manifest_path.push("manifest.json");
+        let manifest_bytes = fs::read(&manifest_path).unwrap_or_else(|error| {
+            panic!(
+                "{key} compiled owner manifest {} must be readable: {error}",
+                manifest_path.display()
+            )
+        });
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .unwrap_or_else(|error| panic!("{key} compiled owner manifest must parse: {error}"));
+        assert_eq!(manifest["schema_version"].as_u64(), Some(1));
+        assert_eq!(manifest["block_id"].as_str(), Some(block_id));
+        assert_eq!(manifest["face"].as_str(), if face.is_empty() { None } else { Some(face) });
+
+        for (role, filename) in [
+            ("albedo", albedo_filename),
+            ("normal", normal_filename),
+            ("specular", specular_filename),
+        ] {
+            let relative_path = format!("textures/block/{filename}");
+            assert_eq!(
+                manifest["source"][role].as_str(),
+                Some(relative_path.as_str()),
+                "{key} compiled manifest must preserve the exact owner {role} source path"
+            );
+            let fingerprint = owner_source_fingerprint(&assets_root.join(&relative_path));
+            assert_eq!(
+                manifest["source_fingerprints"][role].as_str(),
+                Some(fingerprint.as_str()),
+                "{key} compiled manifest {role} fingerprint must match the owner source bytes"
+            );
+        }
+
+        let outputs = &manifest["outputs"];
+        for (role, filename) in [
+            ("albedo", "albedo.ktx2"),
+            ("normal", "normal_rg.ktx2"),
+            ("depth", "depth.ktx2"),
+            ("metallic_roughness", "metallic_roughness_rg.ktx2"),
+        ] {
+            assert_eq!(
+                outputs[role].as_str(),
+                Some(filename),
+                "{key} compiled manifest must preserve the {role} KTX2 output"
+            );
+        }
+        assert!(
+            outputs.get("emissive").is_none(),
+            "{key} manifest must not claim an emissive output absent from the owner inventory"
+        );
+    }
+
     fn assert_owner_material_formats(
         key: &str,
         handles: (
@@ -8345,42 +8449,78 @@ mod owner_map_source_pbr_gpu_tests {
             Option<Handle<Image>>,
         ),
         images: &Assets<Image>,
+        pipeline: OwnerMapTexturePipeline,
         expects_emission: bool,
     ) {
         let (albedo_handle, normal_handle, depth_handle, metallic_handle, emissive_handle) =
             handles;
+        let (
+            albedo_format,
+            albedo_mips,
+            normal_format,
+            normal_mips,
+            depth_format,
+            depth_mips,
+            metallic_format,
+            metallic_mips,
+            emissive_format,
+            emissive_mips,
+        ) = match pipeline {
+            OwnerMapTexturePipeline::CompiledKtx2 => (
+                TextureFormat::Bc7RgbaUnormSrgb,
+                11,
+                TextureFormat::Bc5RgUnorm,
+                11,
+                TextureFormat::Bc4RUnorm,
+                1,
+                TextureFormat::Bc5RgUnorm,
+                11,
+                TextureFormat::Bc7RgbaUnorm,
+                11,
+            ),
+            OwnerMapTexturePipeline::SourcePng => (
+                TextureFormat::Rgba8UnormSrgb,
+                11,
+                TextureFormat::Rgba8Unorm,
+                1,
+                TextureFormat::R8Unorm,
+                1,
+                TextureFormat::Rgba8Unorm,
+                1,
+                TextureFormat::Rgba8Unorm,
+                1,
+            ),
+        };
+
         let albedo = images.get(&albedo_handle).unwrap();
         assert_eq!(
-            albedo.texture_descriptor.format,
-            TextureFormat::Rgba8UnormSrgb,
-            "{key} owner albedo must enter the renderer as an sRGB RGBA8 image"
+            albedo.texture_descriptor.format, albedo_format,
+            "{key} owner albedo format does not match its {:?} source pipeline",
+            pipeline
         );
-        assert_eq!(
-            albedo.texture_descriptor.size.width, 1024,
-            "{key} owner albedo width changed"
-        );
+        assert_eq!(albedo.texture_descriptor.size.width, 1024, "{key} owner albedo width changed");
         assert_eq!(albedo.texture_descriptor.size.height, 1024);
-        assert_eq!(albedo.texture_descriptor.mip_level_count, 11);
+        assert_eq!(albedo.texture_descriptor.mip_level_count, albedo_mips);
 
         let normal = images.get(&normal_handle).unwrap();
         assert_eq!(
-            normal.texture_descriptor.format,
-            TextureFormat::Rgba8Unorm,
-            "{key} normal RGB must stay linear"
+            normal.texture_descriptor.format, normal_format,
+            "{key} owner normal format does not match its {:?} source pipeline",
+            pipeline
         );
-        assert_eq!(normal.texture_descriptor.mip_level_count, 11);
+        assert_eq!(normal.texture_descriptor.mip_level_count, normal_mips);
 
         let depth = images.get(&depth_handle).unwrap();
-        assert_eq!(depth.texture_descriptor.format, TextureFormat::R8Unorm);
-        assert_eq!(depth.texture_descriptor.mip_level_count, 1);
+        assert_eq!(depth.texture_descriptor.format, depth_format);
+        assert_eq!(depth.texture_descriptor.mip_level_count, depth_mips);
 
         let metallic = images.get(&metallic_handle).unwrap();
         assert_eq!(
-            metallic.texture_descriptor.format,
-            TextureFormat::Rgba8Unorm,
-            "{key} oldPBR specular R/G must stay linear"
+            metallic.texture_descriptor.format, metallic_format,
+            "{key} owner metallic/roughness format does not match its {:?} source pipeline",
+            pipeline
         );
-        assert_eq!(metallic.texture_descriptor.mip_level_count, 11);
+        assert_eq!(metallic.texture_descriptor.mip_level_count, metallic_mips);
 
         assert_eq!(
             emissive_handle.is_some(),
@@ -8389,11 +8529,8 @@ mod owner_map_source_pbr_gpu_tests {
         );
         if let Some(emissive_handle) = emissive_handle {
             let emissive = images.get(&emissive_handle).unwrap();
-            assert_eq!(
-                emissive.texture_descriptor.format,
-                TextureFormat::Rgba8Unorm
-            );
-            assert_eq!(emissive.texture_descriptor.mip_level_count, 11);
+            assert_eq!(emissive.texture_descriptor.format, emissive_format);
+            assert_eq!(emissive.texture_descriptor.mip_level_count, emissive_mips);
         }
     }
 
@@ -8609,11 +8746,11 @@ mod owner_map_source_pbr_gpu_tests {
             &images,
         );
 
-        assert_owner_material_formats("oak_log::side", side_handles.clone(), &images, false);
-        assert_owner_material_formats("oak_log::top", top_handles.clone(), &images, false);
-        assert_owner_material_formats("oak_planks", planks_handles.clone(), &images, false);
-        assert_owner_material_formats("sponge", sponge_handles.clone(), &images, false);
-        assert_owner_material_formats("wet_sponge", wet_handles.clone(), &images, true);
+        assert_owner_material_formats("oak_log::side", side_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
+        assert_owner_material_formats("oak_log::top", top_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
+        assert_owner_material_formats("oak_planks", planks_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
+        assert_owner_material_formats("sponge", sponge_handles.clone(), &images, OwnerMapTexturePipeline::CompiledKtx2, false);
+        assert_owner_material_formats("wet_sponge", wet_handles.clone(), &images, OwnerMapTexturePipeline::SourcePng, true);
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let assets_root = project_root.join("assets");
@@ -8625,6 +8762,7 @@ mod owner_map_source_pbr_gpu_tests {
                 "oak_log_s.png",
                 &side_handles,
                 0_usize,
+                OwnerMapTexturePipeline::CompiledKtx2,
             ),
             (
                 "oak_log::top",
@@ -8633,6 +8771,7 @@ mod owner_map_source_pbr_gpu_tests {
                 "oak_log_top_s.png",
                 &top_handles,
                 0_usize,
+                OwnerMapTexturePipeline::CompiledKtx2,
             ),
             (
                 "oak_planks",
@@ -8641,6 +8780,7 @@ mod owner_map_source_pbr_gpu_tests {
                 "oak_planks_s.png",
                 &planks_handles,
                 0_usize,
+                OwnerMapTexturePipeline::CompiledKtx2,
             ),
             (
                 "sponge",
@@ -8649,6 +8789,7 @@ mod owner_map_source_pbr_gpu_tests {
                 "sponge_s.png",
                 &sponge_handles,
                 0_usize,
+                OwnerMapTexturePipeline::CompiledKtx2,
             ),
             (
                 "wet_sponge",
@@ -8657,30 +8798,49 @@ mod owner_map_source_pbr_gpu_tests {
                 "wet_sponge_s.png",
                 &wet_handles,
                 161_usize,
+                OwnerMapTexturePipeline::SourcePng,
             ),
         ];
-        for (key, albedo, normal, specular, handles, expected_sparse_emission) in owner_map_inputs {
-            assert_owner_albedo_codes(
-                key,
-                &assets_root.join("textures/block").join(albedo),
-                &handles.0,
-                &images,
-            );
-            assert_owner_normal_rgb_and_height(
-                key,
-                &assets_root.join("textures/block").join(normal),
-                &handles.1,
-                &handles.2,
-                &images,
-            );
-            assert_owner_specular_channels(
-                key,
-                &assets_root.join("textures/block").join(specular),
-                &handles.3,
-                handles.4.as_ref(),
-                &images,
-                expected_sparse_emission,
-            );
+        for (
+            key,
+            albedo,
+            normal,
+            specular,
+            handles,
+            expected_sparse_emission,
+            pipeline,
+        ) in owner_map_inputs
+        {
+            match pipeline {
+                OwnerMapTexturePipeline::CompiledKtx2 => {
+                    assert_owner_compiled_manifest_sources(
+                        key, &assets_root, albedo, normal, specular,
+                    );
+                }
+                OwnerMapTexturePipeline::SourcePng => {
+                    assert_owner_albedo_codes(
+                        key,
+                        &assets_root.join("textures/block").join(albedo),
+                        &handles.0,
+                        &images,
+                    );
+                    assert_owner_normal_rgb_and_height(
+                        key,
+                        &assets_root.join("textures/block").join(normal),
+                        &handles.1,
+                        &handles.2,
+                        &images,
+                    );
+                    assert_owner_specular_channels(
+                        key,
+                        &assets_root.join("textures/block").join(specular),
+                        &handles.3,
+                        handles.4.as_ref(),
+                        &images,
+                        expected_sparse_emission,
+                    );
+                }
+            }
         }
 
         let oak_log_side_outliers = {

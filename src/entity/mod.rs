@@ -6980,7 +6980,7 @@ mod tests {
         assert!(can_start_ground_jump(
             true,
             false,
-            GROUND_CONTACT_UPWARD_VELOCITY_EPSILON_M_S * 0.5
+            GROUND_JUMP_VERTICAL_VELOCITY_EPSILON_M_S * 0.5
         ));
         assert!(!can_start_ground_jump(false, false, 0.0));
         assert!(!can_start_ground_jump(true, true, 0.0));

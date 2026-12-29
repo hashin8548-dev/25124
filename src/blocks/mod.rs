@@ -2762,7 +2762,7 @@ mod tests {
         assert_eq!(catalog.selectable_block_id(3), Some("sand"));
         assert_eq!(catalog.selectable_block_id(10), Some("bedrock"));
         assert_eq!(cycled_block_id(&catalog, "stone", 1), Some("coarse_dirt"));
-        assert_eq!(cycled_block_id(&catalog, "dirt", -1), Some("obsidian"));
+        assert_eq!(cycled_block_id(&catalog, "dirt", -1), Some("sponge"));
         assert!(!catalog.selection_order.iter().any(|id| id == "mud"));
     }
 

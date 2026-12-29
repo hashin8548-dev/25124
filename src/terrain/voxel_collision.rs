@@ -632,7 +632,12 @@ mod tests {
                 .unwrap();
         }
 
-        VoxelChunkRegion::new(region_coord, region_coord, chunks).unwrap()
+        VoxelChunkRegion::new(
+            region_coord,
+            [region_coord[0] * 8, region_coord[1] * 8],
+            chunks,
+        )
+        .unwrap()
     }
 
     fn full_cube_region(
