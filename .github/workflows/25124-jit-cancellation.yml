@@ -43,13 +43,13 @@ jobs:
         run: |
           set -euo pipefail
           api="https://api.github.com/repos/$GITHUB_REPOSITORY"
-          response="$(curl --fail --silent --show-error \\
-            -H "Accept: application/vnd.github+json" \\
-            -H "Authorization: Bearer $GH_TOKEN" \\
-            -H "X-GitHub-Api-Version: 2026-03-10" \\
+          response="$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
             "$api/contents/$REQUEST_PATH?ref=$GITHUB_SHA")"
           encoded="$(jq -er '.content | select(type == "string")' <<< "$response")"
-          request="$(printf '%s' "$encoded" | tr -d '\\n' | base64 --decode)"
+          request="$(printf '%s' "$encoded" | tr -d '\n' | base64 --decode)"
           filename="${REQUEST_PATH##*/}"
           filename_run_id="${filename%.json}"
           schema="$(jq -er '.schema_version | select(type == "number")' <<< "$request")"
@@ -100,7 +100,7 @@ jobs:
           fi
           [[ "$status" == "queued" || "$status" == "in_progress" ]]
 
-          code="$(curl --silent --show-error -o /dev/null -w '%{http_code}' -X POST \\
+          code="$(curl --silent --show-error -o /dev/null -w '%{http_code}' -X POST \
             "${headers[@]}" "$run_uri/cancel")"
           [[ "$code" == "202" || "$code" == "409" ]]
 
