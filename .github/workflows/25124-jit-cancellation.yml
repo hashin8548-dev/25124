@@ -32,7 +32,7 @@ jobs:
             echo "Expected exactly one newly added cancellation request file and no other changed paths."
             exit 1
           fi
-          printf 'path=%s\\n' "${added_files[0]}" >> "$GITHUB_OUTPUT"
+          echo "path=${added_files[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Fetch and validate the request file
         id: validated
@@ -62,8 +62,8 @@ jobs:
           [[ "$run_id" =~ ^[0-9]{11}$ ]]
           [[ "$request_id" =~ ^[0-9a-f]{12}$ ]]
           [[ "${#reason}" -ge 10 && "${#reason}" -le 240 ]]
-          printf 'run_id=%s\\n' "$run_id" >> "$GITHUB_OUTPUT"
-          printf 'request_id=%s\\n' "$request_id" >> "$GITHUB_OUTPUT"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "request_id=$request_id" >> "$GITHUB_OUTPUT"
 
       - name: Verify and cancel the exact 25124 JIT run
         shell: bash
