@@ -8498,7 +8498,7 @@ mod owner_map_source_pbr_gpu_tests {
                 TextureFormat::Rgba8Unorm,
                 1,
                 TextureFormat::Rgba8Unorm,
-                1,
+                11,
             ),
         };
 
