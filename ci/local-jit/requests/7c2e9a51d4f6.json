@@ -1,8 +1,17 @@
 {
-  "schema_version": 1,
-  "request_id": "7c2e9a51d4f6",
-  "target_ref": "integration/natural-terrain-vegetation-wip",
-  "target_sha": "b8f43f5d66864a44d1358b1029641683eb40f6bf",
-  "status": "queued",
-  "created_utc": "2026-12-28T22:23:00-06:00"
+    "schema_version":  1,
+    "request_id":  "7c2e9a51d4f6",
+    "target_ref":  "integration/natural-terrain-vegetation-wip",
+    "target_sha":  "b8f43f5d66864a44d1358b1029641683eb40f6bf",
+    "status":  "failed",
+    "created_utc":  "2026-12-28T22:23:00-06:00",
+    "run_id":  null,
+    "run_url":  null,
+    "conclusion":  "failure",
+    "worker_job_membership_verified":  false,
+    "runner_deregistered":  true,
+    "job_accounting":  null,
+    "result_message":  "Main workflow changed from the reviewed blob: 82859d4da2e482095b18137134647acc0c9b5ac0",
+    "status_message":  "Main workflow changed from the reviewed blob: 82859d4da2e482095b18137134647acc0c9b5ac0",
+    "updated_utc":  "2026-12-29T04:23:34.6840295Z"
 }
