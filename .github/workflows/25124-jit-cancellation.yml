@@ -1,0 +1,125 @@
+name: 25124 JIT Queue Cancellation
+run-name: 25124 JIT Cancel / ${{ github.event.after }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ci/local-jit/cancellations/*.json"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: 25124-jit-cancel-${{ github.event.after }}
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    if: github.repository == 'hashin8548-dev/25124' && github.ref == 'refs/heads/main' && github.actor == 'hashin8548-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate exactly one newly added cancellation request
+        id: request
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t added_files < <(jq -r '[.commits[]? | .added[]?] | unique[] | select(test("^ci/local-jit/cancellations/[0-9]{11}\\.json$"))' "$GITHUB_EVENT_PATH")
+          mapfile -t changed_files < <(jq -r '[.commits[]? | (.added[]?, .modified[]?, .removed[]?)] | unique[]' "$GITHUB_EVENT_PATH")
+          if [[ "${#added_files[@]}" -ne 1 || "${#changed_files[@]}" -ne 1 || "${changed_files[0]:-}" != "${added_files[0]:-}" ]]; then
+            echo "Expected exactly one newly added cancellation request file and no other changed paths."
+            exit 1
+          fi
+          printf 'path=%s\\n' "${added_files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch and validate the request file
+        id: validated
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_PATH: ${{ steps.request.outputs.path }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          response="$(curl --fail --silent --show-error \\
+            -H "Accept: application/vnd.github+json" \\
+            -H "Authorization: Bearer $GH_TOKEN" \\
+            -H "X-GitHub-Api-Version: 2026-03-10" \\
+            "$api/contents/$REQUEST_PATH?ref=$GITHUB_SHA")"
+          encoded="$(jq -er '.content | select(type == "string")' <<< "$response")"
+          request="$(printf '%s' "$encoded" | tr -d '\\n' | base64 --decode)"
+          filename="${REQUEST_PATH##*/}"
+          filename_run_id="${filename%.json}"
+          schema="$(jq -er '.schema_version | select(type == "number")' <<< "$request")"
+          run_id="$(jq -er '.run_id | select(type == "number")' <<< "$request")"
+          request_id="$(jq -er '.request_id | select(type == "string")' <<< "$request")"
+          reason="$(jq -er '.reason | select(type == "string")' <<< "$request")"
+          jq -e 'type == "object" and (keys | sort) == ["reason", "request_id", "run_id", "schema_version"]' <<< "$request" >/dev/null
+          [[ "$schema" == "1" ]]
+          [[ "$run_id" == "$filename_run_id" ]]
+          [[ "$run_id" =~ ^[0-9]{11}$ ]]
+          [[ "$request_id" =~ ^[0-9a-f]{12}$ ]]
+          [[ "${#reason}" -ge 10 && "${#reason}" -le 240 ]]
+          printf 'run_id=%s\\n' "$run_id" >> "$GITHUB_OUTPUT"
+          printf 'request_id=%s\\n' "$request_id" >> "$GITHUB_OUTPUT"
+
+      - name: Verify and cancel the exact 25124 JIT run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_RUN_ID: ${{ steps.validated.outputs.run_id }}
+          REQUEST_ID: ${{ steps.validated.outputs.request_id }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          headers=(-H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" -H "X-GitHub-Api-Version: 2026-03-10")
+          run_uri="$api/actions/runs/$TARGET_RUN_ID"
+          run_json="$(curl --fail --silent --show-error "${headers[@]}" "$run_uri")"
+          workflow_id="$(jq -er '.workflow_id' <<< "$run_json")"
+          event="$(jq -er '.event' <<< "$run_json")"
+          repository="$(jq -er '.repository.full_name' <<< "$run_json")"
+          actor="$(jq -er '.actor.login' <<< "$run_json")"
+          branch="$(jq -er '.head_branch' <<< "$run_json")"
+          title="$(jq -er '.name' <<< "$run_json")"
+          status="$(jq -er '.status' <<< "$run_json")"
+
+          [[ "$workflow_id" == "469034096" ]]
+          [[ "$event" == "workflow_dispatch" ]]
+          [[ "$repository" == "hashin8548-dev/25124" ]]
+          [[ "$actor" == "hashin8548-dev" ]]
+          [[ "$branch" == "main" ]]
+          [[ "$title" == "25124 Local Windows JIT / $REQUEST_ID" ]]
+
+          if [[ "$status" == "completed" ]]; then
+            conclusion="$(jq -er '.conclusion' <<< "$run_json")"
+            [[ "$conclusion" == "cancelled" ]]
+            echo "The exact requested JIT run was already cancelled."
+            exit 0
+          fi
+          [[ "$status" == "queued" || "$status" == "in_progress" ]]
+
+          code="$(curl --silent --show-error -o /dev/null -w '%{http_code}' -X POST \\
+            "${headers[@]}" "$run_uri/cancel")"
+          [[ "$code" == "202" || "$code" == "409" ]]
+
+          for attempt in $(seq 1 30); do
+            current="$(curl --fail --silent --show-error "${headers[@]}" "$run_uri")"
+            current_status="$(jq -er '.status' <<< "$current")"
+            if [[ "$current_status" == "completed" ]]; then
+              conclusion="$(jq -er '.conclusion' <<< "$current")"
+              [[ "$conclusion" == "cancelled" ]]
+              {
+                echo "## 25124 JIT queue cancellation"
+                echo
+                echo "- Run ID: $TARGET_RUN_ID"
+                echo "- Request ID: $REQUEST_ID"
+                echo "- Result: cancelled"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for the exact JIT run to reach completed/cancelled."
+          exit 1
