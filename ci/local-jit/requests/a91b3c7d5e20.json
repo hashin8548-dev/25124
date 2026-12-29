@@ -3,15 +3,19 @@
   "request_id": "a91b3c7d5e20",
   "target_ref": "integration/natural-terrain-vegetation-wip",
   "target_sha": "b8f43f5d66864a44d1358b1029641683eb40f6bf",
-  "status": "cancel_requested",
+  "status": "cancelled",
   "created_utc": "2026-12-28T22:10:00-06:00",
   "runner_name": "25124-acer-jit-a91b3c7d5e20",
   "run_id": 52446742433,
   "run_url": "https://github.com/hashin8548-dev/25124/actions/runs/52446742433",
+  "conclusion": "cancelled",
   "worker_job_membership_verified": true,
   "pwsh_job_membership_verified": true,
   "cpu_rate_readback": 5000,
   "job_memory_limit_bytes": 1073741824,
-  "status_message": "Broker was stopped by the local controller during step 4 (detached fetch/LFS). GitHub force-cancel was accepted; the workflow still reports in_progress and the offline JIT runner is busy. Registration cannot yet be deleted while GitHub reports it busy. No validation success is claimed.",
-  "updated_utc": "2026-12-29T04:18:44Z"
+  "job_memory_peak_bytes": null,
+  "runner_deregistered": true,
+  "stage_directory_cleaned": true,
+  "status_message": "The actual Runner.Worker.exe and pinned portable PowerShell 7.7.1 step process were verified inside the 50% CPU / 1 GiB Job Object. The controller intentionally stopped the broker during step 4 (detached source/LFS fetch) for diagnostics; GitHub force-cancel completed and JIT registration self-deregistered. This is a containment proof, not a successful validation run.",
+  "updated_utc": "2026-12-29T04:20:30Z"
 }
