@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "request_id": "2e9a61b8c043",
+  "target_ref": "integration/natural-terrain-vegetation-wip",
+  "target_sha": "c960baa4497fe6f65b40dac0ed3fe30007cb1fb8",
+  "status": "queued",
+  "test_filters": [
+    "terrain::voxel_mesh::owner_map_source_pbr_gpu_tests::owner_oak_sponge_maps_load_bind_and_render_through_production_source_pbr_path"
+  ],
+  "test_backend": "dx12"
+}
