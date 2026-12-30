@@ -108,3 +108,47 @@ test("rejects pillar preview if the source axis handler is not explicitly blocke
  const result=buildPreviewCandidate({entry,material:oakLogMaterial,materialHandle:"oak_log",archetype:pillarArchetype,exists:()=>true});
  assert.match(result.skip,/blocked handler/);
 });
+
+
+const spongeArchetype={
+ id:"sponge-blocked-cube-owner-pbr-preview",preview_only:true,collision_shape_id:"physics_sandbox:full_cube",
+ match:{
+  status:"unresolved",source_behavior_classification:"dynamic",
+  source_class_names:["net.minecraft.block.SpongeBlock"],behavior_disposition:"blocked",
+  behavior_handler_kind:"blocked",required_handler_kinds:["blocked"],require_blocked_handler:true,
+  canonical_state_properties:"empty"
+ },
+ render:{render_class:"opaque",geometry:{kind:"full_cube"},culling:"opaque_full_face"},
+ candidate_physics:{
+  collision:{kind:"full_cube"},selection:{kind:"same_as_collision"},
+  occlusion:{full_faces:["down","up","north","south","west","east"]},
+  support_faces:{full_faces:["down","up","north","south","west","east"]},
+  support:{kind:"none"},physical:{friction:0.6,restitution:0,density_kg_m3:null}
+ }
+};
+const spongeEntry=()=>({
+ block_id:"minecraft:sponge",status:"unresolved",
+ source_behavior:{classification:"dynamic",source_class_name:"net.minecraft.block.SpongeBlock"},
+ behavior_definition:{disposition:"blocked",handler:{kind:"blocked",dependencies:["source sponge neighbor-update/water-absorption lifecycle not integrated"]},blockers:["sponge lifecycle pending"]},
+ canonical_state:{defaults_status:"decoded",properties:{},default_properties:{}},
+ target_semantics:{emitted_block_light:0,block_light_filter:15,hardness:0.6,blast_resistance:0.6,diggable:true,harvest_tool_item_ids:null,drop_item_numeric_ids:[151],material:"mineable/hoe"}
+});
+const spongeMaterial={textures:{
+ albedo:"textures/block/sponge.png",
+ normal:"textures/block/sponge_n.png",
+ specular:"textures/block/sponge_s.png"
+}};
+test("builds a Sponge source-model preview while preserving blocked lifecycle",()=>{
+ const entry=spongeEntry();
+ const result=buildPreviewCandidate({entry,material:spongeMaterial,materialHandle:"sponge",archetype:spongeArchetype,exists:()=>true});
+ assert.equal(result.skip,undefined);
+ assert.equal(result.definition.capabilities.model.default_texture.albedo,"textures/block/sponge.png");
+ assert.equal(result.definition.capabilities.behavior.kind,"blocked");
+ assert.equal(entry.status,"unresolved");
+});
+test("rejects Sponge when its source-blocked behavior descriptor is weakened",()=>{
+ const entry=spongeEntry();
+ entry.behavior_definition.handler.kind="static";
+ const result=buildPreviewCandidate({entry,material:spongeMaterial,materialHandle:"sponge",archetype:spongeArchetype,exists:()=>true});
+ assert.match(result.skip,/handler kind mismatch/);
+});

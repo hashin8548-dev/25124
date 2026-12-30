@@ -179,6 +179,68 @@
           "density_kg_m3": null
         }
       }
+    },
+    {
+      "id": "sponge-blocked-cube-owner-pbr-preview",
+      "preview_only": true,
+      "match": {
+        "status": "unresolved",
+        "source_behavior_classification": "dynamic",
+        "source_class_names": [
+          "net.minecraft.block.SpongeBlock"
+        ],
+        "behavior_disposition": "blocked",
+        "behavior_handler_kind": "blocked",
+        "required_handler_kinds": [
+          "blocked"
+        ],
+        "require_blocked_handler": true,
+        "canonical_state_properties": "empty"
+      },
+      "collision_shape_id": "physics_sandbox:full_cube",
+      "render": {
+        "render_class": "opaque",
+        "geometry": {
+          "kind": "full_cube"
+        },
+        "culling": "opaque_full_face"
+      },
+      "candidate_physics": {
+        "collision": {
+          "kind": "full_cube"
+        },
+        "selection": {
+          "kind": "same_as_collision"
+        },
+        "occlusion": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        },
+        "support_faces": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        },
+        "support": {
+          "kind": "none"
+        },
+        "physical": {
+          "friction": 0.6,
+          "restitution": 0,
+          "density_kg_m3": null
+        }
+      }
     }
   ]
 }
