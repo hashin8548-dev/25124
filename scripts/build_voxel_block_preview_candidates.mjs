@@ -57,7 +57,7 @@ export function buildPreviewCandidate({entry,material,materialHandle,archetype,e
  }};
 }
 function counts(entries){const c={};for(const e of entries)c[e.status]=(c[e.status]??0)+1;return c;}
-export function buildCatalogue({catalogue,materials,archetypes}){
+export function buildCatalogue({catalogue,materials,archetypes,existingCandidateIds=new Set()}){
  if(catalogue.schema_version!==4||archetypes.schema_version!==1)throw Error("schema mismatch");
  if(archetypes.policy?.preview_only!==true||archetypes.policy?.admission_effect!=="none")throw Error("preview policy must not admit blocks");
  const before=counts(catalogue.entries),byId=new Map(catalogue.entries.map(e=>[e.block_id,e]));
@@ -66,6 +66,7 @@ export function buildCatalogue({catalogue,materials,archetypes}){
   if(!archetype.preview_only||!shapeIds.has(archetype.collision_shape_id))throw Error("invalid archetype "+archetype.id);
   for(const [handle,material] of Object.entries(materials.blocks??{})){
    const id="minecraft:"+handle,e=byId.get(id);if(!e)continue;
+   if(existingCandidateIds.has(id)){skipped.push({block_id:id,reason:"already in candidate supplement"});continue;}
    const result=buildPreviewCandidate({entry:e,material,materialHandle:handle,archetype});
    if(result.skip){skipped.push({block_id:id,reason:result.skip});continue;}
    e.material_handle=result.materialHandle;e.collision_shape_id=archetype.collision_shape_id;e.definition=result.definition;
@@ -83,9 +84,9 @@ function main(){
  const catalogue=readJson(CATALOGUE),materials=readJson(MATERIALS),archetypes=readJson(ARCHETYPES);
  const supplementPath=resolve(DATA,"voxel_block_candidates.json");
  const supplement=readJson(supplementPath);
- const result=buildCatalogue({catalogue,materials,archetypes});
- const byId=new Map(catalogue.entries.map(entry=>[entry.block_id,entry]));
  const existing=new Set(supplement.entries.map(entry=>entry.block_id));
+ const result=buildCatalogue({catalogue,materials,archetypes,existingCandidateIds:existing});
+ const byId=new Map(catalogue.entries.map(entry=>[entry.block_id,entry]));
  for(const id of result.generated){
   if(existing.has(id))throw new Error("candidate already exists in supplement: "+id);
   const entry=byId.get(id);
