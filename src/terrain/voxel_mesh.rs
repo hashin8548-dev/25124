@@ -5890,6 +5890,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 })
                 .disable::<bevy::winit::WinitPlugin>(),
         );
+        crate::blocks::register_block_material_texture_loading(&mut app);
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
         app.insert_resource(candidate_config)
             .insert_resource(CandidatePbrReadbackState {
