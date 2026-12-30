@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "request_id": "c70b3f2a18d2",
+  "target_ref": "integration/natural-terrain-vegetation-wip",
+  "target_sha": "8831e3d406000da3bdf312bafbe4942a532e865e",
+  "status": "queued",
+  "test_filters": [
+    "terrain::voxel_mesh::tests::unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr"
+  ],
+  "test_backend": "dx12"
+}
