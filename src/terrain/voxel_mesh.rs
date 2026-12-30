@@ -5860,10 +5860,8 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         };
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let asset_root_id = NEXT_FLOWER_FIXTURE_ASSET_ROOT.fetch_add(
-            1,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let asset_root_id =
+            NEXT_FLOWER_FIXTURE_ASSET_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let assets_root = std::env::temp_dir().join(format!(
             "25124-flower-render-assets-{}-{asset_root_id}",
             std::process::id()

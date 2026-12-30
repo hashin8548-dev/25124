@@ -329,7 +329,6 @@ fn composite_cloud_volume(
     pass.draw(0..3, 0..1);
 }
 
-
 #[cfg(test)]
 mod celestial_tests {
     use super::cloud_celestial_lighting;
