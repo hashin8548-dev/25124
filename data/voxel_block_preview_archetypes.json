@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "preview_only": true,
+    "admission_effect": "none",
+    "asset_source": "data/blocks.json owner project texture paths only",
+    "parcel_material_behavior_used": false,
+    "note": "Preview-only full-cube archetypes. They do not admit canonical block identities or certify collision, selection, occlusion, behavior, or production model fidelity."
+  },
+  "archetypes": [
+    {
+      "id": "static-base-block-full-cube-preview",
+      "preview_only": true,
+      "match": {
+        "status": "unresolved",
+        "source_behavior_classification": "static",
+        "source_class_names": [
+          "net.minecraft.block.Block"
+        ],
+        "behavior_disposition": "static",
+        "canonical_state_properties": "empty"
+      },
+      "collision_shape_id": "physics_sandbox:full_cube",
+      "render": {
+        "render_class": "opaque",
+        "geometry": {
+          "kind": "full_cube"
+        },
+        "culling": "opaque_full_face"
+      },
+      "candidate_physics": {
+        "collision": {
+          "kind": "full_cube"
+        },
+        "selection": {
+          "kind": "same_as_collision"
+        },
+        "occlusion": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        },
+        "support": {
+          "kind": "none"
+        },
+        "physical": {
+          "friction": 0.6,
+          "restitution": 0,
+          "density_kg_m3": null
+        }
+      }
+    }
+  ]
+}
