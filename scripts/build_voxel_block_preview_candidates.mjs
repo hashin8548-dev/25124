@@ -13,45 +13,124 @@ function safeAsset(p){
  const absolute=resolve(ASSETS,p),rel=relative(ASSETS,absolute);
  return !rel||rel.startsWith("..")||isAbsolute(rel)?null:absolute;
 }
-export function buildPreviewCandidate({entry,material,materialHandle,archetype,exists=existsSync}){
- const m=archetype.match??{};
- if(!archetype.preview_only||archetype.collision_shape_id!=="physics_sandbox:full_cube")return {skip:"archetype is not preview-only"};
- if(entry.status!==m.status)return {skip:"status mismatch"};
- if(entry.definition||entry.material_handle)return {skip:"definition already exists"};
- if(entry.source_behavior?.classification!==m.source_behavior_classification)return {skip:"behavior classification mismatch"};
- if(!m.source_class_names?.includes(entry.source_behavior?.source_class_name))return {skip:"source class mismatch"};
- if(entry.behavior_definition?.disposition!==m.behavior_disposition||entry.behavior_definition?.handler?.kind!=="static")return {skip:"source behavior is not static"};
- if(entry.canonical_state?.defaults_status!=="decoded")return {skip:"canonical defaults not decoded"};
- if(m.canonical_state_properties==="empty"&&Object.keys(entry.canonical_state?.properties??{}).length)return {skip:"stateful block requires a variant archetype"};
- if(!entry.target_semantics)return {skip:"target semantics missing"};
- const textures=material?.textures;
- if(!textures?.albedo)return {skip:"owner albedo missing"};
- if(textures.face_variants)return {skip:"face variants require a dedicated archetype"};
+function sameValues(actual, expected) {
+ if(!Array.isArray(actual)||!Array.isArray(expected)||actual.length!==expected.length)return false;
+ const a=[...actual].sort(),e=[...expected].sort();
+ return a.every((value,index)=>value===e[index]);
+}
+function sourceStateMatches(entry, expected) {
+ const actual=entry.canonical_state?.properties??{};
+ if(expected==="empty")return Object.keys(actual).length===0;
+ if(!expected||typeof expected!=="object")return false;
+ if(Object.keys(actual).length!==Object.keys(expected).length)return false;
+ for(const [name,domain] of Object.entries(expected)){
+  const property=actual[name];
+  if(!property||!sameValues(property.allowed_values,domain.allowed_values))return false;
+  if((property.default_value??null)!==(domain.default_value??null))return false;
+  if((entry.canonical_state.default_properties??{})[name]!==domain.default_value)return false;
+ }
+ return true;
+}
+function sourceBehaviorMatches(entry, match) {
+ const evidence=entry.source_behavior??{},behavior=entry.behavior_definition??{},handler=behavior.handler??{};
+ if(evidence.classification!==match.source_behavior_classification)return false;
+ if(!match.source_class_names?.includes(evidence.source_class_name))return false;
+ if(behavior.disposition!==match.behavior_disposition||handler.kind!==match.behavior_handler_kind)return false;
+ const capabilities=evidence.source_class_capability_families??[];
+ for(const family of match.required_source_class_capability_families??[])if(!capabilities.includes(family))return false;
+ const handlers=handler.kind==="composite"?(handler.handlers??[]):[handler];
+ for(const kind of match.required_handler_kinds??[])if(!handlers.some(item=>item.kind===kind))return false;
+ if(match.require_blocked_handler&&!handlers.some(item=>item.kind==="blocked"))return false;
+ return true;
+}
+function resolveMaps(source, assetRoot, exists) {
+ if(!source||typeof source!=="object")return {skip:"owner texture map group is missing"};
  const maps={};
  for(const field of TEXTURE_FIELDS){
-  const value=textures[field];if(value==null)continue;
+  const value=source[field];if(value==null)continue;
   const absolute=safeAsset(value);
   if(!absolute||!exists(absolute))return {skip:"owner map missing or outside assets root: "+field+"="+value};
   maps[field]=value.replaceAll("\\\\","/");
  }
- if(!maps.albedo)return {skip:"owner albedo missing"};
- const parts=String(entry.block_id).split(":");
- if(parts.length!==2||!parts[0]||!parts[1])return {skip:"invalid namespaced block id"};
- const t=entry.target_semantics;
+ if(!maps.albedo)return {skip:"owner albedo is absent"};
+ return {maps};
+}
+function buildModel({entry,material,archetype,exists}) {
+ const render=archetype.render??{},binding=render.texture_binding??{kind:"default"};
+ const faceTextures={};
+ let defaultTexture=null;
+ if(binding.kind==="default"){
+  if(material.textures?.face_variants)return {skip:"source face variants require a face-mapped archetype"};
+  const resolved=resolveMaps(material.textures,ASSETS,exists);
+  if(resolved.skip)return resolved;
+  defaultTexture=resolved.maps;
+ }else if(binding.kind==="face_variants"){
+  for(const [face,group] of Object.entries(binding.faces??{})){
+   const source=material.textures?.face_variants?.[group];
+   const resolved=resolveMaps(source,ASSETS,exists);
+   if(resolved.skip)return {skip:group+": "+resolved.skip};
+   faceTextures[face]=resolved.maps;
+  }
+  if(Object.keys(faceTextures).length!==6)return {skip:"face-mapped archetype must resolve all six cube faces"};
+ }else{
+  return {skip:"unsupported texture binding kind: "+binding.kind};
+ }
+ const model={
+  geometry:render.geometry,
+  face_textures:faceTextures,
+  default_texture:defaultTexture,
+  face_uv:render.face_uv??{},
+  culling:render.culling
+ };
+ if(!model.geometry||!model.culling)return {skip:"archetype is missing model geometry/culling"};
+ const variants=(render.model_variants??[]).map(variant=>({
+  when:variant.when??{},
+  weight:variant.weight??1,
+  transform:{
+   x_rotation_degrees:variant.transform?.x_rotation_degrees??0,
+   y_rotation_degrees:variant.transform?.y_rotation_degrees??0,
+   mirror_u:variant.transform?.mirror_u??false,
+   uv_lock:variant.transform?.uv_lock??false
+  },
+  model
+ }));
+ return {model,variants};
+}
+export function buildPreviewCandidate({entry,material,materialHandle,archetype,exists=existsSync}){
+ const match=archetype.match??{};
+ if(!archetype.preview_only||archetype.collision_shape_id!=="physics_sandbox:full_cube")return {skip:"archetype is not preview-only"};
+ if(entry.status!==match.status)return {skip:"status mismatch"};
+ if(entry.definition||entry.material_handle)return {skip:"definition already exists"};
+ if(!sourceBehaviorMatches(entry,match))return {skip:"source behavior/class capability mismatch"};
+ if(entry.canonical_state?.defaults_status!=="decoded")return {skip:"canonical defaults not decoded"};
+ if(!sourceStateMatches(entry,match.canonical_state_properties))return {skip:"canonical state domain does not match archetype"};
+ if(!entry.target_semantics)return {skip:"target semantics missing"};
+ const modelResult=buildModel({entry,material,archetype,exists});
+ if(modelResult.skip)return modelResult;
+ const properties={};
+ for(const [name,property] of Object.entries(entry.canonical_state.properties??{})){
+  properties[name]={allowed_values:[...property.allowed_values],default_value:property.default_value??null};
+ }
+ const t=entry.target_semantics,candidatePhysics=archetype.candidate_physics??{};
  return {materialHandle,definition:{
-  block_id:{namespace:parts[0],path:parts[1]},
-  properties:{...(entry.canonical_state.default_properties??{})},
+  block_id:{namespace:entry.block_id.split(":")[0],path:entry.block_id.split(":")[1]},
+  properties,
   capabilities:{
-   model:{geometry:archetype.render.geometry,face_textures:{},default_texture:maps,face_uv:{},culling:archetype.render.culling},
-   model_variants:[],render_class:archetype.render.render_class,
-   collision:archetype.candidate_physics.collision,selection:archetype.candidate_physics.selection,
-   occlusion:archetype.candidate_physics.occlusion,physical:archetype.candidate_physics.physical,
+   model:modelResult.model,
+   model_variants:modelResult.variants,
+   render_class:archetype.render.render_class,
+   collision:candidatePhysics.collision,
+   selection:candidatePhysics.selection,
+   occlusion:candidatePhysics.occlusion,
+   support_faces:candidatePhysics.support_faces,
+   physical:candidatePhysics.physical,
    interactions:{breakable:Boolean(t.diggable),placeable:true,replaceable:false},
-   fluid:null,waterloggable:false,light:{emitted:t.emitted_block_light,filter:t.block_light_filter},
-   support:archetype.candidate_physics.support,
+   fluid:null,waterloggable:false,
+   light:{emitted:t.emitted_block_light,filter:t.block_light_filter},
+   support:candidatePhysics.support,
    mining:{hardness:t.hardness,blast_resistance:t.blast_resistance,diggable:t.diggable,
     harvest_tool_item_ids:t.harvest_tool_item_ids??null,drop_item_numeric_ids:[...(t.drop_item_numeric_ids??[])],source_material:t.material},
-   behavior:entry.behavior_definition,
+   behavior:entry.behavior_definition.handler,
    persistence:{persist_pending_ticks:false,behavior_payload_version:null,random_tick_policy:"none",scheduled_tick_policy:{kind:"none"}}
   }
  }};
@@ -71,7 +150,7 @@ export function buildCatalogue({catalogue,materials,archetypes,existingCandidate
    if(result.skip){skipped.push({block_id:id,reason:result.skip});continue;}
    e.material_handle=result.materialHandle;e.collision_shape_id=archetype.collision_shape_id;e.definition=result.definition;
    e.reason=(e.reason??"")+" Preview-only descriptor generated by "+archetype.id+
-    " from exact owner project texture maps. Full-cube render, collision, selection and occlusion are provisional preview assumptions, not source-verified runtime semantics. Catalogue status remains unresolved; this descriptor is not production-registerable.";
+     " using the configured source model archetype and exact owner project texture maps. Collision, selection, occlusion and physical properties remain provisional preview assumptions, not complete source-verified runtime semantics. Catalogue status remains unresolved; this descriptor is not production-registerable.";
    generated.push(id);
   }
  }

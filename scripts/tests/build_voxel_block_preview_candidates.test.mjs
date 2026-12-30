@@ -44,3 +44,67 @@ test("does not duplicate IDs already owned by the candidate supplement",()=>{
  assert.equal(catalogue.entries[0].status,"unresolved");
  assert.equal(catalogue.entries[0].definition,undefined);
 });
+
+
+const pillarArchetype={
+ id:"pillar-axis-owner-pbr-preview",preview_only:true,collision_shape_id:"physics_sandbox:full_cube",
+ match:{
+  status:"unresolved",source_behavior_classification:"dynamic",
+  source_class_names:["net.minecraft.block.PillarBlock"],behavior_disposition:"blocked",behavior_handler_kind:"composite",
+  required_source_class_capability_families:["axis_oriented_placement"],required_handler_kinds:["axis_oriented_placement"],
+  require_blocked_handler:true,canonical_state_properties:{axis:{allowed_values:["x","y","z"],default_value:"y"}}
+ },
+ render:{
+  render_class:"opaque",geometry:{kind:"full_cube"},culling:"opaque_full_face",
+  texture_binding:{kind:"face_variants",faces:{down:"top",up:"top",north:"side",south:"side",west:"side",east:"side"}},
+  model_variants:[
+   {when:{axis:"x"},transform:{x_rotation_degrees:90,y_rotation_degrees:90}},
+   {when:{axis:"y"},transform:{x_rotation_degrees:0,y_rotation_degrees:0}},
+   {when:{axis:"z"},transform:{x_rotation_degrees:90,y_rotation_degrees:0}}
+  ]
+ },
+ candidate_physics:{
+  collision:{kind:"full_cube"},selection:{kind:"same_as_collision"},
+  occlusion:{full_faces:["down","up","north","south","west","east"]},
+  support_faces:{full_faces:["down","up","north","south","west","east"]},
+  support:{kind:"none"},physical:{friction:0.6,restitution:0,density_kg_m3:null}
+ }
+};
+const oakLogEntry=()=>({
+ block_id:"minecraft:oak_log",status:"unresolved",
+ source_behavior:{classification:"dynamic",source_class_name:"net.minecraft.block.PillarBlock",source_class_capability_families:["axis_oriented_placement"]},
+ behavior_definition:{disposition:"blocked",handler:{kind:"composite",handlers:[
+  {kind:"axis_oriented_placement",axis_property:"axis",allowed_axes:["x","y","z"]},
+  {kind:"blocked",dependencies:["owner axis placement not yet integrated"]}
+ ]},blockers:["owner axis placement not yet integrated"]},
+ canonical_state:{defaults_status:"decoded",properties:{axis:{allowed_values:["x","y","z"],default_value:"y"}},default_properties:{axis:"y"}},
+ target_semantics:{emitted_block_light:0,block_light_filter:15,hardness:2,blast_resistance:2,diggable:true,harvest_tool_item_ids:null,drop_item_numeric_ids:[104],material:"mineable/axe"}
+});
+const oakLogMaterial={textures:{
+ albedo:"textures/block/oak_log.png",normal:"textures/block/oak_log_n.png",specular:"textures/block/oak_log_s.png",
+ face_variants:{
+  side:{albedo:"textures/block/oak_log.png",normal:"textures/block/oak_log_n.png",specular:"textures/block/oak_log_s.png"},
+  top:{albedo:"textures/block/oak_log_top.png",normal:"textures/block/oak_log_top_n.png",specular:"textures/block/oak_log_top_s.png"}
+ }
+}};
+test("builds oak log axis variants from pinned state and owner face maps without unblocking behavior",()=>{
+ const entry=oakLogEntry();
+ const result=buildPreviewCandidate({entry,material:oakLogMaterial,materialHandle:"oak_log",archetype:pillarArchetype,exists:()=>true});
+ assert.equal(result.skip,undefined);
+ const def=result.definition;
+ assert.deepEqual(def.properties.axis,{allowed_values:["x","y","z"],default_value:"y"});
+ assert.equal(def.capabilities.model_variants.length,3);
+ assert.deepEqual(def.capabilities.model_variants.map(v=>v.when.axis),["x","y","z"]);
+ assert.deepEqual(def.capabilities.model_variants.map(v=>[v.transform.x_rotation_degrees,v.transform.y_rotation_degrees]),[[90,90],[0,0],[90,0]]);
+ assert.equal(def.capabilities.model.face_textures.down.albedo,"textures/block/oak_log_top.png");
+ assert.equal(def.capabilities.model.face_textures.up.albedo,"textures/block/oak_log_top.png");
+ assert.equal(def.capabilities.model.face_textures.north.albedo,"textures/block/oak_log.png");
+ assert.equal(def.capabilities.behavior.kind,"composite");
+ assert.equal(entry.status,"unresolved");
+});
+test("rejects pillar preview if the source axis handler is not explicitly blocked",()=>{
+ const entry=oakLogEntry();
+ entry.behavior_definition.handler.handlers=entry.behavior_definition.handler.handlers.filter(h=>h.kind!=="blocked");
+ const result=buildPreviewCandidate({entry,material:oakLogMaterial,materialHandle:"oak_log",archetype:pillarArchetype,exists:()=>true});
+ assert.match(result.skip,/behavior\/class capability/);
+});

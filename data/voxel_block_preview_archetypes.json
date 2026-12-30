@@ -5,7 +5,7 @@
     "admission_effect": "none",
     "asset_source": "data/blocks.json owner project texture paths only",
     "parcel_material_behavior_used": false,
-    "note": "Preview-only full-cube archetypes. They do not admit canonical block identities or certify collision, selection, occlusion, behavior, or production model fidelity."
+    "note": "Preview-only model archetypes. They do not admit canonical block identities or certify collision, selection, occlusion, behavior, physical semantics, or production model fidelity."
   },
   "archetypes": [
     {
@@ -36,6 +36,130 @@
           "kind": "same_as_collision"
         },
         "occlusion": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        },
+        "support": {
+          "kind": "none"
+        },
+        "physical": {
+          "friction": 0.6,
+          "restitution": 0,
+          "density_kg_m3": null
+        },
+        "support_faces": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        }
+      }
+    },
+    {
+      "id": "pillar-axis-owner-pbr-preview",
+      "preview_only": true,
+      "match": {
+        "status": "unresolved",
+        "source_behavior_classification": "dynamic",
+        "source_class_names": [
+          "net.minecraft.block.PillarBlock"
+        ],
+        "behavior_disposition": "blocked",
+        "behavior_handler_kind": "composite",
+        "required_source_class_capability_families": [
+          "axis_oriented_placement"
+        ],
+        "required_handler_kinds": [
+          "axis_oriented_placement"
+        ],
+        "require_blocked_handler": true,
+        "canonical_state_properties": {
+          "axis": {
+            "allowed_values": [
+              "x",
+              "y",
+              "z"
+            ],
+            "default_value": "y"
+          }
+        }
+      },
+      "collision_shape_id": "physics_sandbox:full_cube",
+      "render": {
+        "render_class": "opaque",
+        "geometry": {
+          "kind": "full_cube"
+        },
+        "culling": "opaque_full_face",
+        "texture_binding": {
+          "kind": "face_variants",
+          "faces": {
+            "down": "top",
+            "up": "top",
+            "north": "side",
+            "south": "side",
+            "west": "side",
+            "east": "side"
+          }
+        },
+        "model_variants": [
+          {
+            "when": {
+              "axis": "x"
+            },
+            "transform": {
+              "x_rotation_degrees": 90,
+              "y_rotation_degrees": 90
+            }
+          },
+          {
+            "when": {
+              "axis": "y"
+            },
+            "transform": {
+              "x_rotation_degrees": 0,
+              "y_rotation_degrees": 0
+            }
+          },
+          {
+            "when": {
+              "axis": "z"
+            },
+            "transform": {
+              "x_rotation_degrees": 90,
+              "y_rotation_degrees": 0
+            }
+          }
+        ]
+      },
+      "candidate_physics": {
+        "collision": {
+          "kind": "full_cube"
+        },
+        "selection": {
+          "kind": "same_as_collision"
+        },
+        "occlusion": {
+          "full_faces": [
+            "down",
+            "up",
+            "north",
+            "south",
+            "west",
+            "east"
+          ]
+        },
+        "support_faces": {
           "full_faces": [
             "down",
             "up",

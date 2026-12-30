@@ -2061,7 +2061,7 @@ fn validate_face_maps(
     assets_root: &Path,
 ) -> Result<(), String> {
     let key = match face {
-        crate::voxel::BlockFace::Up => "top",
+        crate::voxel::BlockFace::Up | crate::voxel::BlockFace::Down => "top",
         _ => "side",
     };
     if let Some(variant) = material.textures.face_variants.get(key) {
@@ -4558,6 +4558,49 @@ mod tests {
                 .unwrap_err()
                 .contains("occlusion faces disagree with target_occlusion_full_faces evidence")
         );
+    }
+
+    #[test]
+    fn oak_log_end_faces_use_the_owner_top_texture_variant() {
+        let (materials, assets) = project_context();
+        let material = materials.blocks.get("oak_log").unwrap();
+        let block_id = NamespacedId::parse("minecraft:oak_log").unwrap();
+        let top = material.textures.face_variants.get("top").unwrap();
+        let side = material.textures.face_variants.get("side").unwrap();
+        let top_maps = crate::voxel::FaceTextureMaps {
+            albedo: Some(top.albedo.clone()),
+            normal: top.normal.clone(),
+            specular: top.specular.clone(),
+            ..Default::default()
+        };
+        let side_maps = crate::voxel::FaceTextureMaps {
+            albedo: Some(side.albedo.clone()),
+            normal: side.normal.clone(),
+            specular: side.specular.clone(),
+            ..Default::default()
+        };
+
+        for face in [crate::voxel::BlockFace::Down, crate::voxel::BlockFace::Up] {
+            validate_face_maps(&block_id, "oak_log", material, &face, &top_maps, &assets)
+                .unwrap();
+            assert!(
+                validate_face_maps(&block_id, "oak_log", material, &face, &side_maps, &assets)
+                    .is_err()
+            );
+        }
+        for face in [
+            crate::voxel::BlockFace::North,
+            crate::voxel::BlockFace::South,
+            crate::voxel::BlockFace::West,
+            crate::voxel::BlockFace::East,
+        ] {
+            validate_face_maps(&block_id, "oak_log", material, &face, &side_maps, &assets)
+                .unwrap();
+            assert!(
+                validate_face_maps(&block_id, "oak_log", material, &face, &top_maps, &assets)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
