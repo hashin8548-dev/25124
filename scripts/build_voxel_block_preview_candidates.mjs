@@ -81,8 +81,23 @@ export function buildCatalogue({catalogue,materials,archetypes}){
 }
 function main(){
  const catalogue=readJson(CATALOGUE),materials=readJson(MATERIALS),archetypes=readJson(ARCHETYPES);
- const result=buildCatalogue({catalogue,materials,archetypes}),write=process.argv.includes("--write");
- if(write)writeFileSync(CATALOGUE,JSON.stringify(catalogue,null,2)+"\n","utf8");
- process.stdout.write(JSON.stringify({mode:write?"write":"dry-run",...result},null,2)+"\n");
+ const supplementPath=resolve(DATA,"voxel_block_candidates.json");
+ const supplement=readJson(supplementPath);
+ const result=buildCatalogue({catalogue,materials,archetypes});
+ const byId=new Map(catalogue.entries.map(entry=>[entry.block_id,entry]));
+ const existing=new Set(supplement.entries.map(entry=>entry.block_id));
+ for(const id of result.generated){
+  if(existing.has(id))throw new Error("candidate already exists in supplement: "+id);
+  const entry=byId.get(id);
+  if(!entry)throw new Error("generated candidate missing from canonical catalogue: "+id);
+  supplement.entries.push(entry);
+  existing.add(id);
+ }
+ const targetKeys=["minecraft_version","client_jar_sha1","client_jar_sha256","prismarine_blocks_sha256"];
+ const target=readJson(CATALOGUE).target;
+ for(const key of targetKeys)if(supplement.target[key]!==target[key])throw new Error("candidate supplement target mismatch: "+key);
+ const write=process.argv.includes("--write");
+ if(write)writeFileSync(supplementPath,JSON.stringify(supplement,null,2)+"\n","utf8");
+ process.stdout.write(JSON.stringify({mode:write?"write":"dry-run",...result,destination:"data/voxel_block_candidates.json",canonicalCatalogueModified:false},null,2)+"\n");
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main();
