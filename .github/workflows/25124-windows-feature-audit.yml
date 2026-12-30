@@ -154,6 +154,7 @@ jobs:
         shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+          LIQUID_TEST_BACKEND: dx12
         run: |
           $ErrorActionPreference = 'Stop'
           cargo test --locked --all-targets --profile ci
