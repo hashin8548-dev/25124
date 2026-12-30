@@ -2158,7 +2158,42 @@ fn validate_exact_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    struct IsolatedCatalogueDataRoot(PathBuf);
+
+    impl IsolatedCatalogueDataRoot {
+        fn new() -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let path = std::env::temp_dir().join(format!(
+                "25124-voxel-catalogue-fixture-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("isolated catalogue data root must be creatable");
+            fs::copy(
+                root.join("data/voxel_block_tags.json"),
+                path.join("voxel_block_tags.json"),
+            )
+            .expect("isolated catalogue data root must include the pinned tag manifest");
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for IsolatedCatalogueDataRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn project_context() -> (BlockCatalog, PathBuf) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2491,6 +2526,7 @@ mod tests {
     #[test]
     fn loader_rejects_capability_behavior_drift_from_catalogue_descriptor() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
         value["entries"][0]["definition"]["capabilities"]["behavior"] = serde_json::json!({
             "kind": "gravity",
@@ -2501,7 +2537,7 @@ mod tests {
             &value.to_string(),
             CatalogueLoadContext {
                 project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+                data_root: isolated_data.path().to_path_buf(),
                 project_materials: &materials,
                 assets_root: &assets,
             },
@@ -2590,6 +2626,28 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_target_identity_inventory_has_933_sorted_canonical_ids() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json"))
+            .expect("checked-in voxel catalogue must be readable");
+        let catalogue: CatalogueDocument =
+            serde_json::from_str(&source).expect("checked-in voxel catalogue must parse");
+        let ids = &catalogue.identity_inventory.minecraft_1_19_2_block_ids;
+        assert_eq!(ids.len(), 933);
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        for id in ids {
+            let parsed = NamespacedId::parse(id)
+                .unwrap_or_else(|error| panic!("{id} is not a canonical namespaced ID: {error}"));
+            assert_eq!(parsed.to_string(), *id);
+        }
+        assert_eq!(
+            catalogue.identity_inventory.bigglobe_3_12_0_registered_block_ids.len(),
+            61
+        );
+    }
+
+    #[test]
+    #[ignore = "requires owner-provisioned Minecraft 1.19.2 client/source reconciliation artifacts under ignored target/; source provenance and licensing are not yet established"]
     fn pinned_target_inventory_matches_all_933_ids_and_complete_state_domains() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let catalogue_source =
@@ -3143,9 +3201,10 @@ mod tests {
     #[test]
     fn identity_inventory_unknown_ids_missing_ids_and_malformed_domains_fail_closed() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -3424,9 +3483,10 @@ mod tests {
     #[test]
     fn available_mapping_without_indexed_render_evidence_fails_closed() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -3539,9 +3599,10 @@ mod tests {
     #[test]
     fn candidate_render_acceptance_must_match_entry_identity() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -3576,9 +3637,10 @@ mod tests {
     #[test]
     fn granite_candidate_with_render_acceptance_rejects_collision_shape_mismatch() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4058,9 +4120,10 @@ mod tests {
     #[test]
     fn schema_version_target_and_provenance_are_strict() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4092,9 +4155,10 @@ mod tests {
     #[test]
     fn duplicate_canonical_ids_are_rejected_even_when_entries_differ_in_case() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4112,9 +4176,10 @@ mod tests {
     #[test]
     fn invalid_property_domains_defaults_and_model_conditions_are_rejected() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4142,9 +4207,10 @@ mod tests {
     #[test]
     fn missing_materials_assets_and_shape_references_fail_closed() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4175,9 +4241,10 @@ mod tests {
     #[test]
     fn available_admission_rejects_missing_evidence_shapes_and_capability_mismatches() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4493,9 +4560,10 @@ mod tests {
     #[test]
     fn material_dependencies_are_checked_for_every_model_variant() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };
@@ -4531,9 +4599,10 @@ mod tests {
     #[test]
     fn stable_ordering_and_local_only_status_prevent_unverified_registration() {
         let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
             project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            data_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            data_root: isolated_data.path().to_path_buf(),
             project_materials: &materials,
             assets_root: &assets,
         };

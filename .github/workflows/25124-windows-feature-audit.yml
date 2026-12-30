@@ -1,0 +1,201 @@
+name: 25124 Windows Feature Audit
+run-name: 25124 Windows Feature Audit / ${{ github.event.after }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ci/windows-feature-audit/requests/*.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 25124-windows-feature-audit-${{ github.event.after }}
+  cancel-in-progress: false
+
+jobs:
+  feature-audit:
+    if: github.repository == 'hashin8548-dev/25124' && github.ref == 'refs/heads/main' && github.actor == 'hashin8548-dev'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Validate one exact WIP audit request
+        id: request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+
+          $commit = Invoke-RestMethod -Method Get -Uri "$api/commits/$env:GITHUB_SHA" -Headers $headers
+          $changed = @($commit.files)
+          if ($changed.Count -ne 1 -or $changed[0].status -cne 'added') {
+            throw 'The audit commit must add exactly one request file and change no other path.'
+          }
+
+          $requestPath = [string]$changed[0].filename
+          if ($requestPath -notmatch '^ci/windows-feature-audit/requests/([0-9a-f]{12})\.json$') {
+            throw 'The changed file is not a valid Windows feature-audit request path.'
+          }
+          $pathRequestId = $Matches[1]
+
+          $requestBlobSha = [string]$changed[0].sha
+          if ($requestBlobSha -notmatch '^[0-9a-f]{40}$') {
+            throw 'The added request commit entry has no valid blob SHA.'
+          }
+          $blob = Invoke-RestMethod -Method Get -Uri "$api/git/blobs/$requestBlobSha" -Headers $headers
+          if ($blob.encoding -cne 'base64') {
+            throw 'The audit request blob is not base64 encoded as expected.'
+          }
+          $bytes = [Convert]::FromBase64String(($blob.content -replace '\s', ''))
+          $json = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
+
+          $keys = @($json.Keys | Sort-Object) -join ','
+          if ($keys -cne 'request_id,schema_version,status,target_ref,target_sha') {
+            throw 'The audit request has unexpected or missing fields.'
+          }
+          if ($json.schema_version -ne 1 -or $json.request_id -cne $pathRequestId -or $json.status -cne 'queued') {
+            throw 'The audit request schema, request ID or initial status is invalid.'
+          }
+          if ($json.target_ref -cne 'integration/natural-terrain-vegetation-wip' -or [string]$json.target_sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'Only the existing WIP ref and a full commit SHA are allowed.'
+          }
+
+          $branch = Invoke-RestMethod -Method Get -Uri "$api/git/ref/heads/integration/natural-terrain-vegetation-wip" -Headers $headers
+          if ($branch.object.sha -cne $json.target_sha) {
+            throw 'The WIP ref moved after the audit request was created.'
+          }
+
+          "request_id=$($json.request_id)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "target_sha=$($json.target_sha)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+
+      - name: Check out the exact WIP SHA without creating a branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.request.outputs.target_sha }}
+          lfs: true
+          fetch-depth: 1
+          clean: true
+
+      - name: Verify detached source revision
+        shell: pwsh
+        env:
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:TARGET_SHA) {
+            throw 'Checked-out source does not match the approved WIP SHA.'
+          }
+          $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to read the checked-out Git ref (exit $LASTEXITCODE)."
+          }
+          if ($branch -cne 'HEAD') {
+            throw "Expected detached HEAD; found branch '$branch'."
+          }
+          Write-Host "Detached target SHA: $head"
+
+      - name: Install stable MSVC Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Emit Windows-target Cargo feature tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo tree --locked --target x86_64-pc-windows-msvc -e features --invert windows@0.62.2
+          if ($LASTEXITCODE -ne 0) { throw "windows feature-tree query failed: $LASTEXITCODE" }
+
+          cargo tree --locked --target x86_64-pc-windows-msvc -e features --invert wgpu-hal@30.0.2
+          if ($LASTEXITCODE -ne 0) { throw "wgpu-hal feature-tree query failed: $LASTEXITCODE" }
+
+          cargo tree --locked --target x86_64-pc-windows-msvc -e features --invert bevy_render@0.20.1
+          if ($LASTEXITCODE -ne 0) { throw "bevy_render feature-tree query failed: $LASTEXITCODE" }
+
+      - name: Check Rust formatting on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows cargo fmt check failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Check all targets on GitHub-hosted Windows
+        id: hosted_check
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustc --version
+          cargo --version
+          cargo check --locked --all-targets --profile ci
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows cargo check failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Run all tests on GitHub-hosted Windows
+        id: hosted_tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+          LIQUID_TEST_BACKEND: dx12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --all-targets --profile ci
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows cargo test failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Run strict Clippy on GitHub-hosted Windows
+        id: hosted_clippy
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/25124-windows-feature-audit-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo clippy --locked --all-targets --profile ci -- -D warnings
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hosted Windows strict Clippy failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Record diagnostic result
+        if: always()
+        shell: pwsh
+        env:
+          REQUEST_ID: ${{ steps.request.outputs.request_id }}
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          @(
+            '## 25124 Windows validation audit'
+            ''
+            "- Request: $env:REQUEST_ID"
+            "- Target SHA: $env:TARGET_SHA"
+            "- Hosted job status: $env:JOB_STATUS"
+            '- Local ACER JIT runner: not used'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Remove diagnostic build output
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP '25124-windows-feature-audit-target'
+          if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
+          }

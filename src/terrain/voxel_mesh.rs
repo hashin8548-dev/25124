@@ -5539,8 +5539,65 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                     && frame.queued_pipelines == 0
                     && frame.creating_pipelines == 0
             });
+        if *frames == 240 {
+            let capture_lengths = readbacks
+                .data
+                .lock()
+                .expect("flower readback mutex poisoned")
+                .each_ref()
+                .map(|capture| capture.as_ref().map(Vec::len));
+            let phase = phase_frames
+                .0
+                .lock()
+                .expect("flower render diagnostics mutex poisoned")
+                .iter()
+                .copied()
+                .max_by_key(|frame| frame.visible_prepared_materials)
+                .map(|frame| {
+                    (
+                        frame.visible_material_instances,
+                        frame.visible_prepared_materials,
+                        frame.visible_material_bind_groups,
+                        frame.ready_pipelines,
+                        frame.failed_pipelines,
+                        frame.queued_pipelines,
+                        frame.creating_pipelines,
+                    )
+                });
+            info!(
+                "Flower readback watchdog: scene_ready={} expected_entities={:?} capture_bytes={:?} phase={:?}",
+                readbacks.scene_ready,
+                readbacks.entities,
+                capture_lengths,
+                phase
+            );
+        }
         if (readback_ready && phase_ready) || *frames >= 240 {
             exit.write(AppExit::Success);
+        }
+    }
+
+    fn wait_for_candidate_flower_readback_device(
+        render_device: Res<bevy::render::renderer::RenderDevice>,
+        readbacks: Query<(), With<Readback>>,
+        mut waited: Local<bool>,
+    ) {
+        if *waited || readbacks.is_empty() {
+            return;
+        }
+        *waited = true;
+        let extracted_count = readbacks.iter().count();
+        let wait_result = render_device.poll(bevy::render::render_resource::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        });
+        info!(
+            "Candidate-flower readback device wait: extracted_readbacks={} result={:?}",
+            extracted_count,
+            wait_result
+        );
+        if let Err(error) = wait_result {
+            warn!("Candidate-flower readback device wait failed: {error}");
         }
     }
 
@@ -5867,6 +5924,11 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                     .after(bevy::render::RenderSystems::Prepare)
                     .before(bevy::render::RenderSystems::Render),
             );
+        render_app.add_systems(
+            bevy::render::Render,
+            wait_for_candidate_flower_readback_device
+                .in_set(bevy::render::RenderSystems::PostCleanup),
+        );
 
         assert!(
             matches!(app.run(), AppExit::Success),

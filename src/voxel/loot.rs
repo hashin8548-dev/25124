@@ -11,7 +11,7 @@ pub const PINNED_MINECRAFT_1_19_2_SUPPORTED_LOOT_TABLE_COUNT: usize = 745;
 pub const PINNED_MINECRAFT_1_19_2_BLOCKED_LOOT_TABLE_COUNT: usize = 124;
 /// FNV-1a-64 over the exact generated JSON bytes; source authenticity is anchored by the
 /// official client SHA-256, while this hash detects manifest drift and accidental edits.
-pub const PINNED_VOXEL_LOOT_CATALOGUE_FNV1A64: u64 = 0xf28beeb1808527a6;
+pub const PINNED_VOXEL_LOOT_CATALOGUE_FNV1A64: u64 = 0x062cac4ab0f00a64;
 pub const PINNED_MINECRAFT_1_19_2_CLIENT_SHA256: &str =
     "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db";
 pub const PINNED_MINECRAFT_1_19_2_CLIENT_SHA1: &str = "055b30d860ead928cba3849ba920c88b6950b654";
