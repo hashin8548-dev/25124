@@ -4581,8 +4581,7 @@ mod tests {
         };
 
         for face in [crate::voxel::BlockFace::Down, crate::voxel::BlockFace::Up] {
-            validate_face_maps(&block_id, "oak_log", material, &face, &top_maps, &assets)
-                .unwrap();
+            validate_face_maps(&block_id, "oak_log", material, &face, &top_maps, &assets).unwrap();
             assert!(
                 validate_face_maps(&block_id, "oak_log", material, &face, &side_maps, &assets)
                     .is_err()
@@ -4594,8 +4593,7 @@ mod tests {
             crate::voxel::BlockFace::West,
             crate::voxel::BlockFace::East,
         ] {
-            validate_face_maps(&block_id, "oak_log", material, &face, &side_maps, &assets)
-                .unwrap();
+            validate_face_maps(&block_id, "oak_log", material, &face, &side_maps, &assets).unwrap();
             assert!(
                 validate_face_maps(&block_id, "oak_log", material, &face, &top_maps, &assets)
                     .is_err()
