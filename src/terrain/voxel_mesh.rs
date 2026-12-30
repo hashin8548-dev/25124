@@ -5838,6 +5838,17 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         readbacks.scene_ready = true;
     }
 
+    struct FlowerFixtureAssetRoot(std::path::PathBuf);
+
+    impl Drop for FlowerFixtureAssetRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT_FLOWER_FIXTURE_ASSET_ROOT: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
     #[test]
     fn unresolved_flower_candidates_render_offscreen_with_procedural_alpha_pbr() {
         use std::path::PathBuf;
@@ -5849,7 +5860,17 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         };
 
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let assets_root = project_root.join("assets");
+        let asset_root_id = NEXT_FLOWER_FIXTURE_ASSET_ROOT.fetch_add(
+            1,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let assets_root = std::env::temp_dir().join(format!(
+            "25124-flower-render-assets-{}-{asset_root_id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&assets_root)
+            .expect("isolated empty flower asset root must be creatable");
+        let _assets_root_cleanup = FlowerFixtureAssetRoot(assets_root.clone());
         let config = crate::config::RuntimeConfig::load(
             project_root.join("data"),
             assets_root.clone(),
