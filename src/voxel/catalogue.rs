@@ -2641,7 +2641,10 @@ mod tests {
             assert_eq!(parsed.to_string(), *id);
         }
         assert_eq!(
-            catalogue.identity_inventory.bigglobe_3_12_0_registered_block_ids.len(),
+            catalogue
+                .identity_inventory
+                .bigglobe_3_12_0_registered_block_ids
+                .len(),
             61
         );
     }

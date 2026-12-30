@@ -5566,10 +5566,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
                 });
             info!(
                 "Flower readback watchdog: scene_ready={} expected_entities={:?} capture_bytes={:?} phase={:?}",
-                readbacks.scene_ready,
-                readbacks.entities,
-                capture_lengths,
-                phase
+                readbacks.scene_ready, readbacks.entities, capture_lengths, phase
             );
         }
         if (readback_ready && phase_ready) || *frames >= 240 {
@@ -5593,8 +5590,7 @@ fn copy_mesh_uniform_words(@builtin(global_invocation_id) global_id: vec3<u32>) 
         });
         info!(
             "Candidate-flower readback device wait: extracted_readbacks={} result={:?}",
-            extracted_count,
-            wait_result
+            extracted_count, wait_result
         );
         if let Err(error) = wait_result {
             warn!("Candidate-flower readback device wait failed: {error}");
