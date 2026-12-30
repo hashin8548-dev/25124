@@ -19,7 +19,7 @@ test("rejects dynamic and stateful blocks",()=>{
  const dynamic=entry();dynamic.source_behavior.classification="dynamic";
  assert.match(buildPreviewCandidate({entry:dynamic,material,materialHandle:"stone",archetype,exists:()=>true}).skip,/classification/);
  const stateful=entry();stateful.canonical_state.properties={axis:{}};
- assert.match(buildPreviewCandidate({entry:stateful,material,materialHandle:"stone",archetype,exists:()=>true}).skip,/stateful/);
+ assert.match(buildPreviewCandidate({entry:stateful,material,materialHandle:"stone",archetype,exists:()=>true}).skip,/state domain/);
 });
 test("rejects missing source textures without fallback",()=>{
  const r=buildPreviewCandidate({entry:entry(),material,materialHandle:"stone",archetype,exists:()=>false});
