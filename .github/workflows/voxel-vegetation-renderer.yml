@@ -50,12 +50,14 @@ jobs:
       - name: Fetch only compiled LFS textures required for PBR candidate review
         run: |
           git lfs install --local
-          git lfs pull --include="assets/textures/compiled/dirt/*.ktx2,assets/textures/compiled/coarse_dirt/*.ktx2,assets/textures/compiled/granite/*.ktx2,assets/textures/compiled/bedrock/*.ktx2"
+          git lfs pull --include="assets/textures/compiled/dirt/*.ktx2,assets/textures/compiled/coarse_dirt/*.ktx2,assets/textures/compiled/granite/*.ktx2,assets/textures/compiled/bedrock/*.ktx2,assets/textures/compiled/dandelion/albedo.ktx2,assets/textures/compiled/poppy/albedo.ktx2"
           for texture in \
             assets/textures/compiled/dirt/albedo.ktx2 \
             assets/textures/compiled/dirt/normal_rg.ktx2 \
             assets/textures/compiled/dirt/depth.ktx2 \
-            assets/textures/compiled/dirt/metallic_roughness_rg.ktx2
+            assets/textures/compiled/dirt/metallic_roughness_rg.ktx2 \
+            assets/textures/compiled/dandelion/albedo.ktx2 \
+            assets/textures/compiled/poppy/albedo.ktx2
           do
             test -s "$texture"
             if head -c 20 "$texture" | grep -q 'version https://git-lfs'; then
