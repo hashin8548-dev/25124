@@ -87,6 +87,8 @@ jobs:
             'entity::tests::ground_jump_requires_stable_ground_contact_and_never_uses_air_assistance',
             'liquid::collision_snapshot::tests::collision_snapshot_gpu_upload_readback_and_stale_completion_are_revision_safe',
             'liquid::pbf_gpu::gpu_runtime_smoke_tests::source_predict_lava_codec_helpers_match_cpu_oracle_on_adapter',
+            'liquid::pbf_gpu::gpu_runtime_smoke_tests::pbf_compute_executes_and_sweeps_a_particle_against_static_voxel_on_adapter',
+            'liquid::pbf_gpu::gpu_runtime_smoke_tests::pbf_waterfall_lattice_gpu_parity_and_fixed_tick_stability',
             'terrain::voxel_mesh::owner_map_source_pbr_gpu_tests::owner_oak_sponge_maps_load_bind_and_render_through_production_source_pbr_path',
             'terrain::voxel_mesh::tests::pinned_1_19_2_bedrock_and_dirt_variants_render_from_catalogue_data',
             'terrain::voxel_mesh::tests::pinned_1_19_2_sand_variants_remain_unresolved_and_not_registerable',
