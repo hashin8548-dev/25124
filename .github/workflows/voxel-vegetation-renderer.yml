@@ -55,7 +55,7 @@ jobs:
             assets/textures/compiled/dirt/albedo.ktx2 \
             assets/textures/compiled/dirt/normal_rg.ktx2 \
             assets/textures/compiled/dirt/depth.ktx2 \
-            assets/textures/compiled/dirt/metallic_roughness_rg.ktx2 \
+            assets/textures/compiled/dirt/metallic_roughness_rg.ktx2
           do
             test -s "$texture"
             if head -c 20 "$texture" | grep -q 'version https://git-lfs'; then
