@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {buildCatalogue,buildPreviewCandidate} from "../build_voxel_block_preview_candidates.mjs";
 const archetype={id:"static-preview",preview_only:true,collision_shape_id:"physics_sandbox:full_cube",
- match:{status:"unresolved",source_behavior_classification:"static",source_class_names:["net.minecraft.block.Block"],behavior_disposition:"static",canonical_state_properties:"empty"},
+ match:{status:"unresolved",source_behavior_classification:"static",source_class_names:["net.minecraft.block.Block"],behavior_disposition:"static",behavior_handler_kind:"static",canonical_state_properties:"empty"},
  render:{render_class:"opaque",geometry:{kind:"full_cube"},culling:"opaque_full_face"},
  candidate_physics:{collision:{kind:"full_cube"},selection:{kind:"same_as_collision"},occlusion:{full_faces:["down","up","north","south","west","east"]},support:{kind:"none"},physical:{friction:0.6,restitution:0,density_kg_m3:null}}};
 const entry=()=>({block_id:"minecraft:stone",status:"unresolved",
@@ -106,5 +106,5 @@ test("rejects pillar preview if the source axis handler is not explicitly blocke
  const entry=oakLogEntry();
  entry.behavior_definition.handler.handlers=entry.behavior_definition.handler.handlers.filter(h=>h.kind!=="blocked");
  const result=buildPreviewCandidate({entry,material:oakLogMaterial,materialHandle:"oak_log",archetype:pillarArchetype,exists:()=>true});
- assert.match(result.skip,/behavior\/class capability/);
+ assert.match(result.skip,/blocked handler/);
 });
