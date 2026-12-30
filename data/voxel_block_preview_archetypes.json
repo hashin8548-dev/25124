@@ -18,7 +18,8 @@
           "net.minecraft.block.Block"
         ],
         "behavior_disposition": "static",
-        "canonical_state_properties": "empty"
+        "canonical_state_properties": "empty",
+        "behavior_handler_kind": "static"
       },
       "collision_shape_id": "physics_sandbox:full_cube",
       "render": {

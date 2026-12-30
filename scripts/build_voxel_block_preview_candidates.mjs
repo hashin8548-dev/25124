@@ -31,17 +31,18 @@ function sourceStateMatches(entry, expected) {
  }
  return true;
 }
-function sourceBehaviorMatches(entry, match) {
+function sourceBehaviorMismatch(entry, match) {
  const evidence=entry.source_behavior??{},behavior=entry.behavior_definition??{},handler=behavior.handler??{};
- if(evidence.classification!==match.source_behavior_classification)return false;
- if(!match.source_class_names?.includes(evidence.source_class_name))return false;
- if(behavior.disposition!==match.behavior_disposition||handler.kind!==match.behavior_handler_kind)return false;
+ if(evidence.classification!==match.source_behavior_classification)return "source behavior classification mismatch";
+ if(!match.source_class_names?.includes(evidence.source_class_name))return "source class mismatch";
+ if(behavior.disposition!==match.behavior_disposition)return "source behavior disposition mismatch";
+ if(handler.kind!==match.behavior_handler_kind)return "source behavior handler kind mismatch";
  const capabilities=evidence.source_class_capability_families??[];
- for(const family of match.required_source_class_capability_families??[])if(!capabilities.includes(family))return false;
+ for(const family of match.required_source_class_capability_families??[])if(!capabilities.includes(family))return "source class capability missing: "+family;
  const handlers=handler.kind==="composite"?(handler.handlers??[]):[handler];
- for(const kind of match.required_handler_kinds??[])if(!handlers.some(item=>item.kind===kind))return false;
- if(match.require_blocked_handler&&!handlers.some(item=>item.kind==="blocked"))return false;
- return true;
+ for(const kind of match.required_handler_kinds??[])if(!handlers.some(item=>item.kind===kind))return "source behavior handler missing: "+kind;
+ if(match.require_blocked_handler&&!handlers.some(item=>item.kind==="blocked"))return "source behavior lacks the required blocked handler";
+ return null;
 }
 function resolveMaps(source, assetRoot, exists) {
  if(!source||typeof source!=="object")return {skip:"owner texture map group is missing"};
@@ -101,7 +102,7 @@ export function buildPreviewCandidate({entry,material,materialHandle,archetype,e
  if(!archetype.preview_only||archetype.collision_shape_id!=="physics_sandbox:full_cube")return {skip:"archetype is not preview-only"};
  if(entry.status!==match.status)return {skip:"status mismatch"};
  if(entry.definition||entry.material_handle)return {skip:"definition already exists"};
- if(!sourceBehaviorMatches(entry,match))return {skip:"source behavior/class capability mismatch"};
+ const behaviorMismatch=sourceBehaviorMismatch(entry,match);if(behaviorMismatch)return {skip:behaviorMismatch};
  if(entry.canonical_state?.defaults_status!=="decoded")return {skip:"canonical defaults not decoded"};
  if(!sourceStateMatches(entry,match.canonical_state_properties))return {skip:"canonical state domain does not match archetype"};
  if(!entry.target_semantics)return {skip:"target semantics missing"};
