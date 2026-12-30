@@ -104,25 +104,6 @@ fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-#[cfg(test)]
-mod celestial_tests {
-    use super::cloud_celestial_lighting;
-
-    #[test]
-    fn clouds_use_the_sun_during_day_and_moon_during_night() {
-        let (noon_direction, noon_daylight, noon_intensity) = cloud_celestial_lighting(0.25);
-        assert!(noon_direction.y > 0.999);
-        assert!(noon_daylight > 0.999);
-        assert!(noon_intensity > 0.999);
-
-        let (midnight_direction, midnight_daylight, midnight_intensity) =
-            cloud_celestial_lighting(0.75);
-        assert!(midnight_direction.y > 0.999);
-        assert!(midnight_daylight < 0.001);
-        assert!((midnight_intensity - 0.002).abs() < 1.0e-6);
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct CloudRenderPlugin;
 
@@ -346,4 +327,24 @@ fn composite_cloud_volume(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[settings_index.index()]);
     pass.draw(0..3, 0..1);
+}
+
+
+#[cfg(test)]
+mod celestial_tests {
+    use super::cloud_celestial_lighting;
+
+    #[test]
+    fn clouds_use_the_sun_during_day_and_moon_during_night() {
+        let (noon_direction, noon_daylight, noon_intensity) = cloud_celestial_lighting(0.25);
+        assert!(noon_direction.y > 0.999);
+        assert!(noon_daylight > 0.999);
+        assert!(noon_intensity > 0.999);
+
+        let (midnight_direction, midnight_daylight, midnight_intensity) =
+            cloud_celestial_lighting(0.75);
+        assert!(midnight_direction.y > 0.999);
+        assert!(midnight_daylight < 0.001);
+        assert!((midnight_intensity - 0.002).abs() < 1.0e-6);
+    }
 }
