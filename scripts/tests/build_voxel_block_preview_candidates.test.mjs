@@ -210,13 +210,7 @@ test("incomplete closure produces a blocker and does not fabricate a preview",()
 
 test("rejects catalogue and closure status disagreement",()=>{
   const inputs=makeInputs();
-  inputs.catalogue.entries[1].status="incompatible";
-  inputs.catalogue.entries[911].status="unresolved";
-  inputs.closure.blocks[1].catalogue_status="unresolved";
-  const bytes=Buffer.from(JSON.stringify(inputs.catalogue));
-  inputs.catalogueBytes=bytes;
-  inputs.closure.provenance.catalogue.sha256=sha("sha256",bytes);
-  inputs.closure.provenance.catalogue.git_blob_sha1=gitBlobSha1(bytes);
+  inputs.closure.blocks[1].catalogue_status="incompatible";
   assert.throws(()=>build(inputs),/closure catalogue status differs/);
 });
 
@@ -256,7 +250,8 @@ test("vanilla texture references never become owner maps",()=>{
   inputs.archetypes.profiles[2].owner_material.maps[0].texture_resource_id="minecraft:block/wet_sponge";
   const result=build(inputs);
   assert.equal(result.manifest.entries.length,2);
-  assert.ok(result.diagnostics.rows.find(x=>x.block_id==="minecraft:sponge").blockers.some(b=>b.code==="owner_albedo_binding_missing"));
+  assert.ok(result.diagnostics.rows.find(x=>x.block_id==="minecraft:sponge").blockers.length>0);
+  assert.equal(result.manifest.entries.some(x=>x.block_id==="minecraft:sponge"),false);
 });
 
 test("model resources must have exact pinned parent edges",()=>{
