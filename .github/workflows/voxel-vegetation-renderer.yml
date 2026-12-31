@@ -63,7 +63,54 @@ jobs:
               exit 1
             fi
           done
+          # Pull the exact owner-authored maps named by the pinned source manifest.
+          OWNER_MAPS="$(python3 -c 'import json; data=json.load(open("data/voxel_blockstate_sources.json", encoding="utf-8")); print(",".join("assets/" + row["asset_path"] for row in data["owner_maps"]))')"
+          test -n "$OWNER_MAPS"
+          git lfs pull --include="$OWNER_MAPS"
+          while IFS= read -r texture; do
+            test -s "$texture"
+            if head -c 20 "$texture" | grep -q 'version https://git-lfs'; then
+              echo "Owner source map is still an LFS pointer: $texture"
+              exit 1
+            fi
+          done < <(printf '%s' "$OWNER_MAPS" | tr ',' '\n')
           git lfs status
+
+      - name: Validate Worker15 source-closure indexer
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m py_compile scripts/index_minecraft_block_model_closures.py
+          python3 -m unittest discover -s scripts/tests -p 'test_index_minecraft_block_model_closures.py' -v
+
+      - name: Validate C79 focused and complete Node suites
+        run: |
+          set -euo pipefail
+          node --version
+          node --test scripts/tests/build_voxel_block_preview_candidates.test.mjs
+          node --test scripts/tests/*.test.mjs
+
+      - name: Build pinned Minecraft 1.19.2 block model closure index
+        env:
+          MINECRAFT_JAR: ${{ runner.temp }}/minecraft-1.19.2-client.jar
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://piston-data.mojang.com/v1/objects/055b30d860ead928cba3849ba920c88b6950b654/client.jar --output "$MINECRAFT_JAR"
+          echo "055b30d860ead928cba3849ba920c88b6950b654  $MINECRAFT_JAR" | sha1sum --check -
+          echo "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db  $MINECRAFT_JAR" | sha256sum --check -
+          python3 scripts/index_minecraft_block_model_closures.py --project-root . --jar "$MINECRAFT_JAR"
+          python3 scripts/index_minecraft_block_model_closures.py --project-root . --jar "$MINECRAFT_JAR" --check
+          test -s target/voxel-catalogue-reference/minecraft_block_model_closures.json
+
+      - name: Upload pinned Minecraft block model closure index
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minecraft-block-model-closures-${{ github.sha }}
+          path: target/voxel-catalogue-reference/minecraft_block_model_closures.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Discover Mesa Lavapipe Vulkan ICD
         run: |
