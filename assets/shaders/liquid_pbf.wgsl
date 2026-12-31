@@ -241,6 +241,28 @@ fn shape_out(position: vec3<f32>) -> vec3<f32> {
     return output;
 }
 
+// Explicit axis selection avoids FXC's non-addressable dynamic vector-component lowering.
+// The caller's axis domain is exactly 0 (X), 1 (Y), then 2 (Z).
+fn vec3_axis_value(value: vec3<f32>, axis: u32) -> f32 {
+    if (axis == 0u) {
+        return value.x;
+    }
+    if (axis == 1u) {
+        return value.y;
+    }
+    return value.z;
+}
+
+fn vec3_with_axis(value: vec3<f32>, axis: u32, component: f32) -> vec3<f32> {
+    if (axis == 0u) {
+        return vec3<f32>(component, value.y, value.z);
+    }
+    if (axis == 1u) {
+        return vec3<f32>(value.x, component, value.z);
+    }
+    return vec3<f32>(value.x, value.y, component);
+}
+
 fn sweep(from_position: vec3<f32>, to_position: vec3<f32>) -> vec3<f32> {
     let radius = params.motion.z;
     var position = from_position;
@@ -256,14 +278,14 @@ fn sweep(from_position: vec3<f32>, to_position: vec3<f32>) -> vec3<f32> {
 
     for (var axis = 0u; axis < 3u; axis += 1u) {
         var candidate = position;
-        candidate[axis] = to_position[axis];
-        let delta = to_position[axis] - position[axis];
+        candidate = vec3_with_axis(candidate, axis, vec3_axis_value(to_position, axis));
+        let delta = vec3_axis_value(to_position, axis) - vec3_axis_value(position, axis);
         if (delta == 0.0) {
             continue;
         }
 
         var probe = candidate;
-        probe[axis] += sign(delta) * radius;
+        probe = vec3_with_axis(probe, axis, vec3_axis_value(probe, axis) + sign(delta) * radius);
 
         let start_voxel = voxel_at(position);
         let probe_voxel = voxel_at(probe);
@@ -274,8 +296,12 @@ fn sweep(from_position: vec3<f32>, to_position: vec3<f32>) -> vec3<f32> {
             let steps = min(u32(ceil(abs(delta) * 16.0)), 8u);
             for (var step = 1u; step < steps; step += 1u) {
                 var mid = position;
-                mid[axis] = position[axis] + sign(delta) * radius
-                    + delta * f32(step) / f32(steps);
+                mid = vec3_with_axis(
+                    mid,
+                    axis,
+                    vec3_axis_value(position, axis) + sign(delta) * radius
+                        + delta * f32(step) / f32(steps),
+                );
                 if (is_solid(mid)) {
                     probe = mid;
                     break;
@@ -285,31 +311,37 @@ fn sweep(from_position: vec3<f32>, to_position: vec3<f32>) -> vec3<f32> {
 
         if (is_solid(probe)) {
             let voxel = voxel_at(probe);
-            let cell = floor(probe[axis]);
+            let cell = floor(vec3_axis_value(probe, axis));
             if ((voxel >> SHAPE_SHIFT) != 0u) {
                 if (axis == 1u) {
                     let interval = shape_interval(voxel, probe);
                     if (delta > 0.0) {
-                        candidate[axis] = cell + interval.x / 32.0
-                            - radius - params.motion.w;
+                        candidate = vec3_with_axis(
+                            candidate,
+                            axis,
+                            cell + interval.x / 32.0 - radius - params.motion.w,
+                        );
                     } else {
-                        candidate[axis] = cell + interval.y / 32.0
-                            + radius + params.motion.w;
+                        candidate = vec3_with_axis(
+                            candidate,
+                            axis,
+                            cell + interval.y / 32.0 + radius + params.motion.w,
+                        );
                     }
                 } else {
-                    let sub_column = floor(probe[axis] * 16.0) / 16.0;
+                    let sub_column = floor(vec3_axis_value(probe, axis) * 16.0) / 16.0;
                     if (delta > 0.0) {
-                        candidate[axis] = sub_column - radius - params.motion.w;
+                        candidate = vec3_with_axis(candidate, axis, sub_column - radius - params.motion.w);
                     } else {
-                        candidate[axis] = sub_column + 0.0625 + radius + params.motion.w;
+                        candidate = vec3_with_axis(candidate, axis, sub_column + 0.0625 + radius + params.motion.w);
                     }
                 }
             } else if (delta > 0.0) {
-                candidate[axis] = cell - radius - params.motion.w;
+                candidate = vec3_with_axis(candidate, axis, cell - radius - params.motion.w);
             } else if (axis == 1u) {
-                candidate[axis] = cell + solid_top(voxel) + radius + params.motion.w;
+                candidate = vec3_with_axis(candidate, axis, cell + solid_top(voxel) + radius + params.motion.w);
             } else {
-                candidate[axis] = cell + 1.0 + radius + params.motion.w;
+                candidate = vec3_with_axis(candidate, axis, cell + 1.0 + radius + params.motion.w);
             }
         }
 
