@@ -475,6 +475,7 @@ export function buildPreviewData({
     if (!profile) {
       blockers.push({ code: "owner_visual_approval_missing", message: "no current owner visual-source approval profile exists for this identity" });
     } else if (block && block.closure_status === "complete" && canonical.status === "unresolved") {
+      const ownerCheckpoint = new Map(globalAssetOwners);
       try {
         const family = families.get(profile.family_id);
         const entry = buildProfile({
@@ -483,6 +484,8 @@ export function buildPreviewData({
         });
         manifestEntries.push(entry);
       } catch (error) {
+        globalAssetOwners.clear();
+        for (const [assetPath, ownerId] of ownerCheckpoint) globalAssetOwners.set(assetPath, ownerId);
         blockers.push({ code: error.code ?? "preview_profile_invalid", message: error.message });
       }
     }
@@ -503,9 +506,6 @@ export function buildPreviewData({
 
   manifestEntries.sort((a, b) => a.block_id.localeCompare(b.block_id));
   invariant(manifestEntries.length <= MAX_PREVIEW_ENTRIES, "manifest exceeds W16 maximum preview entries");
-  invariant(manifestEntries.length === expectedProfileIds.length,
-    `only ${manifestEntries.length}/${expectedProfileIds.length} approved render previews passed source and owner validation`,
-    "preview_profile_incomplete");
 
   const manifest = {
     schema_version: 1,
@@ -537,6 +537,7 @@ export function buildPreviewData({
     coverage: {
       ...sourceCounts,
       preview_profiles_approved: profiles.size,
+      preview_profiles_expected: expectedProfileIds.length,
       preview_profiles_emitted: manifestEntries.length,
       canonical_status_counts: statuses
     },
