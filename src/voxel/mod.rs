@@ -24,6 +24,7 @@ mod owner_epoch;
 mod projection;
 mod region;
 mod render_acceptance;
+mod render_preview;
 mod section;
 mod snapshot;
 
@@ -139,4 +140,16 @@ pub use snapshot::{
     CollisionShapeTable, SOURCE_COLLISION_SHAPE_CAPACITY, SourceCollisionShapeRecord,
     SourceShapeColumn, VOXEL_COLLISION_SNAPSHOT_VERSION, VoxelCollisionSnapshot,
     VoxelSnapshotAvailability, VoxelSnapshotSample,
+};
+pub use render_preview::{
+    VOXEL_RENDER_PREVIEW_CATALOGUE_RELATIVE_PATH,
+    VOXEL_RENDER_PREVIEW_CATALOGUE_SCHEMA_VERSION, VoxelRenderPreviewAdmissionEffect,
+    VoxelRenderPreviewCatalogue, VoxelRenderPreviewContext, VoxelRenderPreviewElement,
+    VoxelRenderPreviewElementRotation, VoxelRenderPreviewEntry, VoxelRenderPreviewFace,
+    VoxelRenderPreviewFaceDirection, VoxelRenderPreviewModel, VoxelRenderPreviewModelResource,
+    VoxelRenderPreviewOwnerMap, VoxelRenderPreviewOwnerMaterial, VoxelRenderPreviewPolicy,
+    VoxelRenderPreviewRenderClass, VoxelRenderPreviewResource, VoxelRenderPreviewRotationAxis,
+    VoxelRenderPreviewStatus, VoxelRenderPreviewTarget, VoxelRenderPreviewTextureRole,
+    VoxelRenderPreviewTransform, VoxelRenderPreviewVariant, load_voxel_render_previews,
+    load_voxel_render_preview_catalogue,
 };
