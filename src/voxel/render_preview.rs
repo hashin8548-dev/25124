@@ -2518,18 +2518,33 @@ mod tests {
         assert!(canonical.material_handle.is_none());
         assert!(validate_profile_identity(&swapped, &canonical, &catalogue).is_err());
 
-        let mut wet_sponge = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        let mut wet_sponge = preview_test_profile_with_owner_maps("minecraft:sponge");
         wet_sponge.block_id = "minecraft:wet_sponge".to_owned();
         wet_sponge.owner_material.material_handle = "wet_sponge".to_owned();
         let wet_canonical =
             canonical_preview_entry_from_catalogue("minecraft:wet_sponge");
-        assert!(validate_profile_identity(&wet_sponge, &wet_canonical, &catalogue).is_err());
+        let wet_behavior = wet_canonical.source_behavior.as_ref().unwrap();
+        wet_sponge.source_behavior_classification =
+            wet_behavior.classification;
+        wet_sponge.source_class_name =
+            wet_behavior.source_class_name.clone().unwrap();
+        assert!(wet_canonical.material_handle.is_none());
+        assert!(validate_profile_identity(&wet_sponge, &wet_canonical, &catalogue)
+            .unwrap_err()
+            .contains("exact preview-only owner allowlist"));
         assert!(preview_owner_material_binding("minecraft:wet_sponge").is_none());
 
         let mut unapproved = preview_test_profile_with_owner_maps("minecraft:oak_planks");
         unapproved.block_id = "minecraft:dirt".to_owned();
         let dirt_canonical = canonical_preview_entry_from_catalogue("minecraft:dirt");
-        assert!(validate_profile_identity(&unapproved, &dirt_canonical, &catalogue).is_err());
+        let dirt_behavior = dirt_canonical.source_behavior.as_ref().unwrap();
+        unapproved.source_behavior_classification =
+            dirt_behavior.classification;
+        unapproved.source_class_name =
+            dirt_behavior.source_class_name.clone().unwrap();
+        assert!(validate_profile_identity(&unapproved, &dirt_canonical, &catalogue)
+            .unwrap_err()
+            .contains("exact preview-only owner allowlist"));
         assert!(preview_owner_material_binding("minecraft:dirt").is_none());
     }
 
