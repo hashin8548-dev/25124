@@ -26,12 +26,48 @@
       "owner_material": {
         "material_handle": "oak_log",
         "maps": [
-          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"albedo","asset_path":"textures/block/oak_log.png"},
-          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"normal","asset_path":"textures/block/oak_log_n.png"},
-          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"specular","asset_path":"textures/block/oak_log_s.png"},
-          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"albedo","asset_path":"textures/block/oak_log_top.png"},
-          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"normal","asset_path":"textures/block/oak_log_top_n.png"},
-          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"specular","asset_path":"textures/block/oak_log_top_s.png"}
+          {
+            "texture_resource_id": "minecraft:block/oak_log",
+            "face_group": "side",
+            "role": "albedo",
+            "asset_path": "textures/block/oak_log.png",
+            "blake3": "a8f2c76ecaf35fd4b66ed30a0b97b37e3342894baebe619a6a23fbab97aa9621"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_log",
+            "face_group": "side",
+            "role": "normal",
+            "asset_path": "textures/block/oak_log_n.png",
+            "blake3": "c9c8e4216bc0631fd7cc0c5d028591dae2b2306497327784cb6e23aaed39704d"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_log",
+            "face_group": "side",
+            "role": "specular",
+            "asset_path": "textures/block/oak_log_s.png",
+            "blake3": "383c9a152ac4720f78cd0384b0d3659707d2e5b6a4cc31c0737ddaa8832dfde6"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_log_top",
+            "face_group": "top",
+            "role": "albedo",
+            "asset_path": "textures/block/oak_log_top.png",
+            "blake3": "1a9bd24be90e7decba144b3fa9974aab1cd26d0288d926d06a2e279696f5fde8"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_log_top",
+            "face_group": "top",
+            "role": "normal",
+            "asset_path": "textures/block/oak_log_top_n.png",
+            "blake3": "18f0036e0758134088f37f2605f556b083743ac533ffce718b5e1054939d499b"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_log_top",
+            "face_group": "top",
+            "role": "specular",
+            "asset_path": "textures/block/oak_log_top_s.png",
+            "blake3": "d30a945510d22dcb916d4d7771bf92de05e8cf022814ac5e1653994577b5d1c4"
+          }
         ]
       }
     },
@@ -43,9 +79,27 @@
       "owner_material": {
         "material_handle": "oak_planks",
         "maps": [
-          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"albedo","asset_path":"textures/block/oak_planks.png"},
-          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"normal","asset_path":"textures/block/oak_planks_n.png"},
-          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"specular","asset_path":"textures/block/oak_planks_s.png"}
+          {
+            "texture_resource_id": "minecraft:block/oak_planks",
+            "face_group": null,
+            "role": "albedo",
+            "asset_path": "textures/block/oak_planks.png",
+            "blake3": "7a14483d8f9aac0eb3a034789b05cc15f7907aa7f68eee4a912aa2d358a46698"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_planks",
+            "face_group": null,
+            "role": "normal",
+            "asset_path": "textures/block/oak_planks_n.png",
+            "blake3": "ac61bfff49d22eb281e6a946f7c111e989f2a2b9a37bf5bcce73cadab23b326c"
+          },
+          {
+            "texture_resource_id": "minecraft:block/oak_planks",
+            "face_group": null,
+            "role": "specular",
+            "asset_path": "textures/block/oak_planks_s.png",
+            "blake3": "bd8b79c15564c2c9598e01ffe39a331fd0474e4857b07c82837fb6ab48b5d3ad"
+          }
         ]
       }
     },
@@ -57,9 +111,27 @@
       "owner_material": {
         "material_handle": "sponge",
         "maps": [
-          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"albedo","asset_path":"textures/block/sponge.png"},
-          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"normal","asset_path":"textures/block/sponge_n.png"},
-          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"specular","asset_path":"textures/block/sponge_s.png"}
+          {
+            "texture_resource_id": "minecraft:block/sponge",
+            "face_group": null,
+            "role": "albedo",
+            "asset_path": "textures/block/sponge.png",
+            "blake3": "0f8e3a9d66c053ff449162411b0d91cdb075fb739e0d97683a8b0895491ed682"
+          },
+          {
+            "texture_resource_id": "minecraft:block/sponge",
+            "face_group": null,
+            "role": "normal",
+            "asset_path": "textures/block/sponge_n.png",
+            "blake3": "cd6ab8ff338b0ec929cb5df82cd3d0e7f48cf5b00b8b4457995eb424d1bc82c5"
+          },
+          {
+            "texture_resource_id": "minecraft:block/sponge",
+            "face_group": null,
+            "role": "specular",
+            "asset_path": "textures/block/sponge_s.png",
+            "blake3": "05c78dcd546d009956acbe452acca03177cef731993fc17eead794e1e0f1a4e2"
+          }
         ]
       }
     }
