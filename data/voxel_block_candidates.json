@@ -491,11 +491,7 @@
             "source_material": "mineable/shovel"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -636,11 +632,7 @@
             "source_material": "mineable/pickaxe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -823,11 +815,7 @@
             "source_material": "mineable/pickaxe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -975,11 +963,7 @@
             "source_material": "mineable/pickaxe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -1127,11 +1111,7 @@
             "source_material": "mineable/pickaxe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -1275,11 +1255,7 @@
             "source_material": "mineable/pickaxe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,
@@ -1416,11 +1392,7 @@
             "source_material": "mineable/axe"
           },
           "behavior": {
-            "disposition": "static",
-            "handler": {
-              "kind": "static"
-            },
-            "blockers": []
+            "kind": "static"
           },
           "persistence": {
             "persist_pending_ticks": false,

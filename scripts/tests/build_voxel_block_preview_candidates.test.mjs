@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {buildCatalogue,buildPreviewCandidate} from "../build_voxel_block_preview_candidates.mjs";
 const archetype={id:"static-preview",preview_only:true,collision_shape_id:"physics_sandbox:full_cube",
  match:{status:"unresolved",source_behavior_classification:"static",source_class_names:["net.minecraft.block.Block"],behavior_disposition:"static",behavior_handler_kind:"static",canonical_state_properties:"empty"},
@@ -151,4 +152,14 @@ test("rejects Sponge when its source-blocked behavior descriptor is weakened",()
  entry.behavior_definition.handler.kind="static";
  const result=buildPreviewCandidate({entry,material:spongeMaterial,materialHandle:"sponge",archetype:spongeArchetype,exists:()=>true});
  assert.match(result.skip,/handler kind mismatch/);
+});
+
+test("committed candidate overlays serialize only their canonical behavior handler",()=>{
+ const source=new URL("../../data/voxel_block_candidates.json",import.meta.url);
+ const supplement=JSON.parse(readFileSync(source,"utf8"));
+ for(const candidate of supplement.entries??[]){
+  if(!candidate.definition)continue;
+  assert.deepEqual(candidate.definition.capabilities.behavior,candidate.behavior_definition?.handler,
+   candidate.block_id+" runtime behavior must equal the canonical handler");
+ }
 });
