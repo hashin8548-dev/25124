@@ -112,6 +112,42 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Validate source-pinned render preview manifest and emit canonical diagnostics
+        run: |
+          set -euo pipefail
+          node scripts/build_voxel_block_preview_candidates.mjs \
+            --project-root "$GITHUB_WORKSPACE" \
+            --closure-index target/voxel-catalogue-reference/minecraft_block_model_closures.json \
+            --manifest-output data/voxel_block_render_previews.json \
+            --diagnostics-output target/voxel-catalogue-reference/voxel_block_preview_diagnostics.json \
+            --check
+          test -s target/voxel-catalogue-reference/voxel_block_preview_diagnostics.json
+          python3 - <<'PY'
+          import json
+          path = "target/voxel-catalogue-reference/voxel_block_preview_diagnostics.json"
+          with open(path, encoding="utf-8") as handle:
+              report = json.load(handle)
+          assert len(report["rows"]) == 995, len(report["rows"])
+          ids = [row["block_id"] for row in report["rows"]]
+          assert len(set(ids)) == 995, "duplicate canonical identity"
+          assert report["coverage"]["indexed"] == 911, report["coverage"]
+          assert report["coverage"]["outside_index"] == 84, report["coverage"]
+          assert report["coverage"]["preview_profiles_emitted"] == 3, report["coverage"]
+          ready = [row["block_id"] for row in report["rows"] if row["preview_eligibility"] == "preview_ready"]
+          assert sorted(ready) == ["minecraft:oak_log", "minecraft:oak_planks", "minecraft:sponge"], ready
+          print("canonical preview diagnostics: 995 IDs, 911 indexed, 84 out-of-index, 3 preview-ready")
+          PY
+
+      - name: Upload all canonical block preview diagnostics
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voxel-block-preview-diagnostics-${{ github.sha }}
+          path: target/voxel-catalogue-reference/voxel_block_preview_diagnostics.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
       - name: Discover Mesa Lavapipe Vulkan ICD
         run: |
           echo "Installed Vulkan ICD manifests:"
