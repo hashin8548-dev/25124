@@ -2056,14 +2056,19 @@ mod tests {
         let catalogue: JsonValue =
             serde_json::from_str(include_str!("../../data/voxel_block_catalogue.json"))
                 .expect("load the exact canonical block catalogue");
-        let entry = catalogue["entries"].as_array()
+        let mut entry = catalogue["entries"].as_array()
             .expect("canonical catalogue has an entries array")
             .iter()
             .find(|entry| entry["block_id"].as_str() == Some(block_id))
             .cloned()
             .unwrap_or_else(|| panic!("canonical catalogue is missing '{block_id}'"));
+        let object = entry.as_object_mut()
+            .expect("canonical catalogue entry is an object");
+        for optional_field in ["source_pack_override", "source_pack_state"] {
+            object.entry(optional_field.to_owned()).or_insert(JsonValue::Null);
+        }
         serde_json::from_value(entry)
-            .expect("deserialize the exact canonical catalogue entry")
+            .expect("deserialize the exact canonical catalogue entry with absent optional overlays normalized to None")
     }
 
     fn valid_document_value() -> JsonValue {
