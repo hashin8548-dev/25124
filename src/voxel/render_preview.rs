@@ -2620,4 +2620,146 @@ mod tests {
         assert!(validate_preview_test_owner_material(&cross_block_alias).is_err());
     }
 
+    #[test]
+    fn minecraft_model_render_preview_committed_manifest_loads_real_sources_and_owner_maps() {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let data_root = project_root.join("data");
+        let assets_root = project_root.join("assets");
+
+        let materials_bytes = fs::read(data_root.join("blocks.json"))
+            .expect("read committed project material configuration");
+        let project_materials: crate::config::schema::BlockCatalog =
+            serde_json::from_slice(&materials_bytes)
+                .expect("parse committed project material configuration");
+        let catalogue_source = fs::read_to_string(data_root.join("voxel_block_catalogue.json"))
+            .expect("read committed canonical voxel catalogue");
+        let catalogue = super::super::catalogue::load_block_catalogue(
+            &catalogue_source,
+            super::super::catalogue::CatalogueLoadContext {
+                project_root: project_root.clone(),
+                data_root: data_root.clone(),
+                project_materials: &project_materials,
+                assets_root: &assets_root,
+            },
+        )
+        .expect("load canonical catalogue without promoting preview-only identities");
+
+        let previews = load_voxel_render_previews(
+            &project_root,
+            &data_root,
+            &assets_root,
+            &catalogue,
+        )
+        .expect("load committed preview manifest from real pinned blockstate/model/owner assets");
+
+        let expected_ids = [
+            "minecraft:oak_log",
+            "minecraft:oak_planks",
+            "minecraft:sponge",
+        ];
+        assert_eq!(previews.len(), expected_ids.len());
+        assert_eq!(
+            previews.iter().map(|entry| entry.block_id.as_str()).collect::<Vec<_>>(),
+            expected_ids
+        );
+        assert!(previews.policy.preview_only);
+        assert_eq!(
+            previews.policy.admission_effect,
+            VoxelRenderPreviewAdmissionEffect::None
+        );
+
+        for block_id in expected_ids {
+            let preview = previews
+                .iter()
+                .find(|entry| entry.block_id == block_id)
+                .expect("approved preview entry");
+            assert_eq!(preview.status, VoxelRenderPreviewStatus::Unresolved);
+            assert!(!preview.variants.is_empty(), "{block_id} has no resolved variants");
+            assert!(!preview.models.is_empty(), "{block_id} has no resolved source models");
+            assert!(
+                preview.models.values().all(|model| !model.parent_chain.is_empty()),
+                "{block_id} contains a model without its pinned parent chain"
+            );
+            assert!(
+                preview.models.values().any(|model| !model.elements.is_empty()),
+                "{block_id} has no resolved source model geometry"
+            );
+
+            let mut resolved_face_count = 0usize;
+            for model in preview.models.values() {
+                for element in &model.elements {
+                    assert!(!element.faces.is_empty(), "{block_id} model element has no faces");
+                    for face in &element.faces {
+                        resolved_face_count += 1;
+                        assert_eq!(
+                            face.owner_material_handle,
+                            preview.owner_material.material_handle,
+                            "{block_id} face resolved to a different owner material"
+                        );
+                        let matching_maps = face
+                            .owner_maps
+                            .iter()
+                            .filter(|map| {
+                                map.texture_resource_id == face.texture_resource_id
+                                    && map.face_group == face.owner_face_group
+                            })
+                            .collect::<Vec<_>>();
+                        let roles = matching_maps
+                            .iter()
+                            .map(|map| map.role)
+                            .collect::<BTreeSet<_>>();
+                        assert!(
+                            roles.contains(&VoxelRenderPreviewTextureRole::Albedo),
+                            "{block_id} face {} has no owner albedo binding",
+                            face.texture_resource_id
+                        );
+                        assert!(
+                            roles.contains(&VoxelRenderPreviewTextureRole::Normal),
+                            "{block_id} face {} has no owner normal binding",
+                            face.texture_resource_id
+                        );
+                        assert!(
+                            roles.contains(&VoxelRenderPreviewTextureRole::Specular),
+                            "{block_id} face {} has no owner specular binding",
+                            face.texture_resource_id
+                        );
+                    }
+                }
+            }
+            assert!(resolved_face_count > 0, "{block_id} has no resolved owner-mapped faces");
+
+            let canonical = catalogue
+                .ordered_entries
+                .iter()
+                .find(|entry| entry.block_id == block_id)
+                .expect("canonical catalogue identity");
+            assert_eq!(canonical.status, MappingStatus::Unresolved);
+            assert!(canonical.material_handle.is_none());
+            assert!(canonical.definition.is_none());
+            assert_eq!(
+                catalogue.statuses.get(&NamespacedId::parse(block_id).expect("canonical ID")),
+                Some(&MappingStatus::Unresolved)
+            );
+        }
+
+        let oak_log = previews
+            .iter()
+            .find(|entry| entry.block_id == "minecraft:oak_log")
+            .expect("Oak Log preview");
+        assert_eq!(oak_log.variants.len(), 3);
+        let axes = oak_log
+            .variants
+            .iter()
+            .filter_map(|variant| variant.selector.get("axis").map(String::as_str))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(axes, BTreeSet::from(["x", "y", "z"]));
+        let oak_log_groups = oak_log
+            .owner_material
+            .maps
+            .iter()
+            .filter_map(|map| map.face_group.as_deref())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(oak_log_groups, BTreeSet::from(["side", "top"]));
+    }
+
 }
