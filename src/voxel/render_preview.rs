@@ -97,6 +97,157 @@ const SOURCE_OWNER_MAP_PATHS: [&str; 15] = [
     "textures/block/wet_sponge_s.png",
 ];
 
+/// An owner texture binding that is available only to the render-preview data plane.
+/// This is intentionally not a CatalogueEntry or BlockStateRegistry material binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewOwnerTextureBinding {
+    texture_resource_id: &'static str,
+    face_group: Option<&'static str>,
+    role: VoxelRenderPreviewTextureRole,
+    asset_path: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PreviewOwnerMaterialBinding {
+    block_id: &'static str,
+    material_handle: &'static str,
+    maps: &'static [PreviewOwnerTextureBinding],
+}
+
+const OAK_LOG_PREVIEW_OWNER_MAPS: &[PreviewOwnerTextureBinding] = &[
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log",
+        face_group: Some("side"),
+        role: VoxelRenderPreviewTextureRole::Albedo,
+        asset_path: "textures/block/oak_log.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log",
+        face_group: Some("side"),
+        role: VoxelRenderPreviewTextureRole::Normal,
+        asset_path: "textures/block/oak_log_n.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log",
+        face_group: Some("side"),
+        role: VoxelRenderPreviewTextureRole::Specular,
+        asset_path: "textures/block/oak_log_s.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log_top",
+        face_group: Some("top"),
+        role: VoxelRenderPreviewTextureRole::Albedo,
+        asset_path: "textures/block/oak_log_top.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log_top",
+        face_group: Some("top"),
+        role: VoxelRenderPreviewTextureRole::Normal,
+        asset_path: "textures/block/oak_log_top_n.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_log_top",
+        face_group: Some("top"),
+        role: VoxelRenderPreviewTextureRole::Specular,
+        asset_path: "textures/block/oak_log_top_s.png",
+    },
+];
+
+const OAK_PLANKS_PREVIEW_OWNER_MAPS: &[PreviewOwnerTextureBinding] = &[
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_planks",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Albedo,
+        asset_path: "textures/block/oak_planks.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_planks",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Normal,
+        asset_path: "textures/block/oak_planks_n.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/oak_planks",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Specular,
+        asset_path: "textures/block/oak_planks_s.png",
+    },
+];
+
+const SPONGE_PREVIEW_OWNER_MAPS: &[PreviewOwnerTextureBinding] = &[
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/sponge",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Albedo,
+        asset_path: "textures/block/sponge.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/sponge",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Normal,
+        asset_path: "textures/block/sponge_n.png",
+    },
+    PreviewOwnerTextureBinding {
+        texture_resource_id: "minecraft:block/sponge",
+        face_group: None,
+        role: VoxelRenderPreviewTextureRole::Specular,
+        asset_path: "textures/block/sponge_s.png",
+    },
+];
+
+/// Closed render-preview-only material map. Never consult this from canonical catalogue,
+/// registry, or production material registration code.
+const PREVIEW_OWNER_MATERIAL_BINDINGS: &[PreviewOwnerMaterialBinding] = &[
+    PreviewOwnerMaterialBinding {
+        block_id: "minecraft:oak_log",
+        material_handle: "oak_log",
+        maps: OAK_LOG_PREVIEW_OWNER_MAPS,
+    },
+    PreviewOwnerMaterialBinding {
+        block_id: "minecraft:oak_planks",
+        material_handle: "oak_planks",
+        maps: OAK_PLANKS_PREVIEW_OWNER_MAPS,
+    },
+    PreviewOwnerMaterialBinding {
+        block_id: "minecraft:sponge",
+        material_handle: "sponge",
+        maps: SPONGE_PREVIEW_OWNER_MAPS,
+    },
+];
+
+fn preview_owner_material_binding(
+    block_id: &str,
+) -> Option<&'static PreviewOwnerMaterialBinding> {
+    PREVIEW_OWNER_MATERIAL_BINDINGS
+        .iter()
+        .find(|binding| binding.block_id == block_id)
+}
+
+fn preview_owner_map_matches(
+    map: &VoxelRenderPreviewOwnerMap,
+    binding: &PreviewOwnerTextureBinding,
+) -> bool {
+    map.texture_resource_id == binding.texture_resource_id
+        && map.face_group.as_deref() == binding.face_group
+        && map.role == binding.role
+        && map.asset_path == binding.asset_path
+}
+
+fn preview_owner_material_matches_canonical(
+    profile: &PreviewProfileDocument,
+    canonical: &CatalogueEntry,
+) -> bool {
+    match canonical.material_handle.as_deref() {
+        Some(canonical_handle) => {
+            canonical_handle == profile.owner_material.material_handle
+        }
+        None => preview_owner_material_binding(&profile.block_id).is_some_and(|binding| {
+            binding.material_handle == profile.owner_material.material_handle
+        }),
+    }
+}
+
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VoxelRenderPreviewContext {
@@ -662,11 +813,10 @@ fn validate_profile_identity(
         ));
     }
     if profile.source_class_name.trim().is_empty()
-        || canonical.material_handle.as_deref()
-            != Some(profile.owner_material.material_handle.as_str())
+        || !preview_owner_material_matches_canonical(profile, canonical)
     {
         return Err(format!(
-            "preview profile '{id}' owner material/source class binding differs from canonical catalogue"
+            "preview profile '{id}' owner material/source class binding differs from canonical catalogue or the exact preview-only owner allowlist"
         ));
     }
     if catalogue.registry.definition(&id).is_some() {
@@ -1026,7 +1176,53 @@ fn validate_owner_material(
     pins: &SourcePinDocument,
     source_catalogue: &MinecraftBlockStateAssetCatalog,
 ) -> Result<(), String> {
+    let source_owner_paths = source_catalogue
+        .owner_map_paths()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let source_albedo_paths = source_catalogue
+        .owner_texture_paths()
+        .map(|(resource, path)| (resource.clone(), path.to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    validate_owner_material_with_sources(
+        profile,
+        materials,
+        pins,
+        &source_owner_paths,
+        &source_albedo_paths,
+    )
+}
+
+fn validate_owner_material_with_sources(
+    profile: &PreviewProfileDocument,
+    materials: &JsonValue,
+    pins: &SourcePinDocument,
+    source_owner_paths: &BTreeSet<String>,
+    source_albedo_paths: &BTreeMap<NamespacedId, String>,
+) -> Result<(), String> {
     let id = &profile.block_id;
+    let binding = preview_owner_material_binding(id).ok_or_else(|| {
+        format!("preview profile '{id}' has no explicit preview-only owner material binding")
+    })?;
+    if binding.material_handle != profile.owner_material.material_handle {
+        return Err(format!(
+            "preview profile '{id}' owner material '{}' differs from its exact preview-only binding '{}'",
+            profile.owner_material.material_handle,
+            binding.material_handle
+        ));
+    }
+    if profile.owner_material.maps.len() != binding.maps.len()
+        || binding.maps.iter().any(|expected| {
+            profile.owner_material.maps.iter()
+                .filter(|map| preview_owner_map_matches(map, expected))
+                .count() != 1
+        })
+    {
+        return Err(format!(
+            "preview profile '{id}' owner maps do not equal the exact per-block texture/resource/face-group/role/path binding set"
+        ));
+    }
+
     let textures = materials
         .get("blocks")
         .and_then(|blocks| blocks.get(&profile.owner_material.material_handle))
@@ -1040,10 +1236,6 @@ fn validate_owner_material(
     let source_pin_maps = pins.owner_maps.iter()
         .map(|pin| (pin.asset_path.as_str(), pin.blake3.as_str()))
         .collect::<BTreeMap<_, _>>();
-    let source_owner_paths = source_catalogue.owner_map_paths().collect::<BTreeSet<_>>();
-    let source_albedo_paths = source_catalogue.owner_texture_paths()
-        .map(|(resource, path)| (resource.clone(), path.to_owned()))
-        .collect::<BTreeMap<_, _>>();
 
     let mut seen_roles = BTreeSet::new();
     let mut texture_groups = BTreeSet::new();
@@ -1056,7 +1248,7 @@ fn validate_owner_material(
                 map.asset_path
             )
         })?;
-        if !source_owner_paths.contains(map.asset_path.as_str())
+        if !source_owner_paths.contains(&map.asset_path)
             || !(*source_digest).eq_ignore_ascii_case(&map.blake3)
         {
             return Err(format!(
@@ -1785,6 +1977,108 @@ mod tests {
         })
     }
 
+    fn preview_test_source_pins() -> SourcePinDocument {
+        serde_json::from_str(include_str!("../../data/voxel_blockstate_sources.json"))
+            .expect("load exact source owner-map pins")
+    }
+
+    fn preview_test_profile_with_owner_maps(block_id: &str) -> PreviewProfileDocument {
+        let binding = preview_owner_material_binding(block_id)
+            .expect("test identity has an explicit preview owner binding");
+        let pins = preview_test_source_pins();
+        let mut value = valid_profile_value();
+        value["block_id"] = serde_json::json!(block_id);
+        value["owner_material"]["material_handle"] =
+            serde_json::json!(binding.material_handle);
+        let maps = binding.maps.iter().map(|expected| {
+            let pin = pins.owner_maps.iter()
+                .find(|pin| pin.asset_path == expected.asset_path)
+                .expect("allowlisted map has an exact source pin");
+            serde_json::json!({
+                "texture_resource_id": expected.texture_resource_id,
+                "face_group": expected.face_group,
+                "role": expected.role,
+                "asset_path": expected.asset_path,
+                "blake3": pin.blake3,
+            })
+        }).collect::<Vec<_>>();
+        value["owner_material"]["maps"] = JsonValue::Array(maps);
+        serde_json::from_value(value).expect("deserialize strict exact owner preview profile")
+    }
+
+    fn preview_test_owner_material_inputs() -> (
+        JsonValue,
+        SourcePinDocument,
+        BTreeSet<String>,
+        BTreeMap<NamespacedId, String>,
+    ) {
+        let materials: JsonValue =
+            serde_json::from_str(include_str!("../../data/blocks.json"))
+                .expect("load exact project owner material descriptors");
+        let pins = preview_test_source_pins();
+        let source_owner_paths = pins.owner_maps.iter()
+            .map(|pin| pin.asset_path.clone())
+            .collect::<BTreeSet<_>>();
+        let source_albedo_paths = PREVIEW_OWNER_MATERIAL_BINDINGS.iter()
+            .flat_map(|binding| binding.maps.iter())
+            .filter(|map| map.role == VoxelRenderPreviewTextureRole::Albedo)
+            .map(|map| (
+                NamespacedId::parse(map.texture_resource_id)
+                    .expect("allowlisted source texture ID is canonical"),
+                map.asset_path.to_owned(),
+            ))
+            .collect::<BTreeMap<_, _>>();
+        (materials, pins, source_owner_paths, source_albedo_paths)
+    }
+
+    fn validate_preview_test_owner_material(
+        profile: &PreviewProfileDocument,
+    ) -> Result<(), String> {
+        let (materials, pins, source_owner_paths, source_albedo_paths) =
+            preview_test_owner_material_inputs();
+        validate_owner_material_with_sources(
+            profile,
+            &materials,
+            &pins,
+            &source_owner_paths,
+            &source_albedo_paths,
+        )
+    }
+
+    fn canonical_preview_entry_for_test(
+        block_id: &str,
+        material_handle: Option<&str>,
+    ) -> CatalogueEntry {
+        CatalogueEntry {
+            block_id: block_id.to_owned(),
+            status: MappingStatus::Unresolved,
+            reason: "preview binding regression fixture".to_owned(),
+            canonical_source: "pinned_minecraft_1_19_2_block_index".to_owned(),
+            canonical_evidence: "pinned source identity fixture".to_owned(),
+            material_handle: material_handle.map(str::to_owned),
+            collision_shape_id: None,
+            definition: None,
+            canonical_state: None,
+            source_pack_override: None,
+            source_pack_state: None,
+            source_behavior: Some(super::super::catalogue::SourceBehaviorEvidence {
+                classification: SourceBehaviorClassification::Static,
+                handler_families: Vec::new(),
+                source_class_capability_families: Vec::new(),
+                source_interface_capability_families: Vec::new(),
+                lifecycle_method_names: Vec::new(),
+                lifecycle_method_count: 0,
+                unresolved_method_candidate_count: 0,
+                source_class_name: Some("net.minecraft.block.Block".to_owned()),
+                review_status: "verified_source_identity".to_owned(),
+                evidence_path: "target/voxel-catalogue-reference/preview-test.json".to_owned(),
+                evidence_sha256: "0".repeat(64),
+            }),
+            target_semantics: None,
+            behavior_definition: None,
+        }
+    }
+
     fn valid_document_value() -> JsonValue {
         let mut document = empty_preview_manifest();
         document["entries"] = JsonValue::Array(vec![valid_profile_value()]);
@@ -2197,4 +2491,114 @@ mod tests {
             Some("side".to_owned())
         );
     }
+    #[test]
+    fn minecraft_model_render_preview_null_canonical_material_uses_exact_owner_allowlist() {
+        let catalogue = minimal_catalogue();
+        for (block_id, material_handle) in [
+            ("minecraft:oak_log", "oak_log"),
+            ("minecraft:oak_planks", "oak_planks"),
+            ("minecraft:sponge", "sponge"),
+        ] {
+            let profile = preview_test_profile_with_owner_maps(block_id);
+            let canonical = canonical_preview_entry_for_test(block_id, None);
+            assert!(canonical.material_handle.is_none());
+            assert_eq!(canonical.status, MappingStatus::Unresolved);
+            assert_eq!(
+                profile.owner_material.material_handle,
+                material_handle
+            );
+            validate_profile_identity(&profile, &canonical, &catalogue)
+                .unwrap_or_else(|error| panic!("{block_id} exact preview binding rejected: {error}"));
+            let id = NamespacedId::parse(block_id).unwrap();
+            assert!(catalogue.registry.definition(&id).is_none());
+            assert_eq!(canonical.status, MappingStatus::Unresolved);
+            assert!(canonical.material_handle.is_none());
+        }
+    }
+
+    #[test]
+    fn minecraft_model_render_preview_null_canonical_material_rejects_swaps_and_unapproved_ids() {
+        let catalogue = minimal_catalogue();
+
+        let mut swapped = preview_test_profile_with_owner_maps("minecraft:oak_log");
+        swapped.owner_material.material_handle = "oak_planks".to_owned();
+        let canonical = canonical_preview_entry_for_test("minecraft:oak_log", None);
+        assert!(validate_profile_identity(&swapped, &canonical, &catalogue).is_err());
+
+        let mut wet_sponge = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        wet_sponge.block_id = "minecraft:wet_sponge".to_owned();
+        wet_sponge.owner_material.material_handle = "wet_sponge".to_owned();
+        let wet_canonical =
+            canonical_preview_entry_for_test("minecraft:wet_sponge", None);
+        assert!(validate_profile_identity(&wet_sponge, &wet_canonical, &catalogue).is_err());
+        assert!(preview_owner_material_binding("minecraft:wet_sponge").is_none());
+
+        let mut unapproved = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        unapproved.block_id = "minecraft:dirt".to_owned();
+        let dirt_canonical = canonical_preview_entry_for_test("minecraft:dirt", None);
+        assert!(validate_profile_identity(&unapproved, &dirt_canonical, &catalogue).is_err());
+        assert!(preview_owner_material_binding("minecraft:dirt").is_none());
+    }
+
+    #[test]
+    fn minecraft_model_render_preview_non_null_canonical_material_keeps_exact_equality() {
+        let catalogue = minimal_catalogue();
+        let profile = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        let matching = canonical_preview_entry_for_test("minecraft:oak_planks", Some("oak_planks"));
+        validate_profile_identity(&profile, &matching, &catalogue).unwrap();
+
+        let mismatching = canonical_preview_entry_for_test("minecraft:oak_planks", Some("oak_log"));
+        assert!(validate_profile_identity(&profile, &mismatching, &catalogue).is_err());
+    }
+
+    #[test]
+    fn minecraft_model_render_preview_accepts_exact_owner_maps_for_all_approved_blocks() {
+        for block_id in [
+            "minecraft:oak_log",
+            "minecraft:oak_planks",
+            "minecraft:sponge",
+        ] {
+            let profile = preview_test_profile_with_owner_maps(block_id);
+            validate_preview_test_owner_material(&profile)
+                .unwrap_or_else(|error| panic!("{block_id} exact owner map rejected: {error}"));
+        }
+    }
+
+    #[test]
+    fn minecraft_model_render_preview_rejects_missing_each_owner_pbr_role() {
+        for role in [
+            VoxelRenderPreviewTextureRole::Albedo,
+            VoxelRenderPreviewTextureRole::Normal,
+            VoxelRenderPreviewTextureRole::Specular,
+        ] {
+            let mut profile = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+            profile.owner_material.maps.retain(|map| map.role != role);
+            assert!(
+                validate_preview_test_owner_material(&profile).is_err(),
+                "missing {role:?} map unexpectedly accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn minecraft_model_render_preview_rejects_owner_digest_path_face_group_and_cross_block_aliases() {
+        let mut bad_digest = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        bad_digest.owner_material.maps[0].blake3 = "0".repeat(64);
+        assert!(validate_preview_test_owner_material(&bad_digest).is_err());
+
+        let mut wrong_path = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        wrong_path.owner_material.maps[0].asset_path =
+            "textures/block/sponge.png".to_owned();
+        assert!(validate_preview_test_owner_material(&wrong_path).is_err());
+
+        let mut wrong_face_group = preview_test_profile_with_owner_maps("minecraft:oak_log");
+        wrong_face_group.owner_material.maps[0].face_group = Some("top".to_owned());
+        assert!(validate_preview_test_owner_material(&wrong_face_group).is_err());
+
+        let mut cross_block_alias = preview_test_profile_with_owner_maps("minecraft:oak_planks");
+        cross_block_alias.owner_material.maps[0].texture_resource_id =
+            "minecraft:block/sponge".to_owned();
+        assert!(validate_preview_test_owner_material(&cross_block_alias).is_err());
+    }
+
 }
