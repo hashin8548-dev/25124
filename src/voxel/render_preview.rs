@@ -2003,6 +2003,13 @@ mod tests {
             })
         }).collect::<Vec<_>>();
         value["owner_material"]["maps"] = JsonValue::Array(maps);
+        let canonical = canonical_preview_entry_from_catalogue(block_id);
+        let source_behavior = canonical.source_behavior.as_ref()
+            .expect("exact canonical entry has source behavior evidence");
+        value["source_behavior_classification"] =
+            serde_json::json!(source_behavior.classification);
+        value["source_class_name"] =
+            serde_json::json!(source_behavior.source_class_name.clone());
         serde_json::from_value(value).expect("deserialize strict exact owner preview profile")
     }
 
@@ -2045,38 +2052,18 @@ mod tests {
         )
     }
 
-    fn canonical_preview_entry_for_test(
-        block_id: &str,
-        material_handle: Option<&str>,
-    ) -> CatalogueEntry {
-        CatalogueEntry {
-            block_id: block_id.to_owned(),
-            status: MappingStatus::Unresolved,
-            reason: "preview binding regression fixture".to_owned(),
-            canonical_source: "pinned_minecraft_1_19_2_block_index".to_owned(),
-            canonical_evidence: "pinned source identity fixture".to_owned(),
-            material_handle: material_handle.map(str::to_owned),
-            collision_shape_id: None,
-            definition: None,
-            canonical_state: None,
-            source_pack_override: None,
-            source_pack_state: None,
-            source_behavior: Some(super::super::catalogue::SourceBehaviorEvidence {
-                classification: SourceBehaviorClassification::Static,
-                handler_families: Vec::new(),
-                source_class_capability_families: Vec::new(),
-                source_interface_capability_families: Vec::new(),
-                lifecycle_method_names: Vec::new(),
-                lifecycle_method_count: 0,
-                unresolved_method_candidate_count: 0,
-                source_class_name: Some("net.minecraft.block.Block".to_owned()),
-                review_status: "verified_source_identity".to_owned(),
-                evidence_path: "target/voxel-catalogue-reference/preview-test.json".to_owned(),
-                evidence_sha256: "0".repeat(64),
-            }),
-            target_semantics: None,
-            behavior_definition: None,
-        }
+    fn canonical_preview_entry_from_catalogue(block_id: &str) -> CatalogueEntry {
+        let catalogue: JsonValue =
+            serde_json::from_str(include_str!("../../data/voxel_block_catalogue.json"))
+                .expect("load the exact canonical block catalogue");
+        let entry = catalogue["entries"].as_array()
+            .expect("canonical catalogue has an entries array")
+            .iter()
+            .find(|entry| entry["block_id"].as_str() == Some(block_id))
+            .cloned()
+            .unwrap_or_else(|| panic!("canonical catalogue is missing '{block_id}'"));
+        serde_json::from_value(entry)
+            .expect("deserialize the exact canonical catalogue entry")
     }
 
     fn valid_document_value() -> JsonValue {
@@ -2500,7 +2487,7 @@ mod tests {
             ("minecraft:sponge", "sponge"),
         ] {
             let profile = preview_test_profile_with_owner_maps(block_id);
-            let canonical = canonical_preview_entry_for_test(block_id, None);
+            let canonical = canonical_preview_entry_from_catalogue(block_id);
             assert!(canonical.material_handle.is_none());
             assert_eq!(canonical.status, MappingStatus::Unresolved);
             assert_eq!(
@@ -2522,20 +2509,21 @@ mod tests {
 
         let mut swapped = preview_test_profile_with_owner_maps("minecraft:oak_log");
         swapped.owner_material.material_handle = "oak_planks".to_owned();
-        let canonical = canonical_preview_entry_for_test("minecraft:oak_log", None);
+        let canonical = canonical_preview_entry_from_catalogue("minecraft:oak_log");
+        assert!(canonical.material_handle.is_none());
         assert!(validate_profile_identity(&swapped, &canonical, &catalogue).is_err());
 
         let mut wet_sponge = preview_test_profile_with_owner_maps("minecraft:oak_planks");
         wet_sponge.block_id = "minecraft:wet_sponge".to_owned();
         wet_sponge.owner_material.material_handle = "wet_sponge".to_owned();
         let wet_canonical =
-            canonical_preview_entry_for_test("minecraft:wet_sponge", None);
+            canonical_preview_entry_from_catalogue("minecraft:wet_sponge");
         assert!(validate_profile_identity(&wet_sponge, &wet_canonical, &catalogue).is_err());
         assert!(preview_owner_material_binding("minecraft:wet_sponge").is_none());
 
         let mut unapproved = preview_test_profile_with_owner_maps("minecraft:oak_planks");
         unapproved.block_id = "minecraft:dirt".to_owned();
-        let dirt_canonical = canonical_preview_entry_for_test("minecraft:dirt", None);
+        let dirt_canonical = canonical_preview_entry_from_catalogue("minecraft:dirt");
         assert!(validate_profile_identity(&unapproved, &dirt_canonical, &catalogue).is_err());
         assert!(preview_owner_material_binding("minecraft:dirt").is_none());
     }
@@ -2544,10 +2532,13 @@ mod tests {
     fn minecraft_model_render_preview_non_null_canonical_material_keeps_exact_equality() {
         let catalogue = minimal_catalogue();
         let profile = preview_test_profile_with_owner_maps("minecraft:oak_planks");
-        let matching = canonical_preview_entry_for_test("minecraft:oak_planks", Some("oak_planks"));
+        let mut matching = canonical_preview_entry_from_catalogue("minecraft:oak_planks");
+        assert!(matching.material_handle.is_none());
+        matching.material_handle = Some("oak_planks".to_owned());
         validate_profile_identity(&profile, &matching, &catalogue).unwrap();
 
-        let mismatching = canonical_preview_entry_for_test("minecraft:oak_planks", Some("oak_log"));
+        let mut mismatching = canonical_preview_entry_from_catalogue("minecraft:oak_planks");
+        mismatching.material_handle = Some("oak_log".to_owned());
         assert!(validate_profile_identity(&profile, &mismatching, &catalogue).is_err());
     }
 
