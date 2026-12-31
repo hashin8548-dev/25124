@@ -2531,7 +2531,11 @@ mod tests {
         assert!(wet_canonical.material_handle.is_none());
         assert!(validate_profile_identity(&wet_sponge, &wet_canonical, &catalogue)
             .unwrap_err()
-            .contains("exact preview-only owner allowlist"));
+            .contains("no current owner visual-source approval"));
+        assert!(!preview_owner_material_matches_canonical(
+            &wet_sponge,
+            &wet_canonical
+        ));
         assert!(preview_owner_material_binding("minecraft:wet_sponge").is_none());
 
         let mut unapproved = preview_test_profile_with_owner_maps("minecraft:oak_planks");
@@ -2544,7 +2548,11 @@ mod tests {
             dirt_behavior.source_class_name.clone().unwrap();
         assert!(validate_profile_identity(&unapproved, &dirt_canonical, &catalogue)
             .unwrap_err()
-            .contains("exact preview-only owner allowlist"));
+            .contains("no current owner visual-source approval"));
+        assert!(!preview_owner_material_matches_canonical(
+            &unapproved,
+            &dirt_canonical
+        ));
         assert!(preview_owner_material_binding("minecraft:dirt").is_none());
     }
 
