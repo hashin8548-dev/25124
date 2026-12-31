@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertIdentityPartitions, assertPinnedSourceHash, assertV4CatalogueInvariants, isFailClosedDynamic, wrapBehaviorDefinition } from "./voxel_catalogue_semantics_v4.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const paths = {
@@ -25,9 +26,7 @@ function sha256(path) {
 }
 function requireHash(label, path) {
   const actual = sha256(path);
-  if (actual !== expected[label]) {
-    throw new Error(`${label} SHA-256 mismatch: expected ${expected[label]}, got ${actual}`);
-  }
+  assertPinnedSourceHash(label, actual, expected[label]);
   return actual;
 }
 function uniqueSorted(values) {
@@ -53,21 +52,33 @@ const vanillaHash = requireHash("vanilla", paths.vanilla);
 const bigglobeHash = requireHash("bigglobe", paths.bigglobe);
 const sourceAuditHash = requireHash("sourceAudit", paths.sourceAudit);
 const catalogue = readJson(paths.catalogue);
+const catalogueBefore = structuredClone(catalogue);
 const vanilla = readJson(paths.vanilla);
 const bigglobe = readJson(paths.bigglobe);
 const materials = readJson(paths.materials);
 
-if (catalogue.schema_version !== 3) {
-  throw new Error(`expected input catalogue v3, got ${catalogue.schema_version}`);
+if (catalogue.schema_version !== 4) {
+  throw new Error(`expected input catalogue v4, got ${catalogue.schema_version}`);
 }
 if (vanilla.blocks.length !== 933) throw new Error(`expected 933 vanilla records, got ${vanilla.blocks.length}`);
 if (bigglobe.registered_blocks.length !== 61) throw new Error(`expected 61 Big Globe records, got ${bigglobe.registered_blocks.length}`);
 
 const vanillaById = new Map(vanilla.blocks.map((record) => [record.block_id, record]));
 const bigglobeById = new Map(bigglobe.registered_blocks.map((record) => [record.block_id, record]));
-const vanillaIds = new Set(catalogue.identity_inventory.minecraft_1_19_2_block_ids);
-const bigglobeIds = new Set(catalogue.identity_inventory.bigglobe_3_12_0_registered_block_ids);
-const incompatibleIds = new Set(catalogue.identity_inventory.incompatible_source_block_ids);
+const vanillaIdList = catalogue.identity_inventory.minecraft_1_19_2_block_ids;
+const bigglobeIdList = catalogue.identity_inventory.bigglobe_3_12_0_registered_block_ids;
+const incompatibleIdList = catalogue.identity_inventory.incompatible_source_block_ids;
+const vanillaIds = new Set(vanillaIdList);
+const bigglobeIds = new Set(bigglobeIdList);
+const incompatibleIds = new Set(incompatibleIdList);
+assertIdentityPartitions({
+  catalogue,
+  vanillaIds: vanillaIdList,
+  bigglobeIds: bigglobeIdList,
+  incompatibleIds: incompatibleIdList,
+  vanillaRecords: vanilla.blocks,
+  bigglobeRecords: bigglobe.registered_blocks,
+});
 const counts = (entries) => {
   const result = {};
   for (const entry of entries) result[entry.status] = (result[entry.status] ?? 0) + 1;
@@ -172,7 +183,7 @@ function buildVanillaBehavior(record, entry) {
     } else {
       handlers.push({
         kind: "blocked",
-        dependency: "source axis-orientation callback exists but no canonical axis property was verified",
+        dependencies: ["source axis-orientation callback exists but no canonical axis property was verified"],
       });
     }
   }
@@ -186,7 +197,6 @@ function buildVanillaBehavior(record, entry) {
       reversion_block_id: ns("minecraft", "dirt"),
       snowy_property: snowy,
       spread_light_threshold: 9,
-      target_light_threshold: 4,
       revert_light_threshold: 4,
       cover_opacity_threshold: 2,
       attempts_per_tick: 4,
@@ -241,7 +251,7 @@ function buildVanillaBehavior(record, entry) {
   ];
   const blocker = {
     kind: "blocked",
-    dependency: behaviorDependency(record, reasons),
+    dependencies: [behaviorDependency(record, reasons)],
   };
   const behavior = handlers.length
     ? { kind: "composite", handlers: [...handlers, blocker] }
@@ -281,10 +291,10 @@ function bigglobeEvidence(record) {
       evidence_sha256: bigglobeHash,
     },
     target_semantics: null,
-    behavior_definition: {
+    behavior_definition: wrapBehaviorDefinition({
       kind: "blocked",
-      dependency: "Big Globe custom block constructor/state/default behavior requires source class and call-site resolution",
-    },
+      dependencies: ["Big Globe custom block constructor/state/default behavior requires source class and call-site resolution"],
+    }),
   };
 }
 
@@ -304,10 +314,10 @@ function incompatibleEvidence() {
       evidence_sha256: sourceAuditHash,
     },
     target_semantics: null,
-    behavior_definition: {
+    behavior_definition: wrapBehaviorDefinition({
       kind: "unsupported",
       reason: "source-only block identity or state domain is incompatible with the pinned Minecraft 1.19.2 target",
-    },
+    }),
   };
 }
 
@@ -322,7 +332,7 @@ for (const entry of catalogue.entries) {
     const descriptor = buildVanillaBehavior(record, entry);
     entry.source_behavior = source_behavior;
     entry.target_semantics = target_semantics;
-    entry.behavior_definition = descriptor.behavior;
+    entry.behavior_definition = wrapBehaviorDefinition(descriptor.behavior);
     if (entry.definition) {
       const capability = entry.definition.capabilities;
       capability.light = {
@@ -359,74 +369,24 @@ for (const entry of catalogue.entries) {
 if (vanillaCoverage.size !== 933) throw new Error(`vanilla behavior coverage ${vanillaCoverage.size}/933`);
 if (bigglobeCoverage.size !== 61) throw new Error(`Big Globe behavior disposition coverage ${bigglobeCoverage.size}/61`);
 
-function miningFor(target) {
-  return {
-    hardness: target.hardness,
-    blast_resistance: target.blast_resistance,
-    diggable: target.diggable,
-    harvest_tool_item_ids: target.harvest_tool_item_ids,
-    drop_item_numeric_ids: [...target.drop_item_numeric_ids],
-    source_material: target.material,
-  };
-}
-
-// Coarse Dirt has a fully resolved official cube_all path and exact project maps. Add its complete
-// descriptor while keeping its candidate status unresolved until all independent admission gates pass.
+// Coarse Dirt already has a source-backed schema-v4 descriptor. Never synthesize model, collision,
+// selection, or physical fields here; a missing descriptor is a failed source-evidence gate.
 const coarseDirt = catalogue.entries.find((entry) => entry.block_id === "minecraft:coarse_dirt");
 if (!coarseDirt) throw new Error("missing minecraft:coarse_dirt catalogue record");
-if (!coarseDirt.definition) {
-  const material = materials.blocks.coarse_dirt;
-  if (!material) throw new Error("data/blocks.json has no coarse_dirt material");
-  const materialPaths = [material.textures.albedo, material.textures.normal, material.textures.specular];
-  for (const path of materialPaths) {
-    if (!path || !readFileSync(resolve(root, "assets", path))) {
-      throw new Error(`coarse_dirt map is missing: ${path}`);
-    }
-  }
-  coarseDirt.material_handle = "coarse_dirt";
-  coarseDirt.collision_shape_id = "physics_sandbox:full_cube";
-  coarseDirt.definition = {
-    block_id: { namespace: "minecraft", path: "coarse_dirt" },
-    properties: {},
-    capabilities: {
-      model: {
-        geometry: { kind: "full_cube" },
-        face_textures: {},
-        default_texture: {
-          albedo: material.textures.albedo,
-          normal: material.textures.normal,
-          specular: material.textures.specular,
-        },
-        face_uv: {},
-        culling: "opaque_full_face",
-      },
-      model_variants: [],
-      render_class: "opaque",
-      collision: { kind: "full_cube" },
-      selection: { kind: "same_as_collision" },
-      occlusion: { full_faces: ["down", "up", "north", "south", "west", "east"] },
-      physical: { friction: 0.6, restitution: 0.0, density_kg_m3: null },
-      interactions: { breakable: true, placeable: true, replaceable: false },
-      fluid: null,
-      waterloggable: false,
-      light: {
-        emitted: coarseDirt.target_semantics.emitted_block_light,
-        filter: coarseDirt.target_semantics.block_light_filter,
-      },
-      support: { kind: "none" },
-      mining: miningFor(coarseDirt.target_semantics),
-      behavior: coarseDirt.behavior_definition,
-      persistence: {
-        persist_pending_ticks: false,
-        behavior_payload_version: null,
-        random_tick_policy: "none",
-        scheduled_tick_policy: { kind: "none" },
-      },
-    },
-  };
+const coarseDirtMaterial = materials.blocks?.coarse_dirt;
+if (!coarseDirt.definition || coarseDirt.material_handle !== "coarse_dirt" || !coarseDirtMaterial) {
+  throw new Error("schema-v4 Coarse Dirt runtime descriptor/material binding is incomplete; refusing to synthesize unverified physical/render fields");
 }
-
+if (coarseDirt.behavior_definition?.disposition !== "static"
+  || coarseDirt.behavior_definition?.handler?.kind !== "static"
+  || coarseDirt.definition.capabilities?.behavior?.kind !== "static") {
+  throw new Error("Coarse Dirt static behavior wrapper/handler does not match the source-derived descriptor");
+}
+if (coarseDirt.reason?.includes("no runtime definition") || coarseDirt.reason?.includes("no material_handle")) {
+  coarseDirt.reason = "Coarse Dirt has a canonical runtime definition and owner coarse_dirt material binding. Candidate-specific production GPU readback and independent review remain outstanding. Physical contact parameters remain source-unavailable; preserve Unresolved status.";
+}
 catalogue.schema_version = 4;
+assertV4CatalogueInvariants(catalogueBefore, catalogue);
 const statusAfter = counts(catalogue.entries);
 if (JSON.stringify(statusBefore) !== JSON.stringify(statusAfter)) {
   throw new Error(`mapping statuses changed: before=${JSON.stringify(statusBefore)} after=${JSON.stringify(statusAfter)}`);
@@ -445,12 +405,8 @@ process.stdout.write(JSON.stringify({
   defined_runtime_descriptors: catalogue.entries.filter((entry) => entry.definition).length,
   dynamic_behaviors_fail_closed: catalogue.entries
     .filter((entry) => entry.source_behavior?.classification === "dynamic")
-    .every((entry) => !entry.behavior_definition || (
-      entry.behavior_definition.kind === "blocked"
-      || (entry.behavior_definition.kind === "composite"
-        && entry.behavior_definition.handlers.some((handler) => handler.kind === "blocked"))
-    )),
-  coarse_dirt_descriptor_added: Boolean(coarseDirt.definition),
+    .every(isFailClosedDynamic),
+  coarse_dirt_descriptor_present: Boolean(coarseDirt.definition),
   status_counts: statusAfter,
   source_hashes: { vanilla: vanillaHash, bigglobe: bigglobeHash, source_audit: sourceAuditHash },
   catalogue_sha256: sha256(paths.catalogue),
