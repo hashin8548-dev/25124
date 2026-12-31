@@ -1,245 +1,66 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "policy": {
     "preview_only": true,
     "admission_effect": "none",
-    "asset_source": "data/blocks.json owner project texture paths only",
-    "parcel_material_behavior_used": false,
-    "note": "Preview-only model archetypes. They do not admit canonical block identities or certify collision, selection, occlusion, behavior, physical semantics, or production model fidelity."
+    "source_closure": "minecraft-block-model-closure-index/v2",
+    "owner_art_policy": "exact-owner-material-pins-only",
+    "vanilla_texture_usage": "reference_only_owner_material_required",
+    "note": "Profiles bind only owner-approved render previews. Model geometry, vanilla texture hashes, source class names, and preview archetypes do not establish gameplay, collision, selection, occlusion, support, physics, mining, interaction, light, ticks, lifecycle, or registry admission."
   },
-  "archetypes": [
+  "families": [
     {
-      "id": "static-base-block-full-cube-preview",
-      "preview_only": true,
-      "match": {
-        "status": "unresolved",
-        "source_behavior_classification": "static",
-        "source_class_names": [
-          "net.minecraft.block.Block"
-        ],
-        "behavior_disposition": "static",
-        "canonical_state_properties": "empty",
-        "behavior_handler_kind": "static"
-      },
-      "collision_shape_id": "physics_sandbox:full_cube",
-      "render": {
-        "render_class": "opaque",
-        "geometry": {
-          "kind": "full_cube"
-        },
-        "culling": "opaque_full_face"
-      },
-      "candidate_physics": {
-        "collision": {
-          "kind": "full_cube"
-        },
-        "selection": {
-          "kind": "same_as_collision"
-        },
-        "occlusion": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        },
-        "support": {
-          "kind": "none"
-        },
-        "physical": {
-          "friction": 0.6,
-          "restitution": 0,
-          "density_kg_m3": null
-        },
-        "support_faces": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        }
-      }
-    },
+      "id": "pinned-minecraft-variant-model-closure",
+      "canonical_source": "pinned_minecraft_1_19_2_block_index",
+      "closure_status": "complete",
+      "selector_type": "variant",
+      "render_class": "opaque"
+    }
+  ],
+  "profiles": [
     {
-      "id": "pillar-axis-owner-pbr-preview",
-      "preview_only": true,
-      "match": {
-        "status": "unresolved",
-        "source_behavior_classification": "dynamic",
-        "source_class_names": [
-          "net.minecraft.block.PillarBlock"
-        ],
-        "behavior_disposition": "blocked",
-        "behavior_handler_kind": "composite",
-        "required_source_class_capability_families": [
-          "axis_oriented_placement"
-        ],
-        "required_handler_kinds": [
-          "axis_oriented_placement"
-        ],
-        "require_blocked_handler": true,
-        "canonical_state_properties": {
-          "axis": {
-            "allowed_values": [
-              "x",
-              "y",
-              "z"
-            ],
-            "default_value": "y"
-          }
-        }
-      },
-      "collision_shape_id": "physics_sandbox:full_cube",
-      "render": {
-        "render_class": "opaque",
-        "geometry": {
-          "kind": "full_cube"
-        },
-        "culling": "opaque_full_face",
-        "texture_binding": {
-          "kind": "face_variants",
-          "faces": {
-            "down": "top",
-            "up": "top",
-            "north": "side",
-            "south": "side",
-            "west": "side",
-            "east": "side"
-          }
-        },
-        "model_variants": [
-          {
-            "when": {
-              "axis": "x"
-            },
-            "transform": {
-              "x_rotation_degrees": 90,
-              "y_rotation_degrees": 90
-            }
-          },
-          {
-            "when": {
-              "axis": "y"
-            },
-            "transform": {
-              "x_rotation_degrees": 0,
-              "y_rotation_degrees": 0
-            }
-          },
-          {
-            "when": {
-              "axis": "z"
-            },
-            "transform": {
-              "x_rotation_degrees": 90,
-              "y_rotation_degrees": 0
-            }
-          }
+      "block_id": "minecraft:oak_log",
+      "family_id": "pinned-minecraft-variant-model-closure",
+      "owner_visual_approval": "approved",
+      "render_class": "opaque",
+      "owner_material": {
+        "material_handle": "oak_log",
+        "maps": [
+          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"albedo","asset_path":"textures/block/oak_log.png"},
+          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"normal","asset_path":"textures/block/oak_log_n.png"},
+          {"texture_resource_id":"minecraft:block/oak_log","face_group":"side","role":"specular","asset_path":"textures/block/oak_log_s.png"},
+          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"albedo","asset_path":"textures/block/oak_log_top.png"},
+          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"normal","asset_path":"textures/block/oak_log_top_n.png"},
+          {"texture_resource_id":"minecraft:block/oak_log_top","face_group":"top","role":"specular","asset_path":"textures/block/oak_log_top_s.png"}
         ]
-      },
-      "candidate_physics": {
-        "collision": {
-          "kind": "full_cube"
-        },
-        "selection": {
-          "kind": "same_as_collision"
-        },
-        "occlusion": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        },
-        "support_faces": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        },
-        "support": {
-          "kind": "none"
-        },
-        "physical": {
-          "friction": 0.6,
-          "restitution": 0,
-          "density_kg_m3": null
-        }
       }
     },
     {
-      "id": "sponge-blocked-cube-owner-pbr-preview",
-      "preview_only": true,
-      "match": {
-        "status": "unresolved",
-        "source_behavior_classification": "dynamic",
-        "source_class_names": [
-          "net.minecraft.block.SpongeBlock"
-        ],
-        "behavior_disposition": "blocked",
-        "behavior_handler_kind": "blocked",
-        "required_handler_kinds": [
-          "blocked"
-        ],
-        "require_blocked_handler": true,
-        "canonical_state_properties": "empty"
-      },
-      "collision_shape_id": "physics_sandbox:full_cube",
-      "render": {
-        "render_class": "opaque",
-        "geometry": {
-          "kind": "full_cube"
-        },
-        "culling": "opaque_full_face"
-      },
-      "candidate_physics": {
-        "collision": {
-          "kind": "full_cube"
-        },
-        "selection": {
-          "kind": "same_as_collision"
-        },
-        "occlusion": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        },
-        "support_faces": {
-          "full_faces": [
-            "down",
-            "up",
-            "north",
-            "south",
-            "west",
-            "east"
-          ]
-        },
-        "support": {
-          "kind": "none"
-        },
-        "physical": {
-          "friction": 0.6,
-          "restitution": 0,
-          "density_kg_m3": null
-        }
+      "block_id": "minecraft:oak_planks",
+      "family_id": "pinned-minecraft-variant-model-closure",
+      "owner_visual_approval": "approved",
+      "render_class": "opaque",
+      "owner_material": {
+        "material_handle": "oak_planks",
+        "maps": [
+          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"albedo","asset_path":"textures/block/oak_planks.png"},
+          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"normal","asset_path":"textures/block/oak_planks_n.png"},
+          {"texture_resource_id":"minecraft:block/oak_planks","face_group":null,"role":"specular","asset_path":"textures/block/oak_planks_s.png"}
+        ]
+      }
+    },
+    {
+      "block_id": "minecraft:sponge",
+      "family_id": "pinned-minecraft-variant-model-closure",
+      "owner_visual_approval": "approved",
+      "render_class": "opaque",
+      "owner_material": {
+        "material_handle": "sponge",
+        "maps": [
+          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"albedo","asset_path":"textures/block/sponge.png"},
+          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"normal","asset_path":"textures/block/sponge_n.png"},
+          {"texture_resource_id":"minecraft:block/sponge","face_group":null,"role":"specular","asset_path":"textures/block/sponge_s.png"}
+        ]
       }
     }
   ]
