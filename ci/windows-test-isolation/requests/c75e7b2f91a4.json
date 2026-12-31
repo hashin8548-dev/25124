@@ -1,0 +1,12 @@
+{
+  "request_id": "c75e7b2f91a4",
+  "schema_version": 1,
+  "status": "queued",
+  "target_ref": "integration/natural-terrain-vegetation-wip",
+  "target_sha": "f0af13b8481265ca08b0693f3845aa48b12a7b6e",
+  "test_filters": [
+    "liquid::pbf_gpu::gpu_runtime_smoke_tests::pbf_compute_executes_and_sweeps_a_particle_against_static_voxel_on_adapter",
+    "liquid::pbf_gpu::gpu_runtime_smoke_tests::pbf_waterfall_lattice_gpu_parity_and_fixed_tick_stability"
+  ],
+  "test_backend": "dx12"
+}
