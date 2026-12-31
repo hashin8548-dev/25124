@@ -2231,8 +2231,8 @@ mod shader_tests {
 mod gpu_runtime_smoke_tests {
     use super::*;
 
-    // The current PBF WGSL neighbour loop reproduces FXC/D3D12 X3511.
-    // Vulkan remains the default; LIQUID_TEST_BACKEND=dx12 isolates that compiler path.
+    // Exercise source PBF pipeline compilation on DX12 as well as the default Vulkan path.
+    // LIQUID_TEST_BACKEND=dx12 isolates FXC/D3D12 shader portability regressions.
     pub(super) fn smoke_instance() -> wgpu::Instance {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         // Keep Vulkan as the deterministic default, but allow backend-isolated
