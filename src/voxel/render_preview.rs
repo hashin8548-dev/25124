@@ -22,8 +22,6 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +33,7 @@ use super::{
     MinecraftElementRotationAxis, MinecraftModelFace, MinecraftModelSet,
     MinecraftResourcePackStack, NamespacedId, ResolvedMinecraftBlockModel,
     SourceBehaviorClassification, SourceBlockStateDefinition, TextureReferenceResolution,
-    load_minecraft_resource_pack_stack, parse_minecraft_resource_identifier,
+    parse_minecraft_resource_identifier,
 };
 use super::catalogue::{
     SOURCE_ARCHIVE_SHA256, TARGET_CLIENT_SHA1, TARGET_CLIENT_SHA256,
@@ -526,7 +524,6 @@ pub fn load_voxel_render_previews(
             &profile,
             &source_pins,
             &owner_albedo_paths,
-            &resource_stack.roots,
             &resource_stack.stack,
         )?;
         loaded_entries.push(entry);
@@ -1204,7 +1201,6 @@ fn resolve_profile_models(
     profile: &PreviewProfileDocument,
     source_pins: &SourcePinDocument,
     source_albedo_paths: &BTreeMap<NamespacedId, String>,
-    roots: &[super::minecraft_model_assets::ResolvedMinecraftNamespaceRoot],
     resource_stack: &MinecraftResourcePackStack,
 ) -> Result<VoxelRenderPreviewEntry, String> {
     let id = parse_canonical_block_id(&profile.block_id, "preview profile")?;
