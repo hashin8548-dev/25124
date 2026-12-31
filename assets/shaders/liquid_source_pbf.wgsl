@@ -350,6 +350,23 @@ fn source_delta_is_solid(world_position: vec3<f32>) -> bool {
     return fract(world_position.y) < source_delta_solid_top(encoded);
 }
 
+// Keep the source direction order explicit. Indexing a function-local
+// direction array by the loop variable makes FXC treat the nested body sweep
+// as an unrollable local-array access (X3550/X3511). Branch selection preserves
+// the source's +X, -X, +Z, -Z traversal without a dynamically indexed array.
+fn source_delta_shape_direction(index: i32) -> vec2<f32> {
+    if (index == 0) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    if (index == 1) {
+        return vec2<f32>(-1.0, 0.0);
+    }
+    if (index == 2) {
+        return vec2<f32>(0.0, 1.0);
+    }
+    return vec2<f32>(0.0, -1.0);
+}
+
 // Matches the source's nearest-exit search for a point embedded in a custom
 // 16x16-column / 1-32-vertical interval shape. The four horizontal directions
 // and their traversal order are source-significant.
@@ -370,14 +387,8 @@ fn source_delta_shape_out(world_position: vec3<f32>) -> vec3<f32> {
     }
 
     let cell = floor(world_position.xz * 16.0);
-    let directions = array<vec2<f32>, 4>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(-1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(0.0, -1.0),
-    );
     for (var direction_index = 0; direction_index < 4; direction_index += 1) {
-        let direction = directions[direction_index];
+        let direction = source_delta_shape_direction(direction_index);
         for (var distance = 1; distance <= 4; distance += 1) {
             let middle = ((cell + vec2<f32>(0.5)) + direction * f32(distance)) / 16.0;
             if (source_delta_is_solid(vec3<f32>(middle.x, world_position.y, middle.y))) {
