@@ -173,6 +173,22 @@ fn is_solid(position: vec3<f32>) -> bool {
     return fract(position.y) < solid_top(voxel);
 }
 
+// Preserve the source +X, -X, +Z, -Z order without dynamically
+// indexing a function-local array; FXC cannot reliably address that array
+// in the nested shape-exit sweep.
+fn shape_out_direction(index: u32) -> vec2<f32> {
+    if (index == 0u) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    if (index == 1u) {
+        return vec2<f32>(-1.0, 0.0);
+    }
+    if (index == 2u) {
+        return vec2<f32>(0.0, 1.0);
+    }
+    return vec2<f32>(0.0, -1.0);
+}
+
 fn shape_out(position: vec3<f32>) -> vec3<f32> {
     let radius = params.motion.z;
     let voxel = voxel_at(position);
@@ -192,15 +208,9 @@ fn shape_out(position: vec3<f32>) -> vec3<f32> {
     }
 
     let cell = floor(position.xz * 16.0);
-    let directions = array<vec2<f32>, 4>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(-1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(0.0, -1.0)
-    );
 
     for (var direction_index = 0u; direction_index < 4u; direction_index += 1u) {
-        let direction = directions[direction_index];
+        let direction = shape_out_direction(direction_index);
         for (var step = 1u; step <= 4u; step += 1u) {
             let mid = (cell + vec2<f32>(0.5) + direction * f32(step)) / 16.0;
             if (is_solid(vec3<f32>(mid.x, position.y, mid.y))) {
