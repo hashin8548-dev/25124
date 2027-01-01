@@ -756,7 +756,7 @@ impl BlockBehaviorHandler {
                 trigger,
                 BlockBehaviorTrigger::NeighborUpdate | BlockBehaviorTrigger::RandomTick
             ),
-            Self::PlantSupport { .. } => trigger == BlockBehaviorTrigger::NeighborUpdate
+            Self::PlantSupport { .. } => trigger == BlockBehaviorTrigger::NeighborUpdate,
             Self::Composite { handlers } => handlers
                 .iter()
                 .any(|handler| handler.supports_trigger(trigger)),
