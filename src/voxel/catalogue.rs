@@ -11,7 +11,8 @@ use crate::{
     voxel::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorRegistry,
         BlockLightProperties, BlockMiningProperties, BlockStateDefinition, BlockStateRegistry,
-        BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps, ModelGeometry,
+        BlockStateShapeVariant, BlockSupportRule, CollisionShape, CollisionShapeTable,
+        FaceTextureMaps, ModelGeometry,
         NamespacedId, RenderClass, StatePropertyDefinition,
     },
 };
@@ -495,6 +496,39 @@ fn load_pinned_block_tags(
     Ok(())
 }
 
+fn apply_source_state_shape_adapters(entry: &mut CatalogueEntry) -> Result<(), String> {
+    let Some(source) = entry.source_behavior.as_ref() else {
+        return Ok(());
+    };
+    if !source
+        .source_class_capability_families
+        .iter()
+        .any(|family| family == "stateful_slab_geometry")
+    {
+        return Ok(());
+    }
+    let Some(definition) = entry.definition.as_mut() else {
+        // The source family is present in the IR even when no runtime descriptor exists yet.
+        return Ok(());
+    };
+    if !definition.properties.contains_key("type") {
+        return Err(format!(
+            "{} has SlabBlock source classification but its runtime definition has no 'type' property",
+            entry.block_id
+        ));
+    }
+    let generated = BlockStateShapeVariant::minecraft_slab("type")?;
+    if definition.capabilities.state_shape_variants.is_empty() {
+        definition.capabilities.state_shape_variants = generated;
+    } else if definition.capabilities.state_shape_variants != generated {
+        return Err(format!(
+            "{} supplied state-shape variants conflict with the source-derived SlabBlock adapter",
+            entry.block_id
+        ));
+    }
+    Ok(())
+}
+
 pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
@@ -550,6 +584,7 @@ pub fn load_block_catalogue(
     let mut statuses = BTreeMap::new();
     let mut entries = Vec::with_capacity(document.entries.len());
     for mut entry in document.entries {
+        apply_source_state_shape_adapters(&mut entry)?;
         let block_id = NamespacedId::parse(&entry.block_id)?;
         entry.block_id = block_id.to_string();
         if !identity_inventory.contains(&entry.block_id) {
