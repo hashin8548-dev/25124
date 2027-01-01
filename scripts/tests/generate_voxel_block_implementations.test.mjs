@@ -170,7 +170,19 @@ function fixture() {
       },
       client_jar: { sha1: target.client_jar_sha1, sha256: target.client_jar_sha256 },
     },
-    coverage: { source_identity_count: 911 },
+    coverage: { source_identity_count: 911, unique_model_count: 1, unique_texture_count: 0 },
+    models: [{
+      model_id: "minecraft:block/cube_all",
+      resource_path: "assets/minecraft/models/block/cube_all.json",
+      sha256: "9".repeat(64),
+      parent_model_id: null,
+      has_elements: false,
+      elements: null,
+      model_metadata: {},
+      textures: {},
+      unsupported_constructs: [],
+    }],
+    textures: [],
     blocks: closureRows,
   };
   return { catalogue, canonicalBytes, supplement, projectMaterials, closureIndex, entries };
@@ -206,6 +218,8 @@ test("compiler emits one deterministic blueprint for all 995 canonical identitie
     unsupported: 1,
   });
   assert.equal(manifest.coverage.model_closure.complete, 911);
+  assert.equal(manifest.coverage.source_model_library.model_count, 1);
+  assert.equal(manifest.source_model_library.models[0].model_id, "minecraft:block/cube_all");
   assert.equal(manifest.coverage.canonical_statuses_unchanged, true);
   assert.equal(serializeManifest(manifest), serializeManifest(compile()));
 });
@@ -273,6 +287,27 @@ test("duplicate canonical identities are rejected", () => {
   const f = fixture();
   f.catalogue.entries[1].block_id = f.catalogue.entries[0].block_id;
   assert.throws(() => compile(f), /duplicate canonical ID/);
+});
+
+test("model-library parent links and per-block model references must be closed", () => {
+  const f = fixture();
+  f.closureIndex.models[0].model_id = "minecraft:block/not_the_referenced_model";
+  assert.throws(() => compile(f), /references missing source model/);
+});
+
+test("source model metadata and unsupported render constructs survive compilation", () => {
+  const f = fixture();
+  f.closureIndex.models[0].unsupported_constructs = [{
+    construct: "face.tintindex",
+    element_index: 0,
+    face: "north",
+  }];
+  const manifest = compile(f);
+  assert.deepEqual(
+    manifest.source_model_library.models[0].unsupported_constructs,
+    f.closureIndex.models[0].unsupported_constructs,
+  );
+  assert.equal(manifest.coverage.source_model_library.models_with_unsupported_constructs, 1);
 });
 
 test("closure catalogue digest mismatch is rejected", () => {
