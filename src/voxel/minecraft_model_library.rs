@@ -15,8 +15,9 @@ use std::{
 use serde_json::{Map, Value};
 
 use super::{
-    BlockModelTransform, MinecraftBlockModel, MinecraftModelSet, NamespacedId,
-    parse_minecraft_resource_identifier,
+    BlockModelTransform, BlockPosition, MinecraftBlockModel, MinecraftModelSet, NamespacedId,
+    minecraft_block_rendering_seed, minecraft_weighted_choice_index,
+    minecraft_weighted_choice_random_after, parse_minecraft_resource_identifier,
 };
 
 pub const MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_FORMAT: &str =
@@ -710,6 +711,55 @@ impl MinecraftBlockModelLibrary {
         Ok(selected)
     }
 
+    /// Resolve source blockstate applications for one canonical state and world position.
+    ///
+    /// Variant selectors choose one weighted model. Multipart selectors apply every matching
+    /// part, selecting one weighted alternative within each part using the same sequential
+    /// position-seeded LegacyRandomSource stream as Minecraft 1.19.2.
+    pub fn resolve_applications<'a>(
+        &'a self,
+        block_id: &NamespacedId,
+        properties: &BTreeMap<String, String>,
+        position: BlockPosition,
+    ) -> Result<Vec<&'a MinecraftSourceBlockModelApplication>, String> {
+        let matching = self.matching_applications(block_id, properties)?;
+        if matching.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let seed = minecraft_block_rendering_seed(position);
+        let is_variant = matches!(
+            matching[0].selector,
+            MinecraftSourceBlockstateSelector::Variant { .. }
+        );
+        if is_variant {
+            let selected = select_weighted_application(&matching, seed, 0)?;
+            return Ok(vec![selected]);
+        }
+
+        let mut parts = BTreeMap::<usize, Vec<&MinecraftSourceBlockModelApplication>>::new();
+        for application in matching {
+            let MinecraftSourceBlockstateSelector::Multipart { part_index, .. } =
+                &application.selector
+            else {
+                return Err(format!(
+                    "blockstate '{block_id}' mixes multipart and variant applications"
+                ));
+            };
+            parts.entry(*part_index).or_default().push(application);
+        }
+
+        let mut selected = Vec::with_capacity(parts.len());
+        for (draw_index, alternatives) in parts.into_values().enumerate() {
+            selected.push(select_weighted_application(
+                &alternatives,
+                seed,
+                draw_index,
+            )?);
+        }
+        Ok(selected)
+    }
+
     pub fn model_ids(&self) -> impl Iterator<Item = &NamespacedId> {
         self.model_pins.keys()
     }
@@ -721,6 +771,31 @@ impl MinecraftBlockModelLibrary {
     pub fn blockstate_ids(&self) -> impl Iterator<Item = &NamespacedId> {
         self.blockstates.keys()
     }
+}
+
+fn select_weighted_application<'a>(
+    alternatives: &[&'a MinecraftSourceBlockModelApplication],
+    seed: i64,
+    consumed_draws: usize,
+) -> Result<&'a MinecraftSourceBlockModelApplication, String> {
+    if alternatives.is_empty() {
+        return Err("cannot select a weighted model from an empty alternative group".to_owned());
+    }
+    let total_weight = alternatives.iter().try_fold(0_i32, |total, application| {
+        let weight = i32::try_from(application.weight)
+            .map_err(|_| "source model weight exceeds Minecraft's signed-int range".to_owned())?;
+        total.checked_add(weight).filter(|sum| *sum > 0).ok_or_else(|| {
+            "source model alternative weights exceed Minecraft's signed-int range".to_owned()
+        })
+    })?;
+    let random = minecraft_weighted_choice_random_after(seed, consumed_draws);
+    let selected = minecraft_weighted_choice_index(
+        random,
+        total_weight,
+        alternatives.iter().map(|application| application.weight as i32),
+    )
+    .ok_or_else(|| "Minecraft 1.19.2 source model resolver selected no weighted alternative".to_owned())?;
+    Ok(alternatives[selected])
 }
 
 fn parse_state_domains(
@@ -997,6 +1072,26 @@ mod tests {
             }),
             "source unsupported constructs must remain represented in the model library"
         );
+    }
+
+    #[test]
+    fn actual_variant_resolution_returns_one_position_stable_weighted_model() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        if !path.exists() {
+            return;
+        }
+        let library = MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        let id = NamespacedId::parse("minecraft:deepslate").unwrap();
+        let properties = BTreeMap::from([("axis".to_owned(), "x".to_owned())]);
+        let position = BlockPosition { x: -17, y: 31, z: 83 };
+        let first = library.resolve_applications(&id, &properties, position).unwrap();
+        let second = library.resolve_applications(&id, &properties, position).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].model_id, second[0].model_id);
+        assert_eq!(first[0].apply_index, second[0].apply_index);
+        assert_eq!(first[0].weight, 1);
     }
 
     #[test]
