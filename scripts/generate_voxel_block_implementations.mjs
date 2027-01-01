@@ -24,7 +24,7 @@ export const ADAPTER_TEMPLATES = Object.freeze({
   support_attached_light_emitter: ["support_attached_light_emitter", "plant_support", true, "attachment_face_and_neighbor_lifecycle"],
   crop_growth: ["crop_growth", "crop_growth", true, "growth_rng_and_fertilization"],
   attached_fruit_support: ["attached_fruit_support", null, false, "fruit_attachment_and_parent_lifecycle"],
-  stateful_slab_geometry: ["stateful_slab_geometry", null, false, "slab_half_double_and_waterlogged_geometry"],
+  stateful_slab_geometry: ["stateful_slab_geometry", "state_shape_variants", true, "BlockStateShapeVariant::minecraft_slab"],
   stateful_stair_geometry: ["stateful_stair_geometry", null, false, "stair_shape_rotation_and_neighbor_recompute"],
   neighbor_connected_geometry: ["neighbor_connected_geometry", null, false, "six_direction_connection_recompute"],
   redstone_button_switch: ["redstone_button_switch", null, false, "press_release_ticks_and_redstone"],
@@ -157,6 +157,11 @@ function validateBehavior(entry) {
   };
 }
 
+function requireDigestValue(value, label) {
+  invariant(typeof value === "string" && HASH_RE.test(value), label + " must be a lowercase SHA-256 digest");
+  return value;
+}
+
 function validateClosure(catalogue, rawSha256, rawBlobSha1, closure, identity) {
   object(closure, "model closure index");
   invariant(closure.format === "minecraft-block-model-closure-index" && closure.format_version === 2,
@@ -199,7 +204,115 @@ function validateClosure(catalogue, rawSha256, rawBlobSha1, closure, identity) {
   }
   invariant(byId.size === expectedIds.length && expectedIds.every((item) => byId.has(item)),
     "model closure does not exactly cover 911 canonical pinned vanilla IDs");
-  return byId;
+
+  const models = array(closure.models, "model closure models");
+  const modelById = new Map();
+  for (const [index, model] of models.entries()) {
+    object(model, "model closure models[" + index + "]");
+    const modelId = id(model.model_id, "model closure models[" + index + "].model_id");
+    invariant(!modelById.has(modelId), "duplicate model template " + modelId);
+    requireDigestValue(model.sha256, modelId + ".sha256");
+    invariant(typeof model.resource_path === "string"
+      && model.resource_path.startsWith("assets/")
+      && model.resource_path.endsWith(".json")
+      && !model.resource_path.split("/").includes(".."),
+    modelId + " has an invalid pinned model resource path");
+    invariant(typeof model.has_elements === "boolean", modelId + ".has_elements must be boolean");
+    if (model.has_elements) array(model.elements, modelId + ".elements");
+    else invariant(model.elements == null, modelId + " has elements data while has_elements is false");
+    object(model.model_metadata ?? {}, modelId + ".model_metadata");
+    object(model.textures ?? {}, modelId + ".textures");
+    array(model.unsupported_constructs ?? [], modelId + ".unsupported_constructs");
+    if (model.parent_model_id != null) id(model.parent_model_id, modelId + ".parent_model_id");
+    modelById.set(modelId, model);
+  }
+  invariant(modelById.size === closure.coverage?.unique_model_count,
+    "model closure unique_model_count differs from model template table");
+  for (const model of modelById.values()) {
+    if (model.parent_model_id != null) {
+      invariant(modelById.has(model.parent_model_id),
+        model.model_id + " parent model is missing from pinned model template table: " + model.parent_model_id);
+    }
+  }
+
+  const textures = array(closure.textures, "model closure textures");
+  const textureById = new Map();
+  for (const [index, texture] of textures.entries()) {
+    object(texture, "model closure textures[" + index + "]");
+    const textureId = id(texture.texture_id, "model closure textures[" + index + "].texture_id");
+    invariant(!textureById.has(textureId), "duplicate source texture template " + textureId);
+    requireDigestValue(texture.sha256, textureId + ".sha256");
+    invariant(Number.isSafeInteger(texture.byte_length) && texture.byte_length > 0,
+      textureId + " has an invalid texture byte length");
+    invariant(texture.png_signature_valid === true, textureId + " is not a validated PNG source texture");
+    invariant(texture.material_usage_policy === "reference_only_owner_material_required",
+      textureId + " has an unexpected source texture policy");
+    invariant(typeof texture.resource_path === "string"
+      && texture.resource_path.startsWith("assets/")
+      && texture.resource_path.endsWith(".png")
+      && !texture.resource_path.split("/").includes(".."),
+    textureId + " has an invalid source texture resource path");
+    textureById.set(textureId, texture);
+  }
+  invariant(textureById.size === closure.coverage?.unique_texture_count,
+    "model closure unique_texture_count differs from texture template table");
+
+  for (const row of byId.values()) {
+    for (const application of row.model_applications) {
+      id(application.model_id, row.block_id + ".model application ID");
+      invariant(modelById.has(application.model_id),
+        row.block_id + " references missing source model " + application.model_id);
+    }
+    for (const root of row.root_model_closures) {
+      const rootId = id(root.root_model_id, row.block_id + ".root model ID");
+      invariant(modelById.has(rootId), row.block_id + " root model is absent: " + rootId);
+      const chain = array(root.parent_chain, row.block_id + ".model parent chain");
+      invariant(chain.includes(rootId), row.block_id + " model parent chain omits root model " + rootId);
+      for (const parentId of chain) {
+        id(parentId, row.block_id + ".model parent chain ID");
+        invariant(modelById.has(parentId), row.block_id + " model parent chain references missing model " + parentId);
+      }
+      for (const faceBinding of root.face_texture_bindings ?? []) {
+        const resolved = faceBinding.resolved_texture;
+        if (resolved?.resolved) {
+          id(resolved.texture_id, row.block_id + ".resolved face texture ID");
+          invariant(textureById.has(resolved.texture_id),
+            row.block_id + " resolved face texture is absent: " + resolved.texture_id);
+        }
+      }
+      for (const binding of root.effective_texture_bindings ?? []) {
+        const resolved = binding.resolved;
+        if (resolved?.resolved) {
+          id(resolved.texture_id, row.block_id + ".resolved model texture ID");
+          invariant(textureById.has(resolved.texture_id),
+            row.block_id + " resolved model texture is absent: " + resolved.texture_id);
+        }
+      }
+    }
+  }
+  const unsupported = {};
+  let modelsWithElements = 0;
+  let modelsWithUnsupportedConstructs = 0;
+  for (const model of models) {
+    if (model.has_elements) modelsWithElements++;
+    if (model.unsupported_constructs.length > 0) modelsWithUnsupportedConstructs++;
+    for (const item of model.unsupported_constructs) {
+      const construct = item.construct ?? "unknown";
+      unsupported[construct] = (unsupported[construct] ?? 0) + 1;
+    }
+  }
+  return {
+    byId,
+    models: [...modelById.values()].sort((a, b) => a.model_id.localeCompare(b.model_id)),
+    textures: [...textureById.values()].sort((a, b) => a.texture_id.localeCompare(b.texture_id)),
+    modelStats: {
+      model_count: modelById.size,
+      models_with_elements: modelsWithElements,
+      models_with_unsupported_constructs: modelsWithUnsupportedConstructs,
+      unsupported_construct_counts: Object.fromEntries(Object.entries(unsupported).sort(([a], [b]) => a.localeCompare(b))),
+      texture_count: textureById.size,
+    },
+  };
 }
 
 function validateSupplement(catalogue, supplement, identity) {
@@ -421,7 +534,8 @@ export function buildBlockImplementationManifest(input) {
   invariant(Buffer.isBuffer(input.canonicalBytes), "exact canonical catalogue bytes are required");
   const rawSha = sha256Hex(input.canonicalBytes);
   const rawBlob = gitBlobSha1(input.canonicalBytes);
-  const closureRows = validateClosure(catalogue, rawSha, rawBlob, input.closureIndex, identity);
+  const closureIndex = validateClosure(catalogue, rawSha, rawBlob, input.closureIndex, identity);
+  const closureRows = closureIndex.byId;
   const overlays = validateSupplement(catalogue, input.supplement, identity);
   const materials = object(input.projectMaterials, "project materials");
   object(materials.blocks, "project materials.blocks");
@@ -531,6 +645,7 @@ export function buildBlockImplementationManifest(input) {
         complete: closureComplete,
         incomplete: closureIncomplete,
       },
+      source_model_library: closureIndex.modelStats,
       candidate_overlays: overlays.size,
       existing_descriptors: blocks.filter((block) => block.source_descriptor.present).length,
       project_material_bindings: blocks.filter((block) => block.material_source.configured).length,
@@ -542,6 +657,11 @@ export function buildBlockImplementationManifest(input) {
     },
     implementation_families: families,
     cohorts,
+    source_model_library: {
+      schema: "minecraft-model-closure-index/v2",
+      models: closureIndex.models,
+      textures: closureIndex.textures,
+    },
     blocks,
   };
 }
