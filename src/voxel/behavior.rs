@@ -12,6 +12,7 @@ use super::{
 };
 
 const MAX_LIGHT_REBUILD_CELLS: u64 = 1_048_576;
+const MAX_SPONGE_NEIGHBOR_SAMPLES: usize = 1_024;
 type PositionKey = (i64, i32, i64);
 
 fn position_key(position: BlockPosition) -> PositionKey {
@@ -561,6 +562,10 @@ pub enum BlockBehaviorHandler {
         minimum_light: u8,
         soil: BlockSupportRule,
     },
+    /// Minecraft 1.19.2 SpongeBlock onBlockAdded/neighborUpdate water absorption.
+    /// This handler evaluates only state changes representable by the owner write-set;
+    /// water-plant drops and cross-owner commits remain fail-closed integration gates.
+    SpongeWaterAbsorption,
     Composite {
         handlers: Vec<BlockBehaviorHandler>,
     },
@@ -702,6 +707,14 @@ impl BlockBehaviorHandler {
                 }
                 Ok(())
             }
+            Self::SpongeWaterAbsorption => {
+                if block_id != &NamespacedId::parse("minecraft:sponge")? {
+                    return Err(format!(
+                        "{block_id} cannot use the Minecraft SpongeBlock absorption handler"
+                    ));
+                }
+                Ok(())
+            }
             Self::Composite { handlers } => {
                 if handlers.is_empty()
                     || handlers
@@ -735,7 +748,8 @@ impl BlockBehaviorHandler {
             | Self::AxisOrientedPlacement { .. }
             | Self::LeafDistanceDecay { .. }
             | Self::PlantSupport { .. }
-            | Self::CropGrowth { .. } => true,
+            | Self::CropGrowth { .. }
+            | Self::SpongeWaterAbsorption => true,
             Self::Composite { handlers } => {
                 !handlers.is_empty() && handlers.iter().all(Self::is_registerable)
             }
@@ -757,6 +771,10 @@ impl BlockBehaviorHandler {
                 BlockBehaviorTrigger::NeighborUpdate | BlockBehaviorTrigger::RandomTick
             ),
             Self::PlantSupport { .. } => trigger == BlockBehaviorTrigger::NeighborUpdate,
+            Self::SpongeWaterAbsorption => matches!(
+                trigger,
+                BlockBehaviorTrigger::Placement | BlockBehaviorTrigger::NeighborUpdate
+            ),
             Self::Composite { handlers } => handlers
                 .iter()
                 .any(|handler| handler.supports_trigger(trigger)),
@@ -972,6 +990,27 @@ pub struct GrassSpreadTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum SpongeNeighborSampleValue {
+    Loaded {
+        state: BlockStateKey,
+        fluid_is_water: bool,
+        /// Supplied only when BucketPickup returned a non-empty item stack and changed
+        /// the block to this canonical state.
+        bucket_pickup_replacement: Option<BlockStateKey>,
+        liquid_block: bool,
+        water_plant: bool,
+    },
+    OutsideDimension,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SpongeNeighborSample {
+    position: BlockPosition,
+    value: SpongeNeighborSampleValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockBehaviorInput {
     pub trigger: BlockBehaviorTrigger,
     pub position: BlockPosition,
@@ -990,6 +1029,8 @@ pub struct BlockBehaviorInput {
     pub light_level: Option<u8>,
     /// Source RNG/moisture gate is produced by the scheduler; the handler does not invent RNG.
     pub source_growth_gate_passed: Option<bool>,
+    previous_state: Option<BlockStateKey>,
+    sponge_neighbor_samples: Vec<SpongeNeighborSample>,
 }
 
 impl BlockBehaviorInput {
@@ -1015,7 +1056,77 @@ impl BlockBehaviorInput {
             soil_satisfied: None,
             light_level: None,
             source_growth_gate_passed: None,
+            previous_state: None,
+            sponge_neighbor_samples: Vec::new(),
         }
+    }
+
+    /// Supplies the previous canonical state for SpongeBlock.onBlockAdded's same-block guard.
+    pub fn set_previous_state(&mut self, previous_state: BlockStateKey) {
+        self.previous_state = Some(previous_state);
+    }
+
+    /// Adds a loaded source-neighbor sample. Block/fluid classification and BucketPickup's
+    /// post-callback state must be resolved by the authoritative source adapter, not inferred
+    /// from block IDs or class names.
+    pub fn push_sponge_loaded_neighbor_sample(
+        &mut self,
+        position: BlockPosition,
+        state: BlockStateKey,
+        fluid_is_water: bool,
+        bucket_pickup_replacement: Option<BlockStateKey>,
+        liquid_block: bool,
+        water_plant: bool,
+    ) -> Result<(), String> {
+        if bucket_pickup_replacement.is_some() && !fluid_is_water {
+            return Err("successful SpongeBlock BucketPickup sample must be water-tagged".to_owned());
+        }
+        self.push_sponge_neighbor_sample(
+            position,
+            SpongeNeighborSampleValue::Loaded {
+                state,
+                fluid_is_water,
+                bucket_pickup_replacement,
+                liquid_block,
+                water_plant,
+            },
+        )
+    }
+
+    /// Records an out-of-dimension position. Vanilla treats it as non-water.
+    pub fn push_sponge_outside_dimension_neighbor_sample(
+        &mut self,
+        position: BlockPosition,
+    ) -> Result<(), String> {
+        self.push_sponge_neighbor_sample(position, SpongeNeighborSampleValue::OutsideDimension)
+    }
+
+    /// Records unavailable interior data. The evaluator fails closed instead of inventing air.
+    pub fn push_sponge_unavailable_neighbor_sample(
+        &mut self,
+        position: BlockPosition,
+    ) -> Result<(), String> {
+        self.push_sponge_neighbor_sample(position, SpongeNeighborSampleValue::Unavailable)
+    }
+
+    fn push_sponge_neighbor_sample(
+        &mut self,
+        position: BlockPosition,
+        value: SpongeNeighborSampleValue,
+    ) -> Result<(), String> {
+        if self.sponge_neighbor_samples.len() >= MAX_SPONGE_NEIGHBOR_SAMPLES {
+            return Err(format!(
+                "SpongeBlock neighborhood exceeds its {MAX_SPONGE_NEIGHBOR_SAMPLES}-sample limit"
+            ));
+        }
+        if position == self.position {
+            return Err("SpongeBlock neighborhood must not resample its origin".to_owned());
+        }
+        if self.sponge_neighbor_samples.iter().any(|sample| sample.position == position) {
+            return Err(format!("SpongeBlock neighborhood repeats {position:?}"));
+        }
+        self.sponge_neighbor_samples.push(SpongeNeighborSample { position, value });
+        Ok(())
     }
 }
 
@@ -1172,6 +1283,7 @@ pub fn evaluate_block_behavior(
             minimum_light,
             ..
         } => evaluate_crop_growth(age_property, *maximum_age, *minimum_light, input),
+        BlockBehaviorHandler::SpongeWaterAbsorption => evaluate_sponge_water_absorption(input),
         BlockBehaviorHandler::Composite { handlers } => {
             let mut writes = Vec::new();
             for handler in handlers {
@@ -1393,6 +1505,173 @@ fn evaluate_crop_growth(
         next,
         input.trigger,
     )])
+}
+
+/// Evaluates the source-defined 1.19.2 SpongeBlock water search.
+///
+/// Mojmap source is pinned at
+/// pomidorka1515/64bit-1.19.2@19eca982e3f326c1e920341b50da289add8d686e,
+/// SpongeBlock.java blob dd32d36df26d96b2547f2e3429d10d7c3ee781d2. Its lifecycle
+/// and named-method mapping is cross-checked against Fabric Yarn 1.19.2+build.28.
+/// Direction.values() order is DOWN, UP, NORTH, SOUTH, WEST, EAST.
+fn evaluate_sponge_water_absorption(
+    input: &BlockBehaviorInput,
+) -> Result<Vec<BlockBehaviorWrite>, String> {
+    if !matches!(
+        input.trigger,
+        BlockBehaviorTrigger::Placement | BlockBehaviorTrigger::NeighborUpdate
+    ) {
+        return Ok(Vec::new());
+    }
+
+    let sponge_id = NamespacedId::parse("minecraft:sponge")?;
+    if input.state.block_id != sponge_id {
+        return Err(format!(
+            "SpongeWaterAbsorption received '{}', expected minecraft:sponge",
+            input.state.block_id
+        ));
+    }
+    if input.trigger == BlockBehaviorTrigger::Placement {
+        let previous = input.previous_state.as_ref().ok_or_else(|| {
+            "SpongeBlock placement is missing its previous state".to_owned()
+        })?;
+        if previous.block_id == sponge_id {
+            return Ok(Vec::new());
+        }
+    }
+
+    const MAX_DEPTH: u8 = 6;
+    const MAX_COUNT: usize = 64;
+    const DIRECTIONS: [(i64, i32, i64); 6] = [
+        (0, -1, 0), // DOWN
+        (0, 1, 0),  // UP
+        (0, 0, -1), // NORTH
+        (0, 0, 1),  // SOUTH
+        (-1, 0, 0), // WEST
+        (1, 0, 0),  // EAST
+    ];
+
+    // Own the bounded samples in a lookup map. The source BFS reads every six-neighbor
+    // position for every dequeued water node; absent interior data is not equivalent to air.
+    let mut samples = BTreeMap::<PositionKey, SpongeNeighborSampleValue>::new();
+    for sample in &input.sponge_neighbor_samples {
+        if samples
+            .insert(position_key(sample.position), sample.value.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "SpongeBlock neighborhood repeats sample {:?}",
+                sample.position
+            ));
+        }
+    }
+
+    let mut queue = VecDeque::from([(input.position, 0_u8)]);
+    let mut absorbed_positions = BTreeSet::<PositionKey>::new();
+    let mut writes = Vec::new();
+    let mut absorbed_count = 0_usize;
+
+    while let Some((current, depth)) = queue.pop_front() {
+        for (dx, dy, dz) in DIRECTIONS {
+            let neighbor = BlockPosition {
+                x: current.x.checked_add(dx).ok_or_else(|| {
+                    format!("SpongeBlock search X coordinate overflows at {current:?}")
+                })?,
+                y: current.y.checked_add(dy).ok_or_else(|| {
+                    format!("SpongeBlock search Y coordinate overflows at {current:?}")
+                })?,
+                z: current.z.checked_add(dz).ok_or_else(|| {
+                    format!("SpongeBlock search Z coordinate overflows at {current:?}")
+                })?,
+            };
+            if neighbor == input.position {
+                continue;
+            }
+            let key = position_key(neighbor);
+            if absorbed_positions.contains(&key) {
+                continue;
+            }
+            let sample = samples.get(&key).ok_or_else(|| {
+                format!("SpongeBlock search is missing neighbor sample at {neighbor:?}")
+            })?;
+
+            match sample {
+                SpongeNeighborSampleValue::OutsideDimension => continue,
+                SpongeNeighborSampleValue::Unavailable => {
+                    return Err(format!(
+                        "SpongeBlock search reached unavailable interior cell {neighbor:?}"
+                    ));
+                }
+                SpongeNeighborSampleValue::Loaded { .. } => {}
+            }
+
+            let SpongeNeighborSampleValue::Loaded {
+                state,
+                fluid_is_water,
+                bucket_pickup_replacement,
+                liquid_block,
+                water_plant,
+            } = sample else {
+                unreachable!("loaded sample was checked above");
+            };
+            if !fluid_is_water {
+                continue;
+            }
+
+            // Vanilla tries BucketPickup first, then LiquidBlock, then water-plant material.
+            let replacement = if let Some(picked_up) = bucket_pickup_replacement {
+                if picked_up == state {
+                    return Err(format!(
+                        "SpongeBlock BucketPickup at {neighbor:?} succeeded without changing state"
+                    ));
+                }
+                Some(picked_up.clone())
+            } else if *liquid_block {
+                Some(input.air_state.clone())
+            } else if *water_plant {
+                // dropResources() is a source side effect not representable by the current
+                // BlockBehaviorWrite/owner-ledger transaction. Reject the entire proposal.
+                return Err(format!(
+                    "SpongeBlock water-plant removal at {neighbor:?} requires dropResources effects"
+                ));
+            } else {
+                None
+            };
+
+            let Some(replacement) = replacement else {
+                continue;
+            };
+            if !absorbed_positions.insert(key) {
+                continue;
+            }
+            writes.push(BlockBehaviorWrite::new(
+                neighbor,
+                state.clone(),
+                replacement,
+                input.trigger,
+            ));
+            absorbed_count += 1;
+            if depth < MAX_DEPTH {
+                queue.push_back((neighbor, depth + 1));
+            }
+        }
+
+        // Vanilla checks i > 64 after all six neighbors for the current queued node. Do
+        // not clamp at 64: a complete node may increase the total beyond that threshold.
+        if absorbed_count > MAX_COUNT {
+            break;
+        }
+    }
+
+    if absorbed_count > 0 {
+        writes.push(BlockBehaviorWrite::new(
+            input.position,
+            input.state.clone(),
+            BlockStateKey::simple("minecraft:wet_sponge")?,
+            input.trigger,
+        ));
+    }
+    Ok(writes)
 }
 
 fn parse_bool_property(state: &BlockStateKey, name: &str) -> Result<bool, String> {
@@ -2315,6 +2594,221 @@ mod tests {
         input.source_growth_gate_passed = Some(true);
         let writes = evaluate_block_behavior(&handler, &input).unwrap();
         assert_eq!(writes[0].next_state.property("age"), Some("3"));
+    }
+
+    fn add_sponge_sample(
+        input: &mut BlockBehaviorInput,
+        position: BlockPosition,
+        water: bool,
+    ) {
+        input
+            .push_sponge_loaded_neighbor_sample(
+                position,
+                if water { state("minecraft:water") } else { state("minecraft:air") },
+                water,
+                None,
+                water,
+                false,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn sponge_absorption_matches_source_direction_order_depth_and_count_cutoff() {
+        let origin = BlockPosition { x: 0, y: 0, z: 0 };
+        let handler = BlockBehaviorHandler::SpongeWaterAbsorption;
+        let directions = [
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (1, 0, 0),
+        ];
+
+        // Depth 6 nodes are processed and can absorb adjacent depth-7 cells, but are
+        // not themselves enqueued. This deliberately distinguishes max depth from radius.
+        let mut line = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            origin,
+            state("minecraft:sponge"),
+        );
+        let mut line_samples = BTreeSet::new();
+        for center_x in 0..=6_i64 {
+            for (dx, dy, dz) in directions {
+                let position = BlockPosition {
+                    x: center_x + dx,
+                    y: dy,
+                    z: dz,
+                };
+                if position != origin {
+                    line_samples.insert(position_key(position));
+                }
+            }
+        }
+        for (x, y, z) in line_samples {
+            let position = BlockPosition { x, y, z };
+            let water = y == 0 && z == 0 && (1..=7).contains(&x);
+            add_sponge_sample(&mut line, position, water);
+        }
+        let line_writes = evaluate_block_behavior(&handler, &line).unwrap();
+        let absorbed_line = line_writes
+            .iter()
+            .filter(|write| write.expected_state == state("minecraft:water"))
+            .map(|write| write.position.x)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(absorbed_line, BTreeSet::from([1, 2, 3, 4, 5, 6, 7]));
+        assert_eq!(
+            line_writes.last().unwrap().next_state,
+            state("minecraft:wet_sponge")
+        );
+
+        // A dense radius-three fluid cube verifies the source's >64 check happens
+        // after finishing a node: the pinned loop consumes 66 cells in this fixture.
+        let mut dense = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            origin,
+            state("minecraft:sponge"),
+        );
+        for x in -4_i64..=4 {
+            for y in -4_i32..=4 {
+                for z in -4_i64..=4 {
+                    if x == 0 && y == 0 && z == 0 {
+                        continue;
+                    }
+                    let water = x.abs().max(i64::from(y)).max(z.abs()) <= 3;
+                    add_sponge_sample(&mut dense, BlockPosition { x, y, z }, water);
+                }
+            }
+        }
+        let dense_writes = evaluate_block_behavior(&handler, &dense).unwrap();
+        let water_writes = dense_writes
+            .iter()
+            .filter(|write| write.expected_state == state("minecraft:water"))
+            .collect::<Vec<_>>();
+        assert_eq!(water_writes.len(), 66);
+        assert_eq!(
+            water_writes
+                .iter()
+                .take(6)
+                .map(|write| position_key(write.position))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+                (-1, 0, 0),
+                (1, 0, 0),
+            ]
+        );
+        assert_eq!(dense_writes.last().unwrap().position, origin);
+        assert_eq!(dense_writes.last().unwrap().next_state, state("minecraft:wet_sponge"));
+    }
+
+    #[test]
+    fn sponge_absorption_uses_bucket_pickup_result_and_fails_closed_for_missing_effects() {
+        let origin = BlockPosition { x: 0, y: 0, z: 0 };
+        let pickup_position = BlockPosition { x: 1, y: 0, z: 0 };
+        let mut input = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            origin,
+            state("minecraft:sponge"),
+        );
+        let mut samples = BTreeSet::new();
+        for center in [origin, pickup_position] {
+            for (dx, dy, dz) in [
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+                (-1, 0, 0),
+                (1, 0, 0),
+            ] {
+                let position = BlockPosition {
+                    x: center.x + dx,
+                    y: center.y + dy,
+                    z: center.z + dz,
+                };
+                if position != origin {
+                    samples.insert(position_key(position));
+                }
+            }
+        }
+        for (x, y, z) in samples {
+            let position = BlockPosition { x, y, z };
+            if position == pickup_position {
+                input
+                    .push_sponge_loaded_neighbor_sample(
+                        position,
+                        state("test:waterlogged_pickup"),
+                        true,
+                        Some(state("test:dry_pickup")),
+                        true,
+                        false,
+                    )
+                    .unwrap();
+            } else {
+                add_sponge_sample(&mut input, position, false);
+            }
+        }
+        let writes = evaluate_block_behavior(
+            &BlockBehaviorHandler::SpongeWaterAbsorption,
+            &input,
+        )
+        .unwrap();
+        let pickup = writes.iter().find(|write| write.position == pickup_position).unwrap();
+        assert_eq!(pickup.expected_state, state("test:waterlogged_pickup"));
+        assert_eq!(pickup.next_state, state("test:dry_pickup"));
+        assert_eq!(writes.last().unwrap().next_state, state("minecraft:wet_sponge"));
+
+        let mut same_block_placement = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::Placement,
+            origin,
+            state("minecraft:sponge"),
+        );
+        same_block_placement.set_previous_state(state("minecraft:sponge"));
+        assert!(
+            evaluate_block_behavior(&BlockBehaviorHandler::SpongeWaterAbsorption, &same_block_placement)
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut missing = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            origin,
+            state("minecraft:sponge"),
+        );
+        assert!(evaluate_block_behavior(&BlockBehaviorHandler::SpongeWaterAbsorption, &missing).is_err());
+        missing
+            .push_sponge_unavailable_neighbor_sample(BlockPosition { x: 0, y: -1, z: 0 })
+            .unwrap();
+        assert!(
+            evaluate_block_behavior(&BlockBehaviorHandler::SpongeWaterAbsorption, &missing)
+                .unwrap_err()
+                .contains("unavailable")
+        );
+
+        let mut water_plant = BlockBehaviorInput::new(
+            BlockBehaviorTrigger::NeighborUpdate,
+            origin,
+            state("minecraft:sponge"),
+        );
+        water_plant
+            .push_sponge_loaded_neighbor_sample(
+                BlockPosition { x: 0, y: -1, z: 0 },
+                state("test:water_plant"),
+                true,
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+        assert!(
+            evaluate_block_behavior(&BlockBehaviorHandler::SpongeWaterAbsorption, &water_plant)
+                .unwrap_err()
+                .contains("dropResources")
+        );
     }
 
     #[test]

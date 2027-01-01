@@ -839,6 +839,93 @@ impl BlockBehaviorScheduler {
         Ok(Some(result))
     }
 
+    /// Evaluates a synchronous lifecycle callback against one fresh canonical owner epoch.
+    ///
+    /// Placement/interaction callbacks use this path rather than entering the tick queue.
+    /// The input builder must derive environmental samples from the captured epoch (and any
+    /// coherent neighboring epochs it retains). The complete proposal commits through the
+    /// existing owner + edit-ledger transaction; failed validation publishes no partial writes.
+    pub fn evaluate_immediate<F>(
+        &self,
+        owner: &VoxelWorldOwner,
+        ledger: &mut VoxelEditLedger,
+        position: BlockPosition,
+        trigger: BlockBehaviorTrigger,
+        mut build_input: F,
+    ) -> Result<Option<VoxelBehaviorCommitResult>, String>
+    where
+        F: FnMut(&VoxelWorldEpoch, &BlockStateKey) -> Result<BlockBehaviorInput, String>,
+    {
+        if matches!(
+            trigger,
+            BlockBehaviorTrigger::NeighborUpdate
+                | BlockBehaviorTrigger::ScheduledTick
+                | BlockBehaviorTrigger::RandomTick
+        ) {
+            return Err(format!(
+                "behavior trigger {:?} must use the owner event/tick scheduler",
+                trigger
+            ));
+        }
+
+        let epoch = owner.read_epoch()?;
+        let address = block_chunk_address(position.x, position.z);
+        let source_chunk = [address.chunk_x, address.chunk_z];
+        if !epoch.is_chunk_loaded(source_chunk) {
+            return Err(format!(
+                "immediate behavior position {position:?} is outside the loaded owner snapshot"
+            ));
+        }
+        let sampled = epoch
+            .region()
+            .get_block_state(position)
+            .map_err(|error| {
+                format!("could not sample immediate behavior at {position:?}: {error}")
+            })?
+            .unwrap_or_else(BlockStateKey::air);
+        let actual = epoch
+            .registry()
+            .canonicalize(&sampled)
+            .map_err(|error| format!("immediate behavior found an invalid current state: {error}"))?;
+        let definition = epoch
+            .registry()
+            .definition(&actual.block_id)
+            .ok_or_else(|| format!("{} has no canonical runtime block definition", actual.block_id))?;
+        let handler = &definition.capabilities.behavior;
+        if !handler.is_registerable() || !handler.supports_trigger(trigger) {
+            return Err(format!(
+                "{} has no registerable behavior handler for immediate trigger {:?}",
+                actual.block_id, trigger
+            ));
+        }
+
+        let input = build_input(&epoch, &actual)?;
+        if input.position != position || input.state != actual || input.trigger != trigger {
+            return Err(
+                "immediate behavior input does not preserve its pinned position, state and trigger"
+                    .to_owned(),
+            );
+        }
+        let writes = evaluate_block_behavior(handler, &input)?;
+        if writes.iter().any(|write| write.trigger != trigger) {
+            return Err(format!(
+                "immediate behavior evaluator for {} emitted a write with a different trigger",
+                actual.block_id
+            ));
+        }
+        if writes.is_empty() {
+            return Ok(None);
+        }
+        let committed = owner.commit_behavior_writes(
+            epoch.world_id(),
+            epoch.world_revision(),
+            epoch.owner_epoch_sequence(),
+            &writes,
+            ledger,
+        )?;
+        Ok(Some(committed))
+    }
+
     /// Evaluate one due owner batch from a single immutable owner epoch and commit all
     /// resulting writes through the owner+ledger transaction. The caller supplies only the
     /// source-backed neighborhood/light/RNG samples that are not stored in the block state.
@@ -1052,7 +1139,8 @@ impl BlockBehaviorScheduler {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, NamespacedId,
+        BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorInput,
+        NamespacedId,
     };
     use super::*;
 
@@ -1267,6 +1355,190 @@ mod tests {
             edit_ledger_revision,
         )
         .unwrap()
+    }
+
+    fn sponge_test_owner(
+        world_id: &str,
+        sponge_position: BlockPosition,
+    ) -> VoxelWorldOwner {
+        use super::super::{
+            BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+            VoxelChunk, VoxelChunkRegion,
+        };
+
+        let mut registry = BlockStateRegistry::new();
+        let mut sponge = BlockStateDefinition::full_cube("minecraft:sponge").unwrap();
+        sponge.capabilities.behavior = BlockBehaviorHandler::SpongeWaterAbsorption;
+        registry.register(sponge).unwrap();
+        for id in ["minecraft:wet_sponge", "minecraft:water"] {
+            registry.register(BlockStateDefinition::full_cube(id).unwrap()).unwrap();
+        }
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let address = block_chunk_address(sponge_position.x, sponge_position.z);
+        let coord = [address.chunk_x, address.chunk_z];
+        chunks
+            .iter_mut()
+            .find(|chunk| chunk.chunk_coord == coord)
+            .expect("sponge block belongs to the fixture owner")
+            .set_block_state_registered(
+                sponge_position,
+                state("minecraft:sponge"),
+                &registry,
+            )
+            .unwrap();
+
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        VoxelWorldOwner::new(
+            world_id,
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            position(0, bounds.min_y, 0),
+        )
+        .unwrap()
+    }
+
+    fn add_immediate_sponge_samples(
+        input: &mut BlockBehaviorInput,
+        sponge_position: BlockPosition,
+        water_position: BlockPosition,
+    ) {
+        let mut positions = BTreeSet::new();
+        for center in [sponge_position, water_position] {
+            for (dx, dy, dz) in [
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+                (-1, 0, 0),
+                (1, 0, 0),
+            ] {
+                let sample = BlockPosition {
+                    x: center.x + dx,
+                    y: center.y + dy,
+                    z: center.z + dz,
+                };
+                if sample != sponge_position {
+                    positions.insert((sample.x, sample.y, sample.z));
+                }
+            }
+        }
+        for (x, y, z) in positions {
+            let sample = position(x, y, z);
+            if sample == water_position {
+                input
+                    .push_sponge_loaded_neighbor_sample(
+                        sample,
+                        state("minecraft:water"),
+                        true,
+                        None,
+                        true,
+                        false,
+                    )
+                    .unwrap();
+            } else {
+                input
+                    .push_sponge_loaded_neighbor_sample(
+                        sample,
+                        state("minecraft:air"),
+                        false,
+                        None,
+                        false,
+                        false,
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn immediate_sponge_placement_commits_absorption_through_owner_and_edit_ledger() {
+        let sponge_position = position(8, 4, 8);
+        let water_position = position(9, 4, 8);
+        let owner = sponge_test_owner("sponge-immediate-owner", sponge_position);
+        let before = owner.read_epoch().unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let scheduler = BlockBehaviorScheduler::default();
+
+        let commit = scheduler
+            .evaluate_immediate(
+                &owner,
+                &mut ledger,
+                sponge_position,
+                BlockBehaviorTrigger::Placement,
+                |_, current| {
+                    let mut input = BlockBehaviorInput::new(
+                        BlockBehaviorTrigger::Placement,
+                        sponge_position,
+                        current.clone(),
+                    );
+                    input.set_previous_state(state("minecraft:air"));
+                    add_immediate_sponge_samples(&mut input, sponge_position, water_position);
+                    Ok(input)
+                },
+            )
+            .unwrap()
+            .expect("water absorption should produce a write-set");
+
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence() + 1);
+        assert_eq!(
+            after.region().get_block_state(sponge_position).unwrap(),
+            Some(state("minecraft:wet_sponge"))
+        );
+        assert_eq!(
+            after.region().get_block_state(water_position).unwrap(),
+            Some(state("minecraft:air"))
+        );
+        assert!(ledger.revision_for_world("sponge-immediate-owner") >= 2);
+        assert_eq!(commit.owner_epoch_sequence, after.owner_epoch_sequence());
+    }
+
+    #[test]
+    fn immediate_sponge_cross_owner_absorption_rejects_all_writes() {
+        let sponge_position = position(127, 4, 8);
+        let water_position = position(128, 4, 8);
+        let owner = sponge_test_owner("sponge-cross-owner", sponge_position);
+        let before = owner.read_epoch().unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let scheduler = BlockBehaviorScheduler::default();
+
+        let error = scheduler
+            .evaluate_immediate(
+                &owner,
+                &mut ledger,
+                sponge_position,
+                BlockBehaviorTrigger::Placement,
+                |_, current| {
+                    let mut input = BlockBehaviorInput::new(
+                        BlockBehaviorTrigger::Placement,
+                        sponge_position,
+                        current.clone(),
+                    );
+                    input.set_previous_state(state("minecraft:air"));
+                    add_immediate_sponge_samples(&mut input, sponge_position, water_position);
+                    Ok(input)
+                },
+            )
+            .unwrap_err();
+
+        let after = owner.read_epoch().unwrap();
+        assert!(error.contains("outside the owner region"), "{error}");
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(
+            after.region().get_block_state(sponge_position).unwrap(),
+            Some(state("minecraft:sponge"))
+        );
+        assert_eq!(ledger.revision_for_world("sponge-cross-owner"), 0);
     }
 
     #[test]
