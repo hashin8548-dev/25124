@@ -1360,6 +1360,7 @@ mod tests {
     fn sponge_test_owner(
         world_id: &str,
         sponge_position: BlockPosition,
+        water_position: Option<BlockPosition>,
     ) -> VoxelWorldOwner {
         use super::super::{
             BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
@@ -1392,6 +1393,22 @@ mod tests {
                 &registry,
             )
             .unwrap();
+
+        if let Some(water_position) = water_position {
+            let address = block_chunk_address(water_position.x, water_position.z);
+            let coord = [address.chunk_x, address.chunk_z];
+            let chunk = chunks
+                .iter_mut()
+                .find(|chunk| chunk.chunk_coord == coord)
+                .expect("in-owner water fixture must belong to the fixture region");
+            chunk
+                .set_block_state_registered(
+                    water_position,
+                    state("minecraft:water"),
+                    &registry,
+                )
+                .unwrap();
+        }
 
         let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
         let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
@@ -1464,7 +1481,11 @@ mod tests {
     fn immediate_sponge_placement_commits_absorption_through_owner_and_edit_ledger() {
         let sponge_position = position(8, 4, 8);
         let water_position = position(9, 4, 8);
-        let owner = sponge_test_owner("sponge-immediate-owner", sponge_position);
+        let owner = sponge_test_owner(
+            "sponge-immediate-owner",
+            sponge_position,
+            Some(water_position),
+        );
         let before = owner.read_epoch().unwrap();
         let mut ledger = VoxelEditLedger::default();
         let scheduler = BlockBehaviorScheduler::default();
@@ -1507,7 +1528,7 @@ mod tests {
     fn immediate_sponge_cross_owner_absorption_rejects_all_writes() {
         let sponge_position = position(127, 4, 8);
         let water_position = position(128, 4, 8);
-        let owner = sponge_test_owner("sponge-cross-owner", sponge_position);
+        let owner = sponge_test_owner("sponge-cross-owner", sponge_position, None);
         let before = owner.read_epoch().unwrap();
         let mut ledger = VoxelEditLedger::default();
         let scheduler = BlockBehaviorScheduler::default();
