@@ -24,7 +24,7 @@ export const ADAPTER_TEMPLATES = Object.freeze({
   support_attached_light_emitter: ["support_attached_light_emitter", "plant_support", true, "attachment_face_and_neighbor_lifecycle"],
   crop_growth: ["crop_growth", "crop_growth", true, "growth_rng_and_fertilization"],
   attached_fruit_support: ["attached_fruit_support", null, false, "fruit_attachment_and_parent_lifecycle"],
-  stateful_slab_geometry: ["stateful_slab_geometry", "state_shape_variants", true, "BlockStateShapeVariant::minecraft_slab"],
+  stateful_slab_geometry: ["stateful_slab_geometry", null, false, "verified_source_shape_evidence_and_owner_adapter"],
   stateful_stair_geometry: ["stateful_stair_geometry", null, false, "stair_shape_rotation_and_neighbor_recompute"],
   neighbor_connected_geometry: ["neighbor_connected_geometry", null, false, "six_direction_connection_recompute"],
   redstone_button_switch: ["redstone_button_switch", null, false, "press_release_ticks_and_redstone"],
@@ -385,50 +385,14 @@ function adapterPlan(sourceClass, classFamilies, interfaceFamilies) {
   };
 }
 
-function buildStateShapePlan(blockId, familyIds, sourceProperties) {
-  const plans = [];
+function buildStateShapePlan(blockId, familyIds) {
   const blockers = [];
   if (familyIds.includes("stateful_slab_geometry")) {
-    const type = sourceProperties?.type;
-    const allowed = sortedUnique(type?.allowed_values ?? [], blockId + ".type.allowed_values");
-    const required = ["bottom", "double", "top"];
-    if (required.some((value) => !allowed.includes(value))) {
-      blockers.push("SlabBlock type state does not contain the exact bottom/top/double domain");
-    } else {
-      plans.push({
-        family_id: "stateful_slab_geometry",
-        runtime_template: "BlockStateShapeVariant::minecraft_slab",
-        selector_property: "type",
-        selector_values: required,
-        ignored_state_properties: ["waterlogged"],
-        variants: [
-          {
-            when: { type: "bottom" },
-            collision: { kind: "boxes", boxes: [{ min: [0, 0, 0], max: [1, 0.5, 1] }] },
-            selection: { kind: "same_as_collision" },
-            occlusion_full_faces: ["down"],
-            support_full_faces: ["down"],
-          },
-          {
-            when: { type: "top" },
-            collision: { kind: "boxes", boxes: [{ min: [0, 0.5, 0], max: [1, 1, 1] }] },
-            selection: { kind: "same_as_collision" },
-            occlusion_full_faces: ["up"],
-            support_full_faces: ["up"],
-          },
-          {
-            when: { type: "double" },
-            collision: { kind: "full_cube" },
-            selection: { kind: "same_as_collision" },
-            occlusion_full_faces: ["down", "east", "north", "south", "up", "west"],
-            support_full_faces: ["down", "east", "north", "south", "up", "west"],
-          },
-        ],
-        source_semantics: "Minecraft 1.19.2 SlabBlock bottom/top/double geometry; waterlogged is shape-invariant",
-      });
-    }
+    blockers.push(
+      "state-specific geometry requires a verified pinned source behavior/shape artifact; class-family metadata is descriptive only",
+    );
   }
-  return { plans, blockers };
+  return { plans: [], blockers };
 }
 
 function buildBlock(entry, overlay, closure, projectMaterials, partition) {
@@ -444,7 +408,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     }
   }
   const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies);
-  const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies, state?.properties ?? {});
+  const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
   const blockers = new Set();
@@ -508,6 +472,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     behavior_definition: { disposition: behavior.wrapper.disposition, handler: behavior.handler, blockers: behavior.blockers },
     adapter_plan: plan,
     state_shape_plan: stateShape.plans,
+    state_shape_blockers: stateShape.blockers,
     model_source: closure ? {
       blockstate: closure.blockstate,
       closure_status: closure.closure_status,
