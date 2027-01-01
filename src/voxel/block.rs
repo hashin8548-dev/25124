@@ -855,6 +855,19 @@ impl BlockCapabilities {
             if !predicates.insert(serde_json::to_string(&variant.when).map_err(|error| error.to_string())?) {
                 return Err(format!("{block_id} repeats a state-shape selector"));
             }
+            for previous in self.state_shape_variants.iter().take(index) {
+                if previous.when.len() != variant.when.len() {
+                    continue;
+                }
+                let overlaps = previous.when.iter().all(|(name, value)| {
+                    variant.when.get(name).is_none_or(|other| other == value)
+                });
+                if overlaps {
+                    return Err(format!(
+                        "{block_id} state-shape variants {index} and an earlier variant have equally specific overlapping selectors"
+                    ));
+                }
+            }
             for (name, value) in &variant.when {
                 let property = properties.get(name).ok_or_else(|| {
                     format!("{block_id} state-shape variant {index} references undeclared property '{name}'")
@@ -1781,6 +1794,45 @@ mod tests {
 
         assert_eq!(definition.capabilities.collision_for_state(&double), &CollisionShape::FullCube);
         assert!(definition.capabilities.support_faces_for_state(&double).is_full_cube());
+    }
+
+    #[test]
+    fn state_shape_variants_reject_equally_specific_overlapping_selectors() {
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.state_shape_variants = vec![
+            BlockStateShapeVariant {
+                when: BTreeMap::from([("half".to_owned(), "bottom".to_owned())]),
+                collision: CollisionShape::FullCube,
+                selection: SelectionShape::SameAsCollision,
+                occlusion: FaceOcclusion::default(),
+                support_faces: BlockSupportFaces::default(),
+            },
+            BlockStateShapeVariant {
+                when: BTreeMap::from([("facing".to_owned(), "north".to_owned())]),
+                collision: CollisionShape::None,
+                selection: SelectionShape::None,
+                occlusion: FaceOcclusion::default(),
+                support_faces: BlockSupportFaces::default(),
+            },
+        ];
+        let property = || StatePropertyDefinition::enumeration(
+            ["bottom".to_owned(), "top".to_owned()],
+            Some("bottom".to_owned()),
+        ).unwrap();
+        let facing = StatePropertyDefinition::enumeration(
+            ["north".to_owned(), "south".to_owned()],
+            Some("north".to_owned()),
+        ).unwrap();
+        let definition = BlockStateDefinition {
+            block_id: NamespacedId::parse("test:ambiguous_shapes").unwrap(),
+            properties: BTreeMap::from([
+                ("half".to_owned(), property()),
+                ("facing".to_owned(), facing),
+            ]),
+            capabilities,
+        };
+        let error = definition.validate().unwrap_err();
+        assert!(error.contains("equally specific overlapping selectors"));
     }
 
     #[test]
