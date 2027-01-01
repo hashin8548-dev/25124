@@ -16,6 +16,23 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 const STATUSES = new Set(["unresolved", "available", "local_only", "incompatible", "unsupported"]);
 const DISPOSITIONS = new Set(["unclassified", "static", "implemented", "blocked", "unsupported"]);
 
+const WATERLOGGING_ADAPTER = Object.freeze([
+  "waterloggable_state_interaction",
+  "waterlog_interaction",
+  true,
+  "owner_target_state_transaction",
+]);
+
+function hasWaterloggableStateDescriptor(definition) {
+  const property = definition?.properties?.waterlogged;
+  const values = property?.allowed_values;
+  return definition?.capabilities?.waterloggable === true
+    && Array.isArray(values)
+    && values.length === 2
+    && values.includes("false")
+    && values.includes("true");
+}
+
 export const ADAPTER_TEMPLATES = Object.freeze({
   axis_oriented_placement: ["axis_oriented_placement", "axis_oriented_placement", true, "placement_face_input_and_owner_commit"],
   gravity_falling_block: ["gravity_falling_block", "gravity", true, "scheduled_tick_and_atomic_owner_move"],
@@ -362,7 +379,7 @@ function materialSummary(entry, overlay, projectMaterials) {
   };
 }
 
-function adapterPlan(sourceClass, classFamilies, interfaceFamilies) {
+function adapterPlan(sourceClass, classFamilies, interfaceFamilies, definition) {
   const families = sortedUnique([...classFamilies, ...interfaceFamilies], "implementation family IDs");
   if (sourceClass === "static") {
     return { primary_template: "static_block", family_ids: families,
@@ -371,8 +388,12 @@ function adapterPlan(sourceClass, classFamilies, interfaceFamilies) {
   if (sourceClass === "unresolved" || sourceClass === "incompatible") {
     return { primary_template: "source_unresolved", family_ids: families, adapters: [] };
   }
+  const waterloggable = hasWaterloggableStateDescriptor(definition);
   const adapters = families.map((family) => {
-    const spec = ADAPTER_TEMPLATES[family];
+    const isWaterlogFamily = family === "fluid_fillable" || family === "fluid_drainable";
+    const spec = isWaterlogFamily && waterloggable
+      ? WATERLOGGING_ADAPTER
+      : ADAPTER_TEMPLATES[family];
     return spec
       ? { family_id: family, template: spec[0], rust_handler: spec[1], contract: spec[2], integration: spec[3] }
       : { family_id: family, template: family, rust_handler: null, contract: false, integration: "source_family_requires_runtime_adapter" };
@@ -407,10 +428,10 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
         allowed_values: sortedUnique(property.allowed_values ?? [], entry.block_id + "." + name + " values") });
     }
   }
-  const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies);
-  const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
+  const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies, definition);
+  const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const isExplicitlyVerified = (value) => {
     if (typeof value !== "string") return false;
     const tokens = value.toLowerCase().split(/[^a-z]+/).filter(Boolean);
@@ -573,14 +594,22 @@ export function buildBlockImplementationManifest(input) {
       familyMembers.set(family, members);
     }
   }
+  const blockById = new Map(blocks.map((block) => [block.block_id, block]));
   const families = [...familyMembers.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, members]) => {
     const spec = ADAPTER_TEMPLATES[family];
+    const runtimeAdapterMembers = members.filter((blockId) =>
+      blockById.get(blockId).adapter_plan.adapters.some((adapter) =>
+        adapter.family_id === family && adapter.contract));
     return {
       family_id: family,
       template: spec?.[0] ?? family,
-      rust_handler: spec?.[1] ?? null,
+      rust_handler: spec?.[1] ?? (runtimeAdapterMembers.length ? "waterlog_interaction" : null),
       handler_contract_exists: Boolean(spec?.[2]),
-      integration_gate: spec?.[3] ?? "source_family_requires_runtime_adapter",
+      runtime_adapter_member_count: runtimeAdapterMembers.length,
+      runtime_adapter_member_ids: runtimeAdapterMembers.sort(),
+      integration_gate: spec?.[3] ?? (runtimeAdapterMembers.length
+        ? "owner_target_state_transaction"
+        : "source_family_requires_runtime_adapter"),
       member_count: members.length,
       member_ids: members.sort(),
     };
