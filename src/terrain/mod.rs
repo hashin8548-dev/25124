@@ -34,7 +34,8 @@ use crate::{
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
         MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
-        RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape, UnitBox,
+        RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape,
+        StaticBlockAdapter, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
         minecraft_model_material_key, raycast_blocks,
@@ -1444,6 +1445,9 @@ struct MinecraftBlockStateAssetRuntime {
     /// This never registers blocks or assigns source textures as project materials.
     model_library: Option<Arc<crate::voxel::MinecraftBlockModelLibrary>>,
     model_library_error: Option<String>,
+    /// Canonical source-static descriptors; separate from runtime registry admission.
+    static_adapter: Option<Arc<StaticBlockAdapter>>,
+    static_adapter_error: Option<String>,
     error: Option<String>,
 }
 
@@ -2756,6 +2760,29 @@ fn load_minecraft_source_blockstates(
         runtime.error = Some(message);
         return;
     };
+
+    match StaticBlockAdapter::from_catalogue(catalogue, runtime.model_library.as_deref()) {
+        Ok(adapter) => {
+            let coverage = adapter.coverage();
+            info!(
+                "[VOXEL STATIC BLOCK ADAPTER] identities={}, indexed_models={}, complete_models={}, owner_materials={}, collision={}, selection={}, physical={}, runtime_ready={}; admission_effect=none",
+                coverage.identities,
+                coverage.indexed_model_sources,
+                coverage.complete_model_sources,
+                coverage.owner_material_bindings,
+                coverage.collision_descriptors,
+                coverage.selection_descriptors,
+                coverage.physical_descriptors,
+                coverage.runtime_ready,
+            );
+            runtime.static_adapter = Some(Arc::new(adapter));
+        }
+        Err(error) => {
+            let message = format!("source-static block adapter failed to build: {error}");
+            warn!("{message}; canonical block admission is unchanged");
+            runtime.static_adapter_error = Some(message);
+        }
+    }
 
     match MinecraftBlockStateAssetCatalog::load(
         &config.paths.data_dir,

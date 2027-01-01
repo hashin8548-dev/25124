@@ -27,6 +27,7 @@ mod projection;
 mod region;
 mod render_acceptance;
 mod render_preview;
+mod static_adapter;
 mod section;
 mod snapshot;
 
@@ -148,6 +149,10 @@ pub use render_acceptance::{
     verify_current_granite_render_acceptance_evidence_record,
     verify_current_render_acceptance_evidence_record, verify_granite_render_acceptance_receipt,
     verify_render_acceptance_receipt,
+};
+pub use static_adapter::{
+    StaticBlockAdapter, StaticBlockAdapterCoverage, StaticBlockLightProfile,
+    StaticBlockMiningProfile, StaticBlockModelSourceStatus, StaticBlockRuntimeDescriptor,
 };
 pub use section::{SECTION_VOLUME, VoxelSection};
 pub use snapshot::{
