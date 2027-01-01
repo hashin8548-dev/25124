@@ -836,3 +836,114 @@ fn require_resource_path(value: &Value, directory: &str, extension: &str, id: &N
     }
     Ok(raw.to_owned())
 }
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, path::PathBuf};
+
+    use super::*;
+
+    #[test]
+    fn generated_manifest_loads_the_complete_pinned_vanilla_model_library() {
+        let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = project_root.join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        // CI generates this exact artifact before Cargo tests. Ordinary source-only test runs
+        // remain usable without the external client-JAR extraction step.
+        if !path.exists() {
+            return;
+        }
+        let library = MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        assert_eq!(library.model_count(), MINECRAFT_1_19_2_MODEL_COUNT);
+        assert_eq!(library.texture_count(), MINECRAFT_1_19_2_TEXTURE_COUNT);
+        assert_eq!(library.blockstate_count(), MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
+        assert_eq!(library.closure_sha256().len(), 64);
+
+        let stairs = NamespacedId::parse("minecraft:oak_stairs").unwrap();
+        let stairs_state = BTreeMap::from([
+            ("facing".to_owned(), "east".to_owned()),
+            ("half".to_owned(), "bottom".to_owned()),
+            ("shape".to_owned(), "inner_right".to_owned()),
+            ("waterlogged".to_owned(), "false".to_owned()),
+        ]);
+        let stairs_applications = library.matching_applications(&stairs, &stairs_state).unwrap();
+        assert_eq!(stairs_applications.len(), 1);
+        assert_eq!(
+            stairs_applications[0].model_id,
+            NamespacedId::parse("minecraft:block/oak_stairs_inner").unwrap()
+        );
+        assert_eq!(stairs_applications[0].transform.x_rotation_degrees, 0);
+        assert_eq!(stairs_applications[0].transform.y_rotation_degrees, 0);
+
+        let fence = NamespacedId::parse("minecraft:oak_fence").unwrap();
+        let fence_state = BTreeMap::from([
+            ("north".to_owned(), "true".to_owned()),
+            ("east".to_owned(), "false".to_owned()),
+            ("south".to_owned(), "false".to_owned()),
+            ("west".to_owned(), "false".to_owned()),
+            ("waterlogged".to_owned(), "false".to_owned()),
+        ]);
+        let fence_applications = library.matching_applications(&fence, &fence_state).unwrap();
+        assert_eq!(fence_applications.len(), 2, "the post and north multipart parts both apply");
+        assert!(fence_applications.iter().any(|app| {
+            app.model_id == NamespacedId::parse("minecraft:block/oak_fence_post").unwrap()
+        }));
+        assert!(fence_applications.iter().any(|app| {
+            app.model_id == NamespacedId::parse("minecraft:block/oak_fence_side").unwrap()
+        }));
+
+        let planks = NamespacedId::parse("minecraft:oak_planks").unwrap();
+        let applications = library.matching_applications(&planks, &BTreeMap::new()).unwrap();
+        assert_eq!(applications.len(), 1);
+        let resolved = library.resolve_model(&applications[0].model_id).unwrap();
+        assert_eq!(resolved.root_id, applications[0].model_id);
+        assert!(!resolved.parent_chain.is_empty());
+        assert!(!resolved.emit_quads().unwrap().is_empty());
+
+        assert!(
+            library.model_ids().any(|id| {
+                library.model_pin(id).is_some_and(|pin| !pin.unsupported_constructs.is_empty())
+            }),
+            "source unsupported constructs must remain represented in the model library"
+        );
+    }
+
+    #[test]
+    fn multipart_or_predicates_match_any_source_condition() {
+        let predicate = MinecraftSourceModelPredicate::Any(vec![
+            MinecraftSourceModelPredicate::All(BTreeMap::from([
+                ("north".to_owned(), "true".to_owned()),
+            ])),
+            MinecraftSourceModelPredicate::All(BTreeMap::from([
+                ("east".to_owned(), "true".to_owned()),
+                ("south".to_owned(), "false".to_owned()),
+            ])),
+        ]);
+        assert!(predicate.matches(&BTreeMap::from([
+            ("north".to_owned(), "true".to_owned()),
+            ("east".to_owned(), "false".to_owned()),
+        ])));
+        assert!(predicate.matches(&BTreeMap::from([
+            ("north".to_owned(), "false".to_owned()),
+            ("east".to_owned(), "true".to_owned()),
+            ("south".to_owned(), "false".to_owned()),
+        ])));
+        assert!(!predicate.matches(&BTreeMap::from([
+            ("north".to_owned(), "false".to_owned()),
+            ("east".to_owned(), "false".to_owned()),
+            ("south".to_owned(), "true".to_owned()),
+        ])));
+    }
+
+    #[test]
+    fn malformed_source_selector_and_resource_path_are_rejected() {
+        let block_id = NamespacedId::parse("minecraft:test_block").unwrap();
+        assert!(parse_variant_selector("north=true,north=false", &block_id).is_err());
+        assert!(require_resource_path(
+            &Value::String("assets/minecraft/models/../evil.json".to_owned()),
+            "models",
+            "json",
+            &NamespacedId::parse("minecraft:test").unwrap(),
+        ).is_err());
+    }
+}
