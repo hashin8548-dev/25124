@@ -563,17 +563,16 @@ impl VoxelWorldOwner {
         })
     }
 
-    /// Sets one explicitly declared property to an allowed value using the same
-    /// stale-token, owner publication and edit-ledger transaction as block placement.
-    pub fn set_target_property_with_ledger(
+    /// Applies multiple declared state-property changes in one owner and edit-ledger
+    /// transaction. This is the reusable reducer for multi-property block interactions.
+    pub fn set_target_properties_with_ledger(
         &self,
         target: &BlockRayHit,
-        property_name: &str,
-        value: &str,
+        changes: &BTreeMap<String, String>,
         ledger: &mut VoxelEditLedger,
     ) -> Result<VoxelEditCommitResult, String> {
-        if property_name.trim().is_empty() || property_name.trim() != property_name {
-            return Err("target-state property name must be non-empty and canonical".to_owned());
+        if changes.is_empty() {
+            return Err("target-state update must contain at least one property change".to_owned());
         }
         let epoch = self.read_epoch()?;
         validate_interaction_target(&epoch, target)?;
@@ -581,22 +580,45 @@ impl VoxelWorldOwner {
             .registry
             .definition(&target.state.block_id)
             .ok_or_else(|| format!("voxel target block {} is no longer registered", target.state.block_id))?;
-        let property = definition.properties.get(property_name).ok_or_else(|| {
-            format!(
-                "block {} has no declared state property '{}'",
-                target.state.block_id, property_name
-            )
-        })?;
-        if !property.allowed_values.contains(value) {
-            return Err(format!(
-                "block {} property '{}' does not allow '{}'",
-                target.state.block_id, property_name, value
-            ));
-        }
         let mut properties = target.state.properties.clone();
-        properties.insert(property_name.to_owned(), value.to_owned());
+        for (name, value) in changes {
+            if name.trim().is_empty()
+                || name.trim() != name
+                || !name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err(format!("target-state property name '{name}' is not canonical"));
+            }
+            let property = definition.properties.get(name).ok_or_else(|| {
+                format!(
+                    "block {} has no declared state property '{}'",
+                    target.state.block_id, name
+                )
+            })?;
+            if !property.allowed_values.contains(value) {
+                return Err(format!(
+                    "block {} property '{}' does not allow '{}'",
+                    target.state.block_id, name, value
+                ));
+            }
+            properties.insert(name.clone(), value.clone());
+        }
         let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
         self.update_target_state_with_ledger(target, state, ledger)
+    }
+
+    /// Sets one explicitly declared property to an allowed value.
+    pub fn set_target_property_with_ledger(
+        &self,
+        target: &BlockRayHit,
+        property_name: &str,
+        value: &str,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelEditCommitResult, String> {
+        self.set_target_properties_with_ledger(
+            target,
+            &BTreeMap::from([(property_name.to_owned(), value.to_owned())]),
+            ledger,
+        )
     }
 
     /// Toggles an explicitly declared boolean property. This is a state reducer only:

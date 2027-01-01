@@ -421,6 +421,7 @@ function buildStatePropertyAdapter(definition) {
     return {
       descriptor: "missing",
       set_handler: null,
+      set_batch_handler: null,
       boolean_toggle_handler: null,
       declared_properties: [],
       boolean_properties: [],
@@ -440,6 +441,7 @@ function buildStatePropertyAdapter(definition) {
   return {
     descriptor: "present",
     set_handler: declared.length ? "set_target_property_with_ledger" : null,
+    set_batch_handler: declared.length ? "set_target_properties_with_ledger" : null,
     boolean_toggle_handler: booleans.length ? "toggle_target_boolean_property_with_ledger" : null,
     declared_properties: declared,
     boolean_properties: booleans,
@@ -704,6 +706,7 @@ export function buildBlockImplementationManifest(input) {
       candidate_overlays: overlays.size,
       existing_descriptors: blocks.filter((block) => block.source_descriptor.present).length,
       state_property_update_blocks: blocks.filter((block) => block.state_property_adapter.set_handler !== null).length,
+      atomic_state_property_batch_blocks: blocks.filter((block) => block.state_property_adapter.set_batch_handler !== null).length,
       boolean_property_toggle_blocks: blocks.filter((block) => block.state_property_adapter.boolean_toggle_handler !== null).length,
       declared_runtime_state_properties: blocks.reduce((total, block) =>
         total + block.state_property_adapter.declared_properties.length, 0),
