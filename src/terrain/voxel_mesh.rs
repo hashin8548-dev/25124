@@ -27,7 +27,7 @@ const PINNED_VANILLA_BLOCKSTATE_SOURCE: &str = "pinned_minecraft_1_19_2_block_in
 struct SourceModelRenderContext<'a> {
     library: &'a MinecraftBlockModelLibrary,
     adapter: &'a SourceBlockstateGeometryAdapter,
-    owner_material_key: &'a dyn Fn(&NamespacedId) -> Result<String, String>,
+    owner_material_key: &'a dyn Fn(&NamespacedId) -> Result<Option<String>, String>,
 }
 
 #[derive(Default)]
@@ -293,8 +293,9 @@ pub(super) fn build_voxel_region_products(
 }
 
 /// Revision-aware production entry point with the pinned vanilla blockstate/model library.
-/// Admitted source textures require exact project-owned PBR bindings; unresolved render-only
-/// geometry reuses the existing generic Dirt sentinel and never resolves source texture IDs.
+/// Admitted source textures require exact project-owned PBR bindings. Unresolved render-only
+/// geometry uses an exact owner binding when available, and the existing Dirt sentinel only
+/// when the caller explicitly reports that no exact owner mapping exists.
 pub(super) fn build_voxel_region_products_with_source_models(
     region: &VoxelChunkRegion,
     registry: &BlockStateRegistry,
@@ -305,7 +306,7 @@ pub(super) fn build_voxel_region_products_with_source_models(
     model_assets: Option<&MinecraftModelAssetCatalog>,
     source_library: &MinecraftBlockModelLibrary,
     source_adapter: &SourceBlockstateGeometryAdapter,
-    owner_material_key: impl Fn(&NamespacedId) -> Result<String, String>,
+    owner_material_key: impl Fn(&NamespacedId) -> Result<Option<String>, String>,
     material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
 ) -> Result<VoxelRenderOutput, String> {
     if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
@@ -525,24 +526,6 @@ fn build_voxel_region_internal(
                             canonical.block_id
                         ));
                     }
-                    let unresolved_material = if render_only_unresolved {
-                        // Reuse the existing generic placement sentinel. The terrain material
-                        // resolver maps it to the single already-owned Dirt PBR handle.
-                        let fallback_maps = FaceTextureMaps {
-                            albedo: Some("builtin://unresolved-voxel-block".to_owned()),
-                            ..FaceTextureMaps::default()
-                        };
-                        let material = material_key(state, BlockFace::Up, &fallback_maps)?;
-                        if material.trim().is_empty() {
-                            return Err(format!(
-                                "generic unresolved material resolver returned an empty key for '{}'",
-                                canonical.block_id
-                            ));
-                        }
-                        Some(material)
-                    } else {
-                        None
-                    };
                     let resolved_models = source_models.adapter.resolve_source_geometry(
                         state, position, source_models.library
                     )?;
@@ -567,22 +550,62 @@ fn build_voxel_region_internal(
                             block_model_rotation(transform)
                         };
                         for batch in &resolved.material_batches {
-                            let material = if let Some(material) = &unresolved_material {
-                                material.clone()
-                            } else {
-                                match source_materials.get(&batch.albedo_texture) {
-                                    Some(material) => material.clone(),
-                                    None => {
-                                        let material = (source_models.owner_material_key)(&batch.albedo_texture)?;
-                                        if material.trim().is_empty() {
+                            let material = match source_materials.get(&batch.albedo_texture) {
+                                Some(material) => material.clone(),
+                                None => {
+                                    // The owner callback distinguishes an exact binding from
+                                    // genuine absence. Ambiguity, invalid namespace and missing
+                                    // configured assets remain errors; only Ok(None) can fall
+                                    // back for unresolved render-only rows.
+                                    let owner_material = (source_models.owner_material_key)(
+                                        &batch.albedo_texture
+                                    )
+                                    .map_err(|error| {
+                                        format!(
+                                            "source texture '{}' owner PBR resolution failed: {error}",
+                                            batch.albedo_texture
+                                        )
+                                    })?;
+                                    let material = match owner_material {
+                                        Some(material) => {
+                                            if material.trim().is_empty() {
+                                                return Err(format!(
+                                                    "owner PBR resolver returned an empty key for '{}'",
+                                                    batch.albedo_texture
+                                                ));
+                                            }
+                                            material
+                                        }
+                                        None if render_only_unresolved => {
+                                            let fallback_maps = FaceTextureMaps {
+                                                albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+                                                ..FaceTextureMaps::default()
+                                            };
+                                            let fallback = material_key(
+                                                state,
+                                                BlockFace::Up,
+                                                &fallback_maps,
+                                            )?;
+                                            if fallback.trim().is_empty() {
+                                                return Err(format!(
+                                                    "generic unresolved material resolver returned an empty key for '{}'",
+                                                    canonical.block_id
+                                                ));
+                                            }
+                                            fallback
+                                        }
+                                        None => {
                                             return Err(format!(
-                                                "owner PBR resolver returned an empty key for '{}'",
+                                                "admitted source texture '{}' has no exact owner PBR binding",
                                                 batch.albedo_texture
                                             ));
                                         }
-                                        source_materials.insert(batch.albedo_texture.clone(), material.clone());
-                                        material
-                                    }
+                                    };
+                                    source_materials.insert(
+                                        batch.albedo_texture.clone(),
+                                        material.clone(),
+                                    );
+                                    material
                                 }
                             };
                             for quad in &batch.quads {

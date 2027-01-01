@@ -2101,10 +2101,11 @@ fn c48_parsed_source_owner_pbr_products_install_through_voxelterrain_lifecycle()
 
 
 /// Full-catalogue render-only integration: source geometry is permitted for an unresolved
-/// canonical identity, but source texture IDs never become owner material bindings. The
-/// adjacent Oak Logs also prove source cullface hints do not become target occlusion rules.
+/// canonical identity, preferring exact owner PBR bindings and using the Dirt sentinel only
+/// when no exact mapping exists. Adjacent Oak Logs prove source cullface hints do not become
+/// target occlusion rules.
 #[test]
-fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_quads() {
+fn minecraft_model_unresolved_source_lane_uses_dirt_only_for_unmapped_owner_textures() {
     let config = runtime_config();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let catalogue_source =
@@ -2187,7 +2188,7 @@ fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_q
         &adapter,
         |_texture_id| {
             owner_material_calls.set(owner_material_calls.get() + 1);
-            Err("unresolved source textures must never request owner PBR bindings".to_owned())
+            Ok(None)
         },
         |_state, _face, maps| {
             assert_eq!(
@@ -2203,8 +2204,8 @@ fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_q
     )
     .expect("the production revision-aware VoxelTerrain mesher must emit the render-only model");
 
-    assert_eq!(owner_material_calls.get(), 0);
-    assert_eq!(generic_material_calls.get(), 2);
+    assert_eq!(owner_material_calls.get(), 2, "each distinct source texture must be checked for an exact owner binding");
+    assert_eq!(generic_material_calls.get(), 2, "only explicit no-mapping results may use the Dirt sentinel");
     assert_eq!(output.block_count, 2);
     assert_eq!(output.visible_face_count, 12, "both adjacent cubes retain all six source faces");
     assert!(output.collider_shapes.is_empty());
@@ -2217,7 +2218,63 @@ fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_q
         panic!("the source geometry mesh must contain Float32x3 positions");
     };
     assert_eq!(vertices.len(), 48, "12 source quads must remain unculled by neighbor hints");
+
+    let exact_owner_calls = std::cell::Cell::new(0usize);
+    let exact_generic_calls = std::cell::Cell::new(0usize);
+    let exact_output = build_voxel_region_products_with_source_models(
+        &region,
+        &catalogue.registry,
+        DVec3::ZERO,
+        None,
+        false,
+        &revision,
+        None,
+        &library,
+        &adapter,
+        |texture_id| {
+            exact_owner_calls.set(exact_owner_calls.get() + 1);
+            Ok(Some(format!("owner::{}", texture_id)))
+        },
+        |_state, _face, _maps| {
+            exact_generic_calls.set(exact_generic_calls.get() + 1);
+            Err("exact owner bindings must bypass the generic Dirt fallback".to_owned())
+        },
+    )
+    .expect("exact owner material mappings must feed the existing mesh material-key pipeline");
+    assert!(exact_owner_calls.get() >= 1);
+    assert_eq!(exact_generic_calls.get(), 0);
+    assert!(!exact_output.meshes.is_empty());
+    assert!(
+        exact_output.meshes.iter().all(|(_, key, _)| key.starts_with("owner::")),
+        "every source material batch must use its exact owner material key"
+    );
+
+    let ambiguous_calls = std::cell::Cell::new(0usize);
+    let ambiguous = match build_voxel_region_products_with_source_models(
+        &region,
+        &catalogue.registry,
+        DVec3::ZERO,
+        None,
+        false,
+        &revision,
+        None,
+        &library,
+        &adapter,
+        |_texture_id| {
+            ambiguous_calls.set(ambiguous_calls.get() + 1);
+            Err("ambiguous owner PBR bindings".to_owned())
+        },
+        |_state, _face, _maps| {
+            panic!("ambiguous owner mappings must not fall back to Dirt")
+        },
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("ambiguous owner PBR bindings must fail closed"),
+    };
+    assert!(ambiguous.contains("ambiguous owner PBR bindings"));
+    assert!(ambiguous_calls.get() >= 1);
 }
+
 
 fn pinned_source_model_fixture() -> (LoadedBlockCatalogue, MinecraftBlockModelLibrary) {
     let config = runtime_config();
