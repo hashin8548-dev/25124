@@ -667,6 +667,22 @@ impl Default for BlockInteractions {
     }
 }
 
+/// State-selected collision, selection, occlusion and support geometry.
+/// A variant is selected by its most-specific matching property predicate; no match falls
+/// back to the block's base capabilities.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockStateShapeVariant {
+    pub when: BTreeMap<String, String>,
+    pub collision: CollisionShape,
+    pub selection: SelectionShape,
+    pub occlusion: FaceOcclusion,
+    /// Selects per-state collision/render/support geometry such as slab half or double.
+    #[serde(default)]
+    pub state_shape_variants: Vec<BlockStateShapeVariant>,
+    pub support_faces: BlockSupportFaces,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockCapabilities {
@@ -715,6 +731,7 @@ impl BlockCapabilities {
             collision: CollisionShape::FullCube,
             selection: SelectionShape::SameAsCollision,
             occlusion: FaceOcclusion::full_cube(),
+            state_shape_variants: Vec::new(),
             support_faces: BlockSupportFaces::full_cube(),
             position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
@@ -743,6 +760,7 @@ impl BlockCapabilities {
             collision: CollisionShape::None,
             selection: SelectionShape::None,
             occlusion: FaceOcclusion::default(),
+            state_shape_variants: Vec::new(),
             support_faces: BlockSupportFaces::default(),
             position_offset: BlockPositionOffset::None,
             physical: PhysicalProperties::default(),
@@ -759,6 +777,58 @@ impl BlockCapabilities {
             behavior: BlockBehaviorHandler::Static,
             persistence: BlockPersistenceProperties::default(),
         }
+    }
+
+    fn state_shape_for_state<'a>(&'a self, state: &BlockStateKey) -> Option<&'a BlockStateShapeVariant> {
+        self.state_shape_variants
+            .iter()
+            .filter(|variant| variant.when.iter().all(|(name, value)| state.property(name) == Some(value.as_str())))
+            .max_by_key(|variant| variant.when.len())
+    }
+
+    pub fn collision_for_state<'a>(&'a self, state: &BlockStateKey) -> &'a CollisionShape {
+        self.state_shape_for_state(state).map_or(&self.collision, |variant| &variant.collision)
+    }
+
+    pub fn selection_for_state<'a>(&'a self, state: &BlockStateKey) -> &'a SelectionShape {
+        self.state_shape_for_state(state).map_or(&self.selection, |variant| &variant.selection)
+    }
+
+    pub fn occlusion_for_state<'a>(&'a self, state: &BlockStateKey) -> &'a FaceOcclusion {
+        self.state_shape_for_state(state).map_or(&self.occlusion, |variant| &variant.occlusion)
+    }
+
+    pub fn support_faces_for_state<'a>(&'a self, state: &BlockStateKey) -> &'a BlockSupportFaces {
+        self.state_shape_for_state(state).map_or(&self.support_faces, |variant| &variant.support_faces)
+    }
+
+    pub fn validate_state_shape_variants(
+        &self,
+        properties: &BTreeMap<String, StatePropertyDefinition>,
+        block_id: &NamespacedId,
+    ) -> Result<(), String> {
+        let mut predicates = BTreeSet::new();
+        for (index, variant) in self.state_shape_variants.iter().enumerate() {
+            if variant.when.is_empty() {
+                return Err(format!("{block_id} state-shape variant {index} must have a non-empty selector"));
+            }
+            if !predicates.insert(serde_json::to_string(&variant.when).map_err(|error| error.to_string())?) {
+                return Err(format!("{block_id} repeats a state-shape selector"));
+            }
+            for (name, value) in &variant.when {
+                let property = properties.get(name).ok_or_else(|| {
+                    format!("{block_id} state-shape variant {index} references undeclared property '{name}'")
+                })?;
+                if !property.allowed_values.contains(value) {
+                    return Err(format!(
+                        "{block_id} state-shape variant {index} uses unsupported {name}='{value}'"
+                    ));
+                }
+            }
+            variant.collision.validate()?;
+            variant.selection.validate()?;
+        }
+        Ok(())
     }
 
     pub fn model_for_state<'a>(&'a self, state: &BlockStateKey) -> &'a BlockModel {
@@ -1004,6 +1074,7 @@ impl BlockStateDefinition {
             }
         }
         self.capabilities.validate()?;
+        self.capabilities.validate_state_shape_variants(&self.properties, &self.block_id)?;
         self.capabilities.support.validate(&self.properties)?;
         if self.capabilities.waterloggable && !self.properties.contains_key("waterlogged") {
             return Err(format!(
@@ -1199,7 +1270,7 @@ impl BlockStateRegistry {
 
         let hides_face = neighbor_definition
             .capabilities
-            .occlusion
+            .occlusion_for_state(&neighbor)
             .occludes(face.opposite())
             && neighbor_definition.capabilities.render_class == RenderClass::Opaque;
         Ok(match model.culling {
