@@ -26,13 +26,18 @@ use crate::{
         BlockCapabilities, BlockModel, BlockModelVariant, BlockPosition, BlockStateDefinition,
         BlockStateKey, BlockStateRegistry, CatalogueLoadContext, CollisionShape,
         CollisionShapeTable, DimensionBounds, FaceCullingRule, FaceOcclusion, LoadedBlockCatalogue,
-        MappingStatus, MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry,
-        NamespacedId, SelectionShape, SourceBlockStateVariant, StatePropertyDefinition, VoxelChunk,
-        VoxelChunkRegion, VoxelWorldOwner, load_block_catalogue, minecraft_model_material_key,
+        MappingStatus, MinecraftBlockModelLibrary, MinecraftBlockStateAssetCatalog,
+        MinecraftModelAssetCatalog, ModelGeometry, NamespacedId, SelectionShape,
+        SourceBlockStateVariant, SourceBlockstateGeometryAdapter, StatePropertyDefinition,
+        VoxelChunk, VoxelChunkRegion, VoxelWorldOwner, load_block_catalogue,
+        load_placeable_block_catalogue, minecraft_model_material_key,
     },
 };
 
-use super::voxel_mesh::build_voxel_region_products_with_models;
+use super::voxel_mesh::{
+    build_voxel_region_products_with_models,
+    build_voxel_region_products_with_source_models,
+};
 
 struct SourcePlacement {
     block_id: NamespacedId,
@@ -2090,4 +2095,124 @@ fn c48_parsed_source_owner_pbr_products_install_through_voxelterrain_lifecycle()
         assert!(entry.material_handle.is_none(), "{id}");
         assert!(entry.collision_shape_id.is_none(), "{id}");
     }
+}
+
+
+/// Full-catalogue render-only integration: source geometry is permitted for an unresolved
+/// canonical identity, but source texture IDs never become owner material bindings. The
+/// adjacent Oak Logs also prove source cullface hints do not become target occlusion rules.
+#[test]
+fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_quads() {
+    let config = runtime_config();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let catalogue_source =
+        fs::read_to_string(config.paths.data_dir.join("voxel_block_catalogue.json"))
+            .expect("canonical block catalogue must exist");
+    let catalogue = load_placeable_block_catalogue(
+        &catalogue_source,
+        CatalogueLoadContext {
+            project_root: config.paths.project_root.clone(),
+            data_root: config.paths.data_dir.clone(),
+            project_materials: &config.blocks,
+            assets_root: &config.paths.assets_dir,
+        },
+    )
+    .expect("generic placement catalogue must load without changing source status");
+    let library = MinecraftBlockModelLibrary::load_implementation_manifest(
+        &root.join("target/voxel-catalogue-reference/voxel_block_implementation_manifest.json"),
+    )
+    .expect("the CI workflow must generate the exact pinned 1.19.2 model closure manifest");
+    let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
+        .expect("all 995 canonical identities must have explicit source-geometry descriptors");
+
+    let oak_log = NamespacedId::parse("minecraft:oak_log").unwrap();
+    let descriptor = adapter
+        .descriptor(&oak_log)
+        .expect("Oak Log must have a canonical source descriptor");
+    assert_eq!(descriptor.mapping_status, MappingStatus::Unresolved);
+    assert!(descriptor.source_render_geometry_ready());
+    assert!(descriptor.resource_path.is_some());
+    assert!(descriptor.blockstate_sha256.is_some());
+    assert!(catalogue.registry.definition(&oak_log).is_some());
+
+    let bounds = DimensionBounds::new(-64, 320).expect("valid Minecraft dimension bounds");
+    let mut chunks = (0..8)
+        .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+        .collect::<Vec<_>>();
+    let positions = [
+        BlockPosition { x: 1, y: 32, z: 1 },
+        BlockPosition { x: 2, y: 32, z: 1 },
+    ];
+    for position in positions {
+        chunks[0]
+            .set_block_state_registered(
+                position,
+                BlockStateKey::simple("minecraft:oak_log").unwrap(),
+                &catalogue.registry,
+            )
+            .expect("generic placeability must remain functional for unresolved Oak Log");
+    }
+    let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks)
+        .expect("the source-chunk region must be valid");
+    let shape_table = CollisionShapeTable::from_registry(&catalogue.registry)
+        .expect("the placeable registry shape table must remain internally consistent");
+    let owner = VoxelWorldOwner::new_with_edit_ledger_revision(
+        "c95-unresolved-source-model-render",
+        1,
+        region.clone(),
+        catalogue.registry.clone(),
+        shape_table,
+        BTreeSet::new(),
+        BlockPosition { x: 0, y: 0, z: 0 },
+        0,
+    )
+    .expect("the disposable owner must publish one coherent epoch");
+    let epoch = owner.read_epoch().expect("the owner epoch must be readable");
+    let revision = voxel_product_owner_revision(epoch.as_ref(), DVec3::ZERO)
+        .expect("render products must bind to the captured owner epoch");
+
+    let owner_material_calls = std::cell::Cell::new(0usize);
+    let generic_material_calls = std::cell::Cell::new(0usize);
+    let output = build_voxel_region_products_with_source_models(
+        &region,
+        &catalogue.registry,
+        DVec3::ZERO,
+        None,
+        false,
+        &revision,
+        None,
+        &library,
+        &adapter,
+        |_texture_id| {
+            owner_material_calls.set(owner_material_calls.get() + 1);
+            Err("unresolved source textures must never request owner PBR bindings".to_owned())
+        },
+        |_state, _face, maps| {
+            assert_eq!(
+                maps.albedo.as_deref(),
+                Some("builtin://unresolved-voxel-block"),
+                "every source batch must use the existing generic placement sentinel"
+            );
+            assert!(maps.normal.is_none());
+            assert!(maps.specular.is_none());
+            generic_material_calls.set(generic_material_calls.get() + 1);
+            Ok("dirt".to_owned())
+        },
+    )
+    .expect("the production revision-aware VoxelTerrain mesher must emit the render-only model");
+
+    assert_eq!(owner_material_calls.get(), 0);
+    assert_eq!(generic_material_calls.get(), 2);
+    assert_eq!(output.block_count, 2);
+    assert_eq!(output.visible_face_count, 12, "both adjacent cubes retain all six source faces");
+    assert!(output.collider_shapes.is_empty());
+    assert_eq!(output.meshes.len(), 1, "all model batches reuse one existing Dirt material key");
+    assert_eq!(output.meshes[0].0, [0, 0]);
+    assert_eq!(output.meshes[0].1, "dirt");
+    let Some(VertexAttributeValues::Float32x3(vertices)) =
+        output.meshes[0].2.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("the source geometry mesh must contain Float32x3 positions");
+    };
+    assert_eq!(vertices.len(), 48, "12 source quads must remain unculled by neighbor hints");
 }

@@ -293,7 +293,8 @@ pub(super) fn build_voxel_region_products(
 }
 
 /// Revision-aware production entry point with the pinned vanilla blockstate/model library.
-/// Source textures are accepted only through exact project-owned PBR albedo bindings.
+/// Admitted source textures require exact project-owned PBR bindings; unresolved render-only
+/// geometry reuses the existing generic Dirt sentinel and never resolves source texture IDs.
 pub(super) fn build_voxel_region_products_with_source_models(
     region: &VoxelChunkRegion,
     registry: &BlockStateRegistry,
@@ -508,23 +509,48 @@ fn build_voxel_region_internal(
                     ));
                 }
 
-                // Source model geometry is preferred only for an already admitted identity.
-                // It remains separate from collision, selection, occlusion and physics.
+                // Admitted source models keep the exact project-owner material route.
+                // Unresolved rows may use only source geometry with complete pins and supported
+                // quad semantics; their source texture IDs remain provenance, never material keys.
                 if let Some(source_models) = source_models
                     && let Some(descriptor) = source_models.adapter.descriptor(&canonical.block_id)
-                    && matches!(descriptor.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly)
+                    && (matches!(descriptor.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly)
+                        || (descriptor.mapping_status == MappingStatus::Unresolved
+                            && descriptor.source_render_geometry_ready()))
                 {
+                    let render_only_unresolved = descriptor.mapping_status == MappingStatus::Unresolved;
                     if descriptor.canonical_source != PINNED_VANILLA_BLOCKSTATE_SOURCE {
                         return Err(format!(
-                            "admitted source geometry for '{}' is not bound to the pinned vanilla 1.19.2 partition",
+                            "source geometry for '{}' is not bound to the pinned vanilla 1.19.2 partition",
                             canonical.block_id
                         ));
                     }
+                    let unresolved_material = if render_only_unresolved {
+                        // Reuse the existing generic placement sentinel. The terrain material
+                        // resolver maps it to the single already-owned Dirt PBR handle.
+                        let fallback_maps = FaceTextureMaps {
+                            albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+                            ..FaceTextureMaps::default()
+                        };
+                        let material = material_key(state, BlockFace::Up, &fallback_maps)?;
+                        if material.trim().is_empty() {
+                            return Err(format!(
+                                "generic unresolved material resolver returned an empty key for '{}'",
+                                canonical.block_id
+                            ));
+                        }
+                        Some(material)
+                    } else {
+                        None
+                    };
                     let resolved_models = source_models.adapter.resolve_source_geometry(
                         state, position, source_models.library
                     )?;
                     for resolved in resolved_models {
-                        if !resolved.unsupported_constructs.is_empty() {
+                        // The unresolved lane's descriptor has already inspected every root
+                        // model and parent pin for tintindex/shade=false and unsupported geometry.
+                        // Preserve the admitted path's stricter legacy diagnostic unchanged.
+                        if !render_only_unresolved && !resolved.unsupported_constructs.is_empty() {
                             return Err(format!(
                                 "source model '{}' for '{}' uses unsupported render constructs: {:?}",
                                 resolved.application.model_id,
@@ -541,34 +567,44 @@ fn build_voxel_region_internal(
                             block_model_rotation(transform)
                         };
                         for batch in &resolved.material_batches {
-                            let material = match source_materials.get(&batch.albedo_texture) {
-                                Some(material) => material.clone(),
-                                None => {
-                                    let material = (source_models.owner_material_key)(&batch.albedo_texture)?;
-                                    if material.trim().is_empty() {
-                                        return Err(format!(
-                                            "owner PBR resolver returned an empty key for '{}'",
-                                            batch.albedo_texture
-                                        ));
+                            let material = if let Some(material) = &unresolved_material {
+                                material.clone()
+                            } else {
+                                match source_materials.get(&batch.albedo_texture) {
+                                    Some(material) => material.clone(),
+                                    None => {
+                                        let material = (source_models.owner_material_key)(&batch.albedo_texture)?;
+                                        if material.trim().is_empty() {
+                                            return Err(format!(
+                                                "owner PBR resolver returned an empty key for '{}'",
+                                                batch.albedo_texture
+                                            ));
+                                        }
+                                        source_materials.insert(batch.albedo_texture.clone(), material.clone());
+                                        material
                                     }
-                                    source_materials.insert(batch.albedo_texture.clone(), material.clone());
-                                    material
                                 }
                             };
                             for quad in &batch.quads {
-                                if let Some(tint_index) = quad.tint_index {
-                                    return Err(format!(
-                                        "source model '{}' for '{}' requires unsupported tint index {tint_index}",
-                                        resolved.application.model_id, canonical.block_id
-                                    ));
+                                if !render_only_unresolved {
+                                    if let Some(tint_index) = quad.tint_index {
+                                        return Err(format!(
+                                            "source model '{}' for '{}' requires unsupported tint index {tint_index}",
+                                            resolved.application.model_id, canonical.block_id
+                                        ));
+                                    }
+                                    if !quad.shade {
+                                        return Err(format!(
+                                            "source model '{}' for '{}' requires unsupported shade=false lighting",
+                                            resolved.application.model_id, canonical.block_id
+                                        ));
+                                    }
                                 }
-                                if !quad.shade {
-                                    return Err(format!(
-                                        "source model '{}' for '{}' requires unsupported shade=false lighting",
-                                        resolved.application.model_id, canonical.block_id
-                                    ));
-                                }
-                                if let Some(cullface) = quad.cullface
+                                // Unresolved source cullface metadata is not target occlusion
+                                // evidence. Keep all quads; the admitted path retains its existing
+                                // canonical-neighbor culling behavior.
+                                if !render_only_unresolved
+                                    && let Some(cullface) = quad.cullface
                                     && minecraft_quad_touches_cullface_boundary(quad, cullface)
                                 {
                                     let local_face = block_face_from_minecraft(cullface);
@@ -621,8 +657,8 @@ fn build_voxel_region_internal(
                             }
                         }
                     }
-                    // An admitted source blockstate, including an intentionally empty one, is
-                    // authoritative; never silently fall back to a guessed project model.
+                    // A source blockstate is authoritative when admitted; an unresolved source
+                    // model is a render-only override. Neither path affects capability builders.
                     continue;
                 }
 
@@ -950,7 +986,7 @@ pub(super) fn build_catalogue_source_block_meshes(
     let descriptor = adapter.descriptor(&state.block_id).ok_or_else(|| {
         format!("'{}' is outside the source model geometry index", state.block_id)
     })?;
-    if !descriptor.closure_complete {
+    if !descriptor.model_indexed || !descriptor.closure_complete || !descriptor.blockers.is_empty() {
         return Err(format!(
             "source geometry for '{}' is blocked: {}",
             state.block_id,
@@ -960,9 +996,15 @@ pub(super) fn build_catalogue_source_block_meshes(
     let blockstate = library.blockstate(&descriptor.block_id).ok_or_else(|| {
         format!("pinned source model library lost blockstate '{}'", descriptor.block_id)
     })?;
-    if blockstate.sha256 != descriptor.blockstate_sha256 {
+    if descriptor.blockstate_sha256.as_deref() != Some(blockstate.sha256.as_str()) {
         return Err(format!(
             "source blockstate '{}' changed after geometry adapter construction",
+            descriptor.block_id
+        ));
+    }
+    if descriptor.resource_path.as_deref() != Some(blockstate.resource_path.as_str()) {
+        return Err(format!(
+            "source blockstate '{}' resource path changed after geometry adapter construction",
             descriptor.block_id
         ));
     }
