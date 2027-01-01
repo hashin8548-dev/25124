@@ -29,6 +29,7 @@ mod render_acceptance;
 mod render_preview;
 mod static_adapter;
 mod source_geometry_adapter;
+mod bigglobe_source_adapter;
 mod state_adapters;
 mod section;
 mod snapshot;
@@ -163,6 +164,10 @@ pub use state_adapters::{
 pub use source_geometry_adapter::{
     SourceBlockstateGeometryAdapter, SourceBlockstateGeometryCoverage,
     SourceBlockstateGeometryDescriptor,
+};
+pub use bigglobe_source_adapter::{
+    BigGlobeBlockstateAssetPin, BigGlobeSourceAdapter, BigGlobeSourceAdapterCoverage,
+    BigGlobeSourceIdentityDescriptor,
 };
 pub use section::{SECTION_VOLUME, VoxelSection};
 pub use snapshot::{

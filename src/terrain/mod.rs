@@ -35,7 +35,7 @@ use crate::{
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
         MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
         RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape,
-        StaticBlockAdapter, BooleanStateInteractionAdapter, SourceBlockstateGeometryAdapter, WaterloggedBlockAdapter, UnitBox,
+        StaticBlockAdapter, BooleanStateInteractionAdapter, BigGlobeSourceAdapter, SourceBlockstateGeometryAdapter, WaterloggedBlockAdapter, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
         minecraft_model_material_key, raycast_blocks,
@@ -1448,6 +1448,9 @@ struct MinecraftBlockStateAssetRuntime {
     /// State-domain checked source geometry descriptors for the pinned 911 blockstate cohort.
     source_geometry_adapter: Option<Arc<SourceBlockstateGeometryAdapter>>,
     source_geometry_adapter_error: Option<String>,
+    /// Separate Big Globe 3.12.0 registry/state evidence; not a vanilla model-index fallback.
+    bigglobe_source_adapter: Option<Arc<BigGlobeSourceAdapter>>,
+    bigglobe_source_adapter_error: Option<String>,
     /// Canonical source-static descriptors; separate from runtime registry admission.
     static_adapter: Option<Arc<StaticBlockAdapter>>,
     static_adapter_error: Option<String>,
@@ -2786,6 +2789,28 @@ fn load_minecraft_source_blockstates(
         runtime.error = Some(message);
         return;
     };
+
+    match BigGlobeSourceAdapter::from_catalogue(catalogue) {
+        Ok(adapter) => {
+            let coverage = adapter.coverage();
+            info!(
+                "[VOXEL BIG GLOBE SOURCE ADAPTER] identities={}, verified_registry_bindings={}, blockstate_assets={}, missing_assets={}, complete_state_contracts={}, reviewed_behavior_contracts={}, runtime_ready={}; admission_effect=none",
+                coverage.identities,
+                coverage.verified_registry_bindings,
+                coverage.blockstate_asset_pins,
+                coverage.missing_blockstate_assets,
+                coverage.complete_state_contracts,
+                coverage.reviewed_behavior_contracts,
+                coverage.runtime_ready,
+            );
+            runtime.bigglobe_source_adapter = Some(Arc::new(adapter));
+        }
+        Err(error) => {
+            let message = format!("Big Globe source adapter failed to build: {error}");
+            warn!("{message}; Big Globe admission remains unchanged");
+            runtime.bigglobe_source_adapter_error = Some(message);
+        }
+    }
 
     match BooleanStateInteractionAdapter::from_registry(&catalogue.registry) {
         Ok(adapter) => {
