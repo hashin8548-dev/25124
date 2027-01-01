@@ -119,6 +119,24 @@ jobs:
           test -s target/voxel-catalogue-reference/vanilla-block-classes-full.json
           test -s target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json
 
+      - name: Acquire and report vanilla behavior source inputs
+        run: |
+          set -euo pipefail
+          node scripts/vanilla_behavior_source_inputs.mjs "$GITHUB_WORKSPACE" \
+            --allow-upstream-sidecar \
+            --report target/voxel-catalogue-reference/vanilla-behavior-source-inputs-report.json
+          test -s target/voxel-catalogue-reference/vanilla-behavior-source-inputs-report.json
+
+      - name: Upload vanilla behavior source-input report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vanilla-behavior-source-inputs-${{ github.sha }}
+          path: target/voxel-catalogue-reference/vanilla-behavior-source-inputs-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+          compression-level: 0
+
       - name: Upload pinned Minecraft class audit candidate
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
