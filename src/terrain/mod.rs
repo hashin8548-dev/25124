@@ -35,7 +35,7 @@ use crate::{
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
         MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
         RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape,
-        StaticBlockAdapter, UnitBox,
+        StaticBlockAdapter, BooleanStateInteractionAdapter, WaterloggedBlockAdapter, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
         minecraft_model_material_key, raycast_blocks,
@@ -1448,6 +1448,8 @@ struct MinecraftBlockStateAssetRuntime {
     /// Canonical source-static descriptors; separate from runtime registry admission.
     static_adapter: Option<Arc<StaticBlockAdapter>>,
     static_adapter_error: Option<String>,
+    boolean_interaction_adapter: Option<Arc<BooleanStateInteractionAdapter>>,
+    waterlogged_adapter: Option<Arc<WaterloggedBlockAdapter>>,
     error: Option<String>,
 }
 
@@ -2760,6 +2762,30 @@ fn load_minecraft_source_blockstates(
         runtime.error = Some(message);
         return;
     };
+
+    match BooleanStateInteractionAdapter::from_registry(&catalogue.registry) {
+        Ok(adapter) => {
+            let coverage = adapter.coverage();
+            info!(
+                "[VOXEL BOOLEAN STATE ADAPTER] block_identities={}, boolean_properties={}; owner_transaction=atomic",
+                coverage.block_identities,
+                coverage.boolean_properties,
+            );
+            runtime.boolean_interaction_adapter = Some(Arc::new(adapter));
+        }
+        Err(error) => warn!("[VOXEL BOOLEAN STATE ADAPTER] {error}"),
+    }
+    match WaterloggedBlockAdapter::from_registry(&catalogue.registry) {
+        Ok(adapter) => {
+            let coverage = adapter.coverage();
+            info!(
+                "[VOXEL WATERLOGGED ADAPTER] block_identities={}; fill_drain=owner_transactional",
+                coverage.block_identities,
+            );
+            runtime.waterlogged_adapter = Some(Arc::new(adapter));
+        }
+        Err(error) => warn!("[VOXEL WATERLOGGED ADAPTER] {error}"),
+    }
 
     match StaticBlockAdapter::from_catalogue(catalogue, runtime.model_library.as_deref()) {
         Ok(adapter) => {
