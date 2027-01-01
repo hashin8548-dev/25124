@@ -61,7 +61,7 @@ pub use block::{
 pub use catalogue::{
     CatalogueEntry, CatalogueLoadContext, LoadedBlockCatalogue, MappingStatus, ShapeDefinition,
     SourceBehaviorClassification, SourceBehaviorEvidence, TargetBlockSemanticsEvidence,
-    VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION, load_block_catalogue,
+    VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION, load_block_catalogue, load_placeable_block_catalogue,
 };
 pub use chunk::{
     BlockPosition, ChunkAddress, DimensionBounds, SECTION_EDGE, SOURCE_CHUNK_EDGE,
