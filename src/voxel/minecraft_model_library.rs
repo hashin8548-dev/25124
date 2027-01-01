@@ -121,7 +121,7 @@ impl MinecraftSourceBlockstateSelector {
         match self {
             Self::Variant { when } => when
                 .iter()
-                .all(|(name, value)| properties.get(name) == Some(value)),
+                .all(|(name, values)| properties.get(name).is_some_and(|value| values.contains(value))),
             Self::Multipart { when, .. } => when.matches(properties),
         }
     }
