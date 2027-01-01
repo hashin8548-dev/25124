@@ -351,7 +351,7 @@ impl SourceBlockUseAdapter {
             ..SourceBlockUseAdapterCoverage::default()
         };
         for descriptor in self.descriptors.values() {
-            match descriptor.kind {
+            match &descriptor.kind {
                 SourceBlockUseKind::PairedBoolean { .. } => coverage.paired_door_identities += 1,
                 SourceBlockUseKind::SingleBoolean { .. }
                     if descriptor.source_class_name == "net.minecraft.block.FenceGateBlock" =>
