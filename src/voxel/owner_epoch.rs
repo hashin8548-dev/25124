@@ -1716,7 +1716,7 @@ impl VoxelWorldOwner {
         let mut seen_positions = BTreeSet::new();
         let mut previous_position = None;
         let mut staged_chunks = BTreeMap::<[i64; 2], VoxelChunk>::new();
-        let mut touched_chunks = BTreeSet::<[i64; 2]>::new();
+        let mut changed_state_chunks = BTreeSet::<[i64; 2]>::new();
         let mut proposals = Vec::with_capacity(writes.len());
         let mut initial_volume = [0_u64; 3];
         let mut final_volume = [0_u64; 3];
@@ -1802,6 +1802,14 @@ impl VoxelWorldOwner {
                 .registry
                 .canonicalize(&write.next_block_state)
                 .map_err(|error| format!("fluid replacement block state is invalid: {error}"))?;
+            if write.expected_fluid.as_ref().is_some_and(|expected| expected.value.source)
+                && write.next_fluid.as_ref() != write.expected_fluid.as_ref()
+            {
+                return Err(format!(
+                    "infinite source fluid cannot be removed, debited or reconfigured at {:?}",
+                    write.position
+                ));
+            }
             if let Some(record) = &write.next_fluid {
                 record.validate()?;
                 let record_state = next
@@ -1811,6 +1819,14 @@ impl VoxelWorldOwner {
                 if record_state != next_state || record.block_state != next_state {
                     return Err(format!(
                         "next fluid sidecar at {:?} is not pinned to its exact canonical replacement state",
+                        write.position
+                    ));
+                }
+                if write.expected_fluid.as_ref().is_some_and(|expected| {
+                    expected.value.kind != record.value.kind
+                }) {
+                    return Err(format!(
+                        "fluid kind conversion is disabled at {:?}",
                         write.position
                     ));
                 }
@@ -1840,9 +1856,9 @@ impl VoxelWorldOwner {
                 continue;
             }
             sidecar_changed |= write.expected_fluid != write.next_fluid;
-            touched_chunks.insert(source_chunk_coord);
 
             if current_state != next_state {
+                changed_state_chunks.insert(source_chunk_coord);
                 let chunk = staged_chunks.entry(source_chunk_coord).or_insert_with(|| {
                     next.region
                         .source_chunk(source_chunk_coord)
@@ -1922,7 +1938,7 @@ impl VoxelWorldOwner {
         Self::validate_epoch(&next)?;
         validate_fluid_ledger_for_epoch(&next, &staged_fluid_ledger)?;
 
-        let changed_chunk_revisions = touched_chunks
+        let changed_chunk_revisions = changed_state_chunks
             .iter()
             .map(|coord| {
                 let chunk = next
@@ -1971,9 +1987,11 @@ impl VoxelWorldOwner {
                 previous_fluid,
                 fluid,
                 source_chunk_coord,
-                chunk_revision: *changed_chunk_revisions
-                    .get(&source_chunk_coord)
-                    .expect("every fluid write has one touched source chunk"),
+                chunk_revision: next
+                    .region
+                    .source_chunk(source_chunk_coord)
+                    .expect("every fluid write remains in an owned source chunk")
+                    .chunk_revision(),
                 edit_ledger_revision: write_edit_revision,
                 fluid_ledger_revision: write_fluid_revision,
             });

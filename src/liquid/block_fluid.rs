@@ -1765,6 +1765,67 @@ mod tests {
         assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &[writes[0].clone()]).is_err());
     }
 
+
+    #[test]
+    fn owner_fluid_commit_rejects_source_debit_even_when_an_unrelated_credit_balances_volume() {
+        let (owner, mut edit_ledger, _fluid_ledger, positions, mut writes) =
+            owner_fluid_fixture(Default::default());
+        let source_record = crate::voxel::VoxelFluidRecord {
+            block_state: state("test:water"),
+            value: crate::voxel::VoxelFluidValue {
+                kind: FluidKind::Water,
+                level: 3,
+                source: true,
+            },
+        };
+        let mut fluid_ledger = crate::voxel::VoxelFluidLedger::default();
+        fluid_ledger.restore_world_if_absent(
+            "world-fluid-test",
+            1,
+            [(positions[0], source_record.clone())],
+        ).unwrap();
+        writes[0].expected_fluid = Some(source_record);
+
+        let before = owner.read_epoch().unwrap();
+        let error = commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).unwrap_err();
+        assert!(error.contains("infinite source fluid cannot be removed"));
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(after.region().get_block_state(positions[0]).unwrap(), Some(state("test:water")));
+        assert_eq!(fluid_ledger.get("world-fluid-test", positions[0]), writes[0].expected_fluid.as_ref());
+        assert_eq!(fluid_ledger.revision_for_world("world-fluid-test"), 1);
+        assert_eq!(edit_ledger.revision_for_world("world-fluid-test"), 0);
+    }
+
+    #[test]
+    fn sidecar_only_fluid_writes_do_not_publish_unchanged_chunk_revisions() {
+        let (owner, mut edit_ledger, mut fluid_ledger, positions, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[0].next_block_state = state("test:water");
+        writes[0].next_fluid = Some(crate::voxel::VoxelFluidRecord {
+            block_state: state("test:water"),
+            value: crate::voxel::VoxelFluidValue {
+                kind: FluidKind::Water,
+                level: 2,
+                source: false,
+            },
+        });
+        writes[1].next_fluid.as_mut().unwrap().value.level = 1;
+
+        let before = owner.read_epoch().unwrap();
+        let receipt = commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).unwrap();
+        assert_eq!(receipt.edit_ledger_revision, 1);
+        assert_eq!(receipt.fluid_ledger_revision, 3);
+        assert_eq!(receipt.chunk_event_sequences.len(), 1);
+        assert_eq!(receipt.chunk_event_sequences[0].0, [1, 0]);
+        assert_eq!(receipt.writes[0].source_chunk_coord, [0, 0]);
+        assert_eq!(receipt.writes[0].chunk_revision, 0);
+        assert_eq!(receipt.writes[1].source_chunk_coord, [1, 0]);
+        assert_eq!(receipt.writes[1].chunk_revision, 1);
+        assert_eq!(receipt.epoch.event_feed_sequence(), before.event_feed_sequence() + 1);
+        owner.validate_fluid_ledger(&fluid_ledger).unwrap();
+    }
+
     #[test]
     fn owner_fluid_sidecar_invariant_rejects_a_record_pinned_to_another_state() {
         use crate::voxel::{
