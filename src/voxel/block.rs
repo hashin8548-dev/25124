@@ -466,7 +466,7 @@ impl BlockPositionOffset {
 }
 
 /// Minecraft 1.19.2 AbstractBlock.getRenderingSeed / Mth.getSeed(BlockPos).
-pub pub(crate) fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
+pub fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
     let seed = (position.x.wrapping_mul(3_129_871))
         ^ (position.z.wrapping_mul(116_129_781))
         ^ i64::from(position.y);
