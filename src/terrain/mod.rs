@@ -2355,6 +2355,53 @@ fn resolve_model_owner_pbr_material_key(
     }
 }
 
+/// Resolve a pinned vanilla model texture to a project-owned PBR material by exact asset path.
+/// This is deliberately global: shared vanilla textures may legitimately be backed by one
+/// owner-authored project material. A path that is absent or maps to multiple owner slots blocks.
+fn resolve_source_preview_owner_pbr_material_key(
+    texture_id: &NamespacedId,
+    config: &RuntimeConfig,
+) -> Result<String, String> {
+    if texture_id.namespace() != "minecraft" {
+        return Err(format!(
+            "source texture '{texture_id}' is outside the pinned Minecraft owner-art namespace"
+        ));
+    }
+    let asset_path = format!("textures/{}.png", texture_id.path());
+    let mut matches = Vec::new();
+
+    for (material_key, definition) in &config.blocks.blocks {
+        let face_matches = definition
+            .textures
+            .face_variants
+            .iter()
+            .filter(|(_, variant)| variant.albedo == asset_path)
+            .map(|(face, _)| format!("{material_key}::{face}"))
+            .collect::<Vec<_>>();
+
+        if !face_matches.is_empty() {
+            // Face variants take precedence over the base map for the same material, matching
+            // the established Oak Log side/top binding rule.
+            matches.extend(face_matches);
+        } else if definition.textures.albedo == asset_path {
+            matches.push(material_key.clone());
+        }
+    }
+
+    matches.sort();
+    matches.dedup();
+    match matches.as_slice() {
+        [owner_key] => Ok(owner_key.clone()),
+        [] => Err(format!(
+            "no configured project PBR albedo has the exact source asset path '{asset_path}'"
+        )),
+        _ => Err(format!(
+            "source asset path '{asset_path}' has ambiguous owner PBR bindings: {}",
+            matches.join(", ")
+        )),
+    }
+}
+
 fn custom_model_alpha_contract(
     block_id: &NamespacedId,
     render_class: RenderClass,
@@ -3495,11 +3542,92 @@ fn resolve_voxel_material_key(
 
 #[cfg(test)]
 mod voxel_material_resolver_tests {
-    use super::resolve_voxel_material_key;
+    use super::{
+        resolve_source_preview_owner_pbr_material_key, resolve_voxel_material_key,
+    };
     use crate::{
         config::RuntimeConfig,
         voxel::{BlockFace, BlockStateKey, FaceTextureMaps},
     };
+
+    fn project_runtime_config() -> RuntimeConfig {
+        let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        RuntimeConfig::load(
+            project_root.join("data"),
+            project_root.join("assets"),
+            project_root
+                .join("worlds")
+                .join("voxel-overworld-25124")
+                .join("world.json"),
+        )
+        .expect("project runtime config must load for source owner-material mapping")
+    }
+
+    #[test]
+    fn source_preview_material_mapping_uses_exact_project_asset_paths_and_face_slots() {
+        let config = project_runtime_config();
+        assert_eq!(
+            resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+                &config,
+            )
+            .unwrap(),
+            "dirt"
+        );
+        assert_eq!(
+            resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/oak_log").unwrap(),
+                &config,
+            )
+            .unwrap(),
+            "oak_log::side"
+        );
+        assert_eq!(
+            resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/oak_log_top").unwrap(),
+                &config,
+            )
+            .unwrap(),
+            "oak_log::top"
+        );
+    }
+
+    #[test]
+    fn source_preview_material_mapping_rejects_missing_non_minecraft_and_ambiguous_paths() {
+        let mut config = project_runtime_config();
+        assert!(
+            resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/not_a_project_texture").unwrap(),
+                &config,
+            )
+            .unwrap_err()
+            .contains("no configured project PBR albedo")
+        );
+        assert!(
+            resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("bigglobe:block/dirt").unwrap(),
+                &config,
+            )
+            .unwrap_err()
+            .contains("outside the pinned Minecraft owner-art namespace")
+        );
+
+        config
+            .blocks
+            .blocks
+            .get_mut("bedrock")
+            .expect("Bedrock owner material must be present")
+            .textures
+            .albedo = "textures/block/dirt.png".to_owned();
+        let ambiguous = resolve_source_preview_owner_pbr_material_key(
+            &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+            &config,
+        )
+        .unwrap_err();
+        assert!(ambiguous.contains("ambiguous owner PBR bindings"));
+        assert!(ambiguous.contains("bedrock"));
+        assert!(ambiguous.contains("dirt"));
+    }
 
     #[test]
     fn procedural_alpha_materials_allow_only_missing_authored_albedo() {
