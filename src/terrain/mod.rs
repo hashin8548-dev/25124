@@ -2710,7 +2710,7 @@ fn load_voxel_block_catalogue(
                 counts[index] += 1;
             }
             info!(
-                "Loaded voxel catalogue '{}' schema v{}: available={}, local_only={}, unresolved={}, incompatible={}, unsupported={}; registered semantic states={}",
+                "Loaded voxel catalogue '{}' schema v{}: available={}, local_only={}, unresolved={}, incompatible={}, unsupported={}; registered states (including placement fallbacks)={}",
                 catalogue.catalogue_id,
                 crate::voxel::VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION,
                 counts[0],
@@ -2969,7 +2969,7 @@ fn load_minecraft_source_blockstates(
         }
         Err(error) => {
             let message = format!("pinned Minecraft source blockstate load failed: {error}");
-            warn!("{message}; source candidates remain unresolved and unregistered");
+            warn!("{message}; source model candidates remain unresolved; generic placement fallbacks remain available");
             runtime.error = Some(message);
         }
     }
@@ -8211,12 +8211,18 @@ mod voxel_hotbar_tests {
     }
 
     #[test]
-    fn hotbar_only_contains_available_placeable_opaque_registered_blocks() {
+    fn hotbar_contains_registered_placeable_blocks_independent_of_status_and_render_class() {
         let mut registry = BlockStateRegistry::new();
 
         registry
             .register(BlockStateDefinition::full_cube("test:stone").unwrap())
             .unwrap();
+
+        for block_id in ["test:local_only", "test:unresolved"] {
+            registry
+                .register(BlockStateDefinition::full_cube(block_id).unwrap())
+                .unwrap();
+        }
 
         let mut unplaceable = BlockStateDefinition::full_cube("test:unplaceable").unwrap();
         unplaceable.capabilities.interactions.placeable = false;
@@ -8236,8 +8242,16 @@ mod voxel_hotbar_tests {
 
         let slots = build_voxel_hotbar_slots(&entries, &registry);
 
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots[0].block_id.to_string(), "test:stone");
+        assert_eq!(slots.len(), 4);
+        assert_eq!(
+            slots.iter().map(|state| state.block_id.to_string()).collect::<Vec<_>>(),
+            [
+                "test:stone",
+                "test:local_only",
+                "test:unresolved",
+                "test:glass",
+            ]
+        );
     }
 
     #[test]

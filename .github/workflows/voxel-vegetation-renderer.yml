@@ -221,7 +221,7 @@ jobs:
       - name: Test canonical support-aware voxel surface sampling
         run: cargo test --locked --profile ci --jobs 2 voxel_surface
 
-      - name: Test unresolved FlowerBlock candidate supplement stays unregistered
+      - name: Test unresolved FlowerBlock source behavior stays separate from placement fallback
         run: cargo test --locked --profile ci --jobs 2 unresolved_flower_supplement_loads_source_backed_descriptors_without_registration
 
       - name: Test PlantSupport distinguishes attached-face and floor predicates

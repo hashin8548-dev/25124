@@ -706,6 +706,10 @@ pub fn load_block_catalogue(
         if block_id != air_id && registry.definition(&block_id).is_none() {
             let source_definition = entry.definition.as_ref().filter(|definition| {
                 definition.capabilities.interactions.placeable
+                    && matches!(
+                        &definition.capabilities.behavior,
+                        BlockBehaviorHandler::Static
+                    )
                     && entry.material_handle.is_some()
                     && behavior_registry.registerable_definition(&block_id).is_some()
             });
@@ -2285,9 +2289,12 @@ mod tests {
             definition.capabilities.state_shape_variants.is_empty(),
             "class-family metadata must not invent collision/selection/occlusion/support variants"
         );
+        let granite = NamespacedId::parse("minecraft:granite").unwrap();
         assert!(
-            loaded.registry.definition(&NamespacedId::parse("minecraft:granite").unwrap()).is_none(),
-            "local-only fixture must stay outside the canonical runtime registry"
+            loaded.registry.definition(&granite).is_some_and(|definition| {
+                definition.capabilities.interactions.placeable
+            }),
+            "local-only source status remains unchanged while its placeability is registered"
         );
     }
 
@@ -3968,9 +3975,36 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(loaded.registry.definitions().count(), 1);
+        assert_eq!(
+            loaded.registry.definitions().count(),
+            995,
+            "the runtime registry contains Air plus all 994 placeable catalogue identities"
+        );
+        let air = NamespacedId::parse("minecraft:air").unwrap();
+        assert!(
+            loaded.registry.definition(&air).is_some_and(|definition| {
+                !definition.capabilities.interactions.placeable
+            }),
+            "Air remains the empty-state sentinel"
+        );
+        for entry in &loaded.ordered_entries {
+            if entry.block_id == "minecraft:air" {
+                continue;
+            }
+            let id = NamespacedId::parse(&entry.block_id).unwrap();
+            let definition = loaded.registry.definition(&id).unwrap_or_else(|| {
+                panic!("{} must have a registered placement definition", entry.block_id)
+            });
+            assert!(
+                definition.capabilities.interactions.placeable,
+                "{} must be placeable regardless of source mapping status",
+                entry.block_id
+            );
+        }
         let granite = NamespacedId::parse("minecraft:granite").unwrap();
-        assert!(loaded.registry.definition(&granite).is_none());
+        assert!(loaded.registry.definition(&granite).is_some_and(|definition| {
+            definition.capabilities.interactions.placeable
+        }));
         for block in [
             "minecraft:bedrock",
             "minecraft:dirt",
@@ -3979,8 +4013,10 @@ mod tests {
         ] {
             let id = NamespacedId::parse(block).unwrap();
             assert!(
-                loaded.registry.definition(&id).is_none(),
-                "{id} remains catalogue-unresolved until rendered-output acceptance"
+                loaded.registry.definition(&id).is_some_and(|definition| {
+                    definition.capabilities.interactions.placeable
+                }),
+                "{id} remains source-unresolved but receives a placeability definition"
             );
             let entry = loaded
                 .ordered_entries
@@ -4067,7 +4103,7 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_flower_supplement_loads_source_backed_descriptors_without_registration() {
+    fn unresolved_flower_supplement_keeps_source_behavior_separate_from_placeability() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let (materials, assets) = project_context();
         let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
@@ -4162,9 +4198,20 @@ mod tests {
                     support: expected_support.clone(),
                 }
             );
-            assert!(
-                loaded.registry.definition(&id).is_none(),
-                "{block_id} must not be admitted to canonical runtime state"
+            let placement_definition = loaded
+                .registry
+                .definition(&id)
+                .expect("unresolved flower receives a placement-only runtime definition");
+            assert!(placement_definition.capabilities.interactions.placeable);
+            assert_eq!(
+                placement_definition.capabilities.behavior,
+                BlockBehaviorHandler::Unclassified,
+                "source PlantSupport behavior must not be runtime-admitted by the placement fallback"
+            );
+            assert_eq!(
+                placement_definition.capabilities.model.geometry,
+                ModelGeometry::FullCube,
+                "the placement fallback is explicit generic geometry, not an unapproved source silhouette"
             );
             let registered_behavior = loaded
                 .behavior_registry
@@ -4227,7 +4274,7 @@ mod tests {
             assets_root: &assets,
         };
         let loaded = load_block_catalogue(&valid_document(), context.clone()).unwrap();
-        assert_eq!(loaded.registry.definitions().count(), 1); // Air only; local-only is unavailable.
+        assert_eq!(loaded.registry.definitions().count(), 2); // Air plus placement-enabled Granite.
         assert_eq!(loaded.behavior_registry.definitions().count(), 1);
         assert!(
             loaded
@@ -4737,7 +4784,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_ordering_and_local_only_status_prevent_unverified_registration() {
+    fn stable_ordering_and_local_only_status_keep_placement_registration_deterministic() {
         let (materials, assets) = project_context();
         let isolated_data = IsolatedCatalogueDataRoot::new();
         let context = CatalogueLoadContext {
@@ -4778,12 +4825,12 @@ mod tests {
             .map(|entry| entry.block_id.to_string())
             .collect::<Vec<_>>();
         assert_eq!(ids, ["minecraft:dirt", "minecraft:granite"]);
-        assert_eq!(loaded.registry.definitions().count(), 1);
+        assert_eq!(loaded.registry.definitions().count(), 3); // Air, Dirt and Granite.
         assert!(
             loaded
                 .registry
                 .canonicalize(&crate::voxel::BlockStateKey::simple("minecraft:dirt").unwrap())
-                .is_err()
+                .is_ok()
         );
     }
 }
