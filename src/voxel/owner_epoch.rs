@@ -517,76 +517,43 @@ impl VoxelWorldOwner {
         })
     }
 
-    /// Applies the shared waterlogging adapter to any registered block whose source-backed
-    /// descriptor declares waterloggable=true and an explicit boolean waterlogged property.
-    /// The target token, block state, chunk revision, owner epoch and session overlay are
-    /// validated/committed under the same owner publication lock as ordinary placement.
-    pub fn interact_waterlogged_target_with_ledger(
+    /// Applies a property-state transition to the exact block selected by a current ray hit.
+    /// Block identity is immutable; the registered state schema validates every replacement
+    /// property. This is the common owner/ledger commit boundary for stateful block adapters.
+    pub fn update_target_state_with_ledger(
         &self,
         target: &BlockRayHit,
-        interaction: VoxelWaterlogInteraction,
+        state: BlockStateKey,
         ledger: &mut VoxelEditLedger,
     ) -> Result<VoxelEditCommitResult, String> {
         self.commit_edit(ledger, |next| {
             validate_interaction_target(next, target)?;
+            let state = next
+                .registry
+                .canonicalize(&state)
+                .map_err(|error| format!("replacement block state is invalid: {error}"))?;
+            if state.block_id != target.state.block_id {
+                return Err(format!(
+                    "target-state update cannot replace block identity {} with {}",
+                    target.state.block_id, state.block_id
+                ));
+            }
+            if state == target.state {
+                return Err(format!(
+                    "target-state update for {} contains no property changes",
+                    state.block_id
+                ));
+            }
+
             let coord = target.source_chunk_coord;
             let mut chunk = next.region.source_chunk(coord).cloned().ok_or_else(|| {
                 format!("voxel target chunk {coord:?} is outside the owner region")
             })?;
-            let definition = next
-                .registry
-                .definition(&target.state.block_id)
-                .ok_or_else(|| {
-                    format!(
-                        "voxel target block {} is no longer registered",
-                        target.state.block_id
-                    )
-                })?;
-            if !definition.capabilities.waterloggable {
-                return Err(format!(
-                    "block {} does not declare waterloggable capability",
-                    target.state.block_id
-                ));
-            }
-            let property = definition.properties.get("waterlogged").ok_or_else(|| {
-                format!(
-                    "waterloggable block {} has no waterlogged state property",
-                    target.state.block_id
-                )
-            })?;
-            if property.allowed_values != BTreeSet::from(["false".to_owned(), "true".to_owned()]) {
-                return Err(format!(
-                    "waterlogged property for {} must be the explicit boolean domain",
-                    target.state.block_id
-                ));
-            }
-
-            let current_value = target.state.property("waterlogged").ok_or_else(|| {
-                format!(
-                    "current state for {} is missing waterlogged",
-                    target.state.block_id
-                )
-            })?;
-            let next_value = match interaction {
-                VoxelWaterlogInteraction::Fill => "true",
-                VoxelWaterlogInteraction::Drain => "false",
-            };
-            if current_value == next_value {
-                return Err(format!(
-                    "block {} is already waterlogged={next_value}",
-                    target.state.block_id
-                ));
-            }
-
-            let mut properties = target.state.properties.clone();
-            properties.insert("waterlogged".to_owned(), next_value.to_owned());
-            let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
-            let state = next.registry.canonicalize(&state)?;
             chunk
                 .set_block_state_registered(target.position, state.clone(), &next.registry)
                 .map_err(|error| {
                     format!(
-                        "could not update waterlogged state at {:?}: {error}",
+                        "could not update voxel block state at {:?}: {error}",
                         target.position
                     )
                 })?;
@@ -601,6 +568,69 @@ impl VoxelWorldOwner {
                 revision,
             ))
         })
+    }
+
+    /// Applies the shared waterlogging adapter to any registered block whose source-backed
+    /// descriptor declares waterloggable=true and an explicit boolean waterlogged property.
+    /// The target token, block state, chunk revision, owner epoch and session overlay are
+    /// validated/committed under the same owner publication lock as ordinary placement.
+    pub fn interact_waterlogged_target_with_ledger(
+        &self,
+        target: &BlockRayHit,
+        interaction: VoxelWaterlogInteraction,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelEditCommitResult, String> {
+        let epoch = self.read_epoch()?;
+        validate_interaction_target(&epoch, target)?;
+        let definition = epoch
+            .registry
+            .definition(&target.state.block_id)
+            .ok_or_else(|| {
+                format!(
+                    "voxel target block {} is no longer registered",
+                    target.state.block_id
+                )
+            })?;
+        if !definition.capabilities.waterloggable {
+            return Err(format!(
+                "block {} does not declare waterloggable capability",
+                target.state.block_id
+            ));
+        }
+        let property = definition.properties.get("waterlogged").ok_or_else(|| {
+            format!(
+                "waterloggable block {} has no waterlogged state property",
+                target.state.block_id
+            )
+        })?;
+        if property.allowed_values != BTreeSet::from(["false".to_owned(), "true".to_owned()]) {
+            return Err(format!(
+                "waterlogged property for {} must be the explicit boolean domain",
+                target.state.block_id
+            ));
+        }
+
+        let current_value = target.state.property("waterlogged").ok_or_else(|| {
+            format!(
+                "current state for {} is missing waterlogged",
+                target.state.block_id
+            )
+        })?;
+        let next_value = match interaction {
+            VoxelWaterlogInteraction::Fill => "true",
+            VoxelWaterlogInteraction::Drain => "false",
+        };
+        if current_value == next_value {
+            return Err(format!(
+                "block {} is already waterlogged={next_value}",
+                target.state.block_id
+            ));
+        }
+
+        let mut properties = target.state.properties.clone();
+        properties.insert("waterlogged".to_owned(), next_value.to_owned());
+        let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
+        self.update_target_state_with_ledger(target, state, ledger)
     }
 
     /// Test-only compatibility surface for pre-transaction interaction fixtures.
