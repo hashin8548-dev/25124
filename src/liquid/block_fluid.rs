@@ -1,0 +1,997 @@
+//! Deterministic CPU reference for settled, block-space fluid transitions.
+//!
+//! This is separate from the PBF particle owner. It consumes a revision-tagged view of
+//! canonical block states and explicit state encodings supplied by a voxel registry adapter.
+//! It produces a sorted intent only; it never mutates a voxel owner, edit ledger, terrain
+//! stream, or GPU particle queue.
+//!
+//! These are target-runtime rules, not Minecraft parity. Exact game flow, source regeneration,
+//! displacement and waterlogging must be supplied by source-backed profiles. Missing cells are
+//! unavailable, never implicit air.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::voxel::{BlockPosition, BlockStateKey, FluidKind};
+
+pub const MAX_FLUID_CELLS_PER_STEP: usize = 16_384;
+pub const MAX_FLUID_DONORS_PER_STEP: usize = 4_096;
+pub const MAX_FLUID_WRITES_PER_STEP: usize = 8_192;
+pub const MAX_FLUID_PROFILE_STATES: usize = 256;
+
+/// Exact canonical voxel epoch used to derive a fluid intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidWorldEpochToken {
+    pub world_id: String,
+    pub world_revision: u64,
+    pub owner_epoch_sequence: u64,
+    pub shape_table_revision: u64,
+    pub event_feed_sequence: u64,
+    pub edit_ledger_revision: u64,
+}
+
+/// One explicitly declared canonical block state for a fluid amount/source pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidStateMapping {
+    pub level: u8,
+    pub source: bool,
+    pub state: BlockStateKey,
+}
+
+/// Reversible mapping between settled fluid data and canonical fluid-block states.
+///
+/// Every non-source level and one source state at max_level must be explicitly encoded.
+/// No property name, level convention, source convention, or dry block identity is inferred.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidBlockStateMap {
+    pub kind: FluidKind,
+    pub max_level: u8,
+    pub dry_state: BlockStateKey,
+    pub states: Vec<FluidStateMapping>,
+}
+
+impl FluidBlockStateMap {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_level == 0 {
+            return Err("fluid block profile max_level must be non-zero".to_owned());
+        }
+        if self.states.is_empty() || self.states.len() > MAX_FLUID_PROFILE_STATES {
+            return Err(format!(
+                "fluid block profile must contain 1..={MAX_FLUID_PROFILE_STATES} state mappings"
+            ));
+        }
+        require_canonical_state(&self.dry_state, "fluid profile dry state")?;
+
+        let mut seen_codes = BTreeSet::new();
+        let mut seen_states = BTreeSet::new();
+        let mut non_source_levels = BTreeSet::new();
+        let mut source_count = 0usize;
+        for mapping in &self.states {
+            if mapping.level == 0 || mapping.level > self.max_level {
+                return Err(format!(
+                    "fluid profile state level {} is outside 1..={}",
+                    mapping.level, self.max_level
+                ));
+            }
+            if mapping.source && mapping.level != self.max_level {
+                return Err("source fluid state must use max_level".to_owned());
+            }
+            if !seen_codes.insert((mapping.level, mapping.source)) {
+                return Err(format!(
+                    "fluid profile repeats state mapping ({}, source={})",
+                    mapping.level, mapping.source
+                ));
+            }
+            require_canonical_state(&mapping.state, "fluid profile state")?;
+            if !seen_states.insert(mapping.state.clone()) {
+                return Err("fluid profile state encodings must be reversible".to_owned());
+            }
+            if mapping.state == self.dry_state {
+                return Err("fluid state encoding must differ from its dry state".to_owned());
+            }
+            if mapping.source {
+                source_count += 1;
+            } else {
+                non_source_levels.insert(mapping.level);
+            }
+        }
+
+        if source_count != 1 {
+            return Err("fluid profile must encode exactly one source state".to_owned());
+        }
+        if non_source_levels.len() != usize::from(self.max_level)
+            || (1..=self.max_level).any(|level| !non_source_levels.contains(&level))
+        {
+            return Err("fluid profile must encode every non-source level".to_owned());
+        }
+        if !seen_codes.contains(&(self.max_level, true)) {
+            return Err("fluid profile is missing its source state encoding".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn state_for(&self, fluid: &SettledFluidCell) -> Option<&BlockStateKey> {
+        if fluid.kind != self.kind || fluid.level == 0 || fluid.level > self.max_level {
+            return None;
+        }
+        self.states
+            .iter()
+            .find(|mapping| mapping.level == fluid.level && mapping.source == fluid.source)
+            .map(|mapping| &mapping.state)
+    }
+}
+
+/// Settled block-space fluid state. It is not a PBF particle or a GPU buffer index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettledFluidCell {
+    pub kind: FluidKind,
+    pub level: u8,
+    pub source: bool,
+}
+
+/// Explicit behavior available at one canonical voxel cell.
+///
+/// State keys are provided by a source-backed registry adapter. Replaceable does not infer Air
+/// or a fluid block ID; Waterloggable receives exact dry/wet states; Sink consumes only its
+/// declared kind. An omitted sample is an unavailable streaming boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FluidCellSurface {
+    Replaceable {
+        fluids: Vec<FluidBlockStateMap>,
+    },
+    Fluid {
+        mapping: FluidBlockStateMap,
+    },
+    Waterloggable {
+        accepted_kind: FluidKind,
+        capacity: u8,
+        dry_state: BlockStateKey,
+        wet_state: BlockStateKey,
+    },
+    Sink {
+        accepted_kind: FluidKind,
+    },
+    Solid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidCellSnapshot {
+    pub position: BlockPosition,
+    pub block_state: BlockStateKey,
+    pub fluid: Option<SettledFluidCell>,
+    pub surface: FluidCellSurface,
+}
+
+/// Immutable input to one fixed fluid step. Include every loaded cell that may receive fluid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidWorldSnapshot {
+    pub token: FluidWorldEpochToken,
+    pub tick: u64,
+    pub cells: Vec<FluidCellSnapshot>,
+}
+
+/// Bounded target flow policy, not a source-game default.
+///
+/// Downward transfer is preferred. Otherwise at most one horizontal neighbor receives fluid;
+/// candidates are ordered by lowest current fill, then absolute XYZ position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FluidStepRules {
+    pub max_processed_cells: usize,
+    pub max_horizontal_transfer: u8,
+}
+
+impl Default for FluidStepRules {
+    fn default() -> Self {
+        Self {
+            max_processed_cells: 512,
+            max_horizontal_transfer: 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidBlockStateWrite {
+    pub position: BlockPosition,
+    pub expected_state: BlockStateKey,
+    pub next_state: BlockStateKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidCellStateWrite {
+    pub position: BlockPosition,
+    pub expected: Option<SettledFluidCell>,
+    pub next: Option<SettledFluidCell>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FluidStepAccounting {
+    pub initial_volume: u64,
+    pub final_volume: u64,
+    pub source_generated: u64,
+    pub sink_consumed: u64,
+    pub transferred_volume: u64,
+    pub processed_donors: usize,
+    pub fluid_cell_writes: usize,
+    pub block_state_writes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidStepPlan {
+    pub token: FluidWorldEpochToken,
+    pub tick: u64,
+    pub block_state_writes: Vec<FluidBlockStateWrite>,
+    pub fluid_cell_writes: Vec<FluidCellStateWrite>,
+    pub accounting: FluidStepAccounting,
+}
+
+impl FluidStepPlan {
+    pub fn is_noop(&self) -> bool {
+        self.block_state_writes.is_empty() && self.fluid_cell_writes.is_empty()
+    }
+
+    /// Recheck immediately before owner commit. Any older voxel/ledger epoch is stale.
+    pub fn validate_current_epoch(&self, current: &FluidWorldEpochToken) -> Result<(), String> {
+        if &self.token != current {
+            return Err(format!(
+                "stale fluid step {}: captured world '{}' revision {} owner epoch {} ledger {}, current world '{}' revision {} owner epoch {} ledger {}",
+                self.tick,
+                self.token.world_id,
+                self.token.world_revision,
+                self.token.owner_epoch_sequence,
+                self.token.edit_ledger_revision,
+                current.world_id,
+                current.world_revision,
+                current.owner_epoch_sequence,
+                current.edit_ledger_revision
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MutableFluidCell {
+    original_block_state: BlockStateKey,
+    block_state: BlockStateKey,
+    original_fluid: Option<SettledFluidCell>,
+    fluid: Option<SettledFluidCell>,
+    surface: FluidCellSurface,
+}
+
+type PositionKey = (i64, i32, i64);
+
+fn position_key(position: BlockPosition) -> PositionKey {
+    (position.x, position.y, position.z)
+}
+
+fn position_from_key(key: PositionKey) -> BlockPosition {
+    BlockPosition { x: key.0, y: key.1, z: key.2 }
+}
+
+fn require_canonical_state(state: &BlockStateKey, label: &str) -> Result<(), String> {
+    if state.canonicalized()? != *state {
+        return Err(format!("{label} is not a canonical block state"));
+    }
+    Ok(())
+}
+
+fn validate_cell(cell: &FluidCellSnapshot) -> Result<(), String> {
+    require_canonical_state(&cell.block_state, "fluid snapshot block state")?;
+    match (&cell.surface, cell.fluid) {
+        (FluidCellSurface::Replaceable { fluids }, None) => {
+            if fluids.is_empty() {
+                return Err("replaceable fluid cell has no explicit fluid profiles".to_owned());
+            }
+            let mut kinds = Vec::new();
+            for mapping in fluids {
+                mapping.validate()?;
+                if mapping.dry_state != cell.block_state {
+                    return Err("replaceable fluid profile dry state differs from canonical cell state".to_owned());
+                }
+                if kinds.contains(&mapping.kind) {
+                    return Err("replaceable fluid cell repeats a fluid kind profile".to_owned());
+                }
+                kinds.push(mapping.kind);
+            }
+        }
+        (FluidCellSurface::Fluid { mapping }, Some(fluid)) => {
+            mapping.validate()?;
+            if mapping.kind != fluid.kind || mapping.state_for(&fluid) != Some(&cell.block_state) {
+                return Err("canonical fluid block state does not match its settled-fluid codec".to_owned());
+            }
+        }
+        (
+            FluidCellSurface::Waterloggable { accepted_kind, capacity, dry_state, wet_state },
+            fluid,
+        ) => {
+            if *capacity == 0 {
+                return Err("waterloggable fluid capacity must be non-zero".to_owned());
+            }
+            require_canonical_state(dry_state, "waterloggable dry state")?;
+            require_canonical_state(wet_state, "waterloggable wet state")?;
+            if dry_state == wet_state {
+                return Err("waterloggable dry and wet states must differ".to_owned());
+            }
+            match fluid {
+                Some(fluid)
+                    if fluid.kind == *accepted_kind
+                        && !fluid.source
+                        && fluid.level > 0
+                        && fluid.level <= *capacity
+                        && cell.block_state == *wet_state => {}
+                None if cell.block_state == *dry_state => {}
+                _ => return Err("waterlogged canonical state and settled-fluid state disagree".to_owned()),
+            }
+        }
+        (FluidCellSurface::Sink { .. } | FluidCellSurface::Solid, None) => {}
+        _ => return Err("fluid snapshot cell has an incompatible surface/fluid combination".to_owned()),
+    }
+
+    if let Some(fluid) = cell.fluid {
+        if fluid.level == 0 {
+            return Err("settled fluid level must be non-zero".to_owned());
+        }
+        if let FluidCellSurface::Fluid { mapping } = &cell.surface {
+            if fluid.level > mapping.max_level || (fluid.source && fluid.level != mapping.max_level) {
+                return Err("settled fluid level/source flag is outside its explicit profile".to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn mapping_for_kind(fluids: &[FluidBlockStateMap], kind: FluidKind) -> Option<&FluidBlockStateMap> {
+    fluids.iter().find(|mapping| mapping.kind == kind)
+}
+
+fn surface_fill(cell: &MutableFluidCell, kind: FluidKind) -> u8 {
+    match &cell.surface {
+        FluidCellSurface::Replaceable { fluids } => {
+            if cell.fluid.is_some() { return 0; }
+            mapping_for_kind(fluids, kind).map_or(0, |mapping| mapping.max_level)
+        }
+        FluidCellSurface::Fluid { mapping } => {
+            let Some(fluid) = cell.fluid else { return 0 };
+            if mapping.kind != kind || fluid.kind != kind || fluid.source { return 0; }
+            mapping.max_level.saturating_sub(fluid.level)
+        }
+        FluidCellSurface::Waterloggable { accepted_kind, capacity, .. } => {
+            if *accepted_kind != kind { return 0; }
+            match cell.fluid {
+                Some(fluid) if fluid.kind == kind && !fluid.source => capacity.saturating_sub(fluid.level),
+                None => *capacity,
+                _ => 0,
+            }
+        }
+        FluidCellSurface::Sink { accepted_kind } => {
+            if *accepted_kind == kind { u8::MAX } else { 0 }
+        }
+        FluidCellSurface::Solid => 0,
+    }
+}
+
+fn target_fill_level(cell: &MutableFluidCell) -> u8 {
+    cell.fluid.map_or(0, |fluid| fluid.level)
+}
+
+fn max_source_level(cell: &MutableFluidCell) -> Option<u8> {
+    if !cell.fluid.is_some_and(|fluid| fluid.source) { return None; }
+    match &cell.surface {
+        FluidCellSurface::Fluid { mapping } => Some(mapping.max_level),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct MutableAccounting {
+    source_generated: u64,
+    sink_consumed: u64,
+    transferred_volume: u64,
+    processed_donors: usize,
+}
+
+fn add_volume(target: &mut u64, value: u8, label: &str) -> Result<(), String> {
+    *target = target.checked_add(u64::from(value))
+        .ok_or_else(|| format!("fluid {label} counter overflowed"))?;
+    Ok(())
+}
+
+fn try_transfer(
+    cells: &mut BTreeMap<PositionKey, MutableFluidCell>,
+    source_key: PositionKey,
+    target_key: PositionKey,
+    requested: u8,
+    donor_budget: u8,
+    accounting: &mut MutableAccounting,
+) -> Result<u8, String> {
+    if source_key == target_key || requested == 0 || donor_budget == 0 { return Ok(0); }
+    let Some(source_before) = cells.get(&source_key).cloned() else { return Ok(0) };
+    let Some(target_before) = cells.get(&target_key).cloned() else {
+        // An omitted cell is an unavailable streaming boundary, not air.
+        return Ok(0);
+    };
+    let Some(donor) = source_before.fluid else { return Ok(0) };
+    let target_capacity = surface_fill(&target_before, donor.kind);
+    let accepted = requested.min(donor_budget).min(donor.level).min(target_capacity);
+    if accepted == 0 { return Ok(0); }
+
+    let mut source_after = source_before;
+    let mut target_after = target_before;
+    let mut generated = false;
+    let mut consumed = false;
+
+    match &target_after.surface {
+        FluidCellSurface::Sink { .. } => consumed = true,
+        FluidCellSurface::Replaceable { fluids } => {
+            let mapping = mapping_for_kind(fluids, donor.kind)
+                .ok_or_else(|| "fluid destination lost its explicit kind profile".to_owned())?;
+            let next = SettledFluidCell { kind: donor.kind, level: accepted, source: false };
+            target_after.block_state = mapping.state_for(&next)
+                .ok_or_else(|| "fluid destination profile omits the accepted level".to_owned())?.clone();
+            target_after.fluid = Some(next);
+        }
+        FluidCellSurface::Fluid { mapping } => {
+            let existing = target_after.fluid
+                .ok_or_else(|| "fluid destination has no settled-fluid state".to_owned())?;
+            let level = existing.level.checked_add(accepted)
+                .ok_or_else(|| "fluid destination level overflowed".to_owned())?;
+            let next = SettledFluidCell { kind: donor.kind, level, source: false };
+            target_after.block_state = mapping.state_for(&next)
+                .ok_or_else(|| "fluid destination profile omits the merged level".to_owned())?.clone();
+            target_after.fluid = Some(next);
+        }
+        FluidCellSurface::Waterloggable { wet_state, .. } => {
+            let existing_level = target_after.fluid.map_or(0, |fluid| fluid.level);
+            let level = existing_level.checked_add(accepted)
+                .ok_or_else(|| "waterlogged fluid level overflowed".to_owned())?;
+            target_after.block_state = wet_state.clone();
+            target_after.fluid = Some(SettledFluidCell { kind: donor.kind, level, source: false });
+        }
+        FluidCellSurface::Solid => return Err("fluid reducer attempted to enter a solid cell".to_owned()),
+    }
+
+    if donor.source {
+        // Explicit infinite sources account emitted volume rather than silently duplicating it.
+        generated = true;
+    } else {
+        let remaining = donor.level - accepted;
+        match &source_after.surface {
+            FluidCellSurface::Fluid { mapping } => {
+                if remaining == 0 {
+                    source_after.fluid = None;
+                    source_after.block_state = mapping.dry_state.clone();
+                } else {
+                    let next = SettledFluidCell { level: remaining, ..donor };
+                    source_after.block_state = mapping.state_for(&next)
+                        .ok_or_else(|| "fluid source profile omits its remaining level".to_owned())?.clone();
+                    source_after.fluid = Some(next);
+                }
+            }
+            FluidCellSurface::Waterloggable { dry_state, wet_state, .. } => {
+                if remaining == 0 {
+                    source_after.fluid = None;
+                    source_after.block_state = dry_state.clone();
+                } else {
+                    source_after.block_state = wet_state.clone();
+                    source_after.fluid = Some(SettledFluidCell { level: remaining, ..donor });
+                }
+            }
+            _ => return Err("settled fluid donor has no reversible state adapter".to_owned()),
+        }
+    }
+
+    if generated { add_volume(&mut accounting.source_generated, accepted, "source generation")?; }
+    if consumed { add_volume(&mut accounting.sink_consumed, accepted, "sink consumption")?; }
+    add_volume(&mut accounting.transferred_volume, accepted, "transferred volume")?;
+    cells.insert(source_key, source_after);
+    cells.insert(target_key, target_after);
+    Ok(accepted)
+}
+
+fn cell_volume(cells: &BTreeMap<PositionKey, MutableFluidCell>) -> Result<u64, String> {
+    cells.values().try_fold(0_u64, |sum, cell| {
+        sum.checked_add(cell.fluid.map_or(0, |fluid| u64::from(fluid.level)))
+            .ok_or_else(|| "fluid snapshot volume counter overflowed".to_owned())
+    })
+}
+
+/// Evaluate one bounded block-space fluid tick.
+///
+/// The reducer performs at most one transfer per selected donor: downward first, otherwise one
+/// lowest-fill horizontal neighbor. Sources generate accounted volume; sinks consume only their
+/// declared kind; waterloggable cells retain fluid while changing their explicit canonical state.
+pub fn plan_block_fluid_step(
+    snapshot: &FluidWorldSnapshot,
+    rules: FluidStepRules,
+) -> Result<FluidStepPlan, String> {
+    if snapshot.token.world_id.trim().is_empty() || snapshot.token.world_id.trim() != snapshot.token.world_id {
+        return Err("fluid step requires a canonical non-empty world ID".to_owned());
+    }
+    if snapshot.cells.len() > MAX_FLUID_CELLS_PER_STEP {
+        return Err(format!(
+            "fluid snapshot has {} cells; limit is {MAX_FLUID_CELLS_PER_STEP}",
+            snapshot.cells.len()
+        ));
+    }
+    if rules.max_processed_cells == 0
+        || rules.max_processed_cells > MAX_FLUID_DONORS_PER_STEP
+        || rules.max_horizontal_transfer == 0
+    {
+        return Err(format!(
+            "fluid step rules require 1..={MAX_FLUID_DONORS_PER_STEP} donors and non-zero horizontal transfer"
+        ));
+    }
+
+    let mut cells = BTreeMap::<PositionKey, MutableFluidCell>::new();
+    for sample in &snapshot.cells {
+        validate_cell(sample)?;
+        let key = position_key(sample.position);
+        let cell = MutableFluidCell {
+            original_block_state: sample.block_state.clone(),
+            block_state: sample.block_state.clone(),
+            original_fluid: sample.fluid,
+            fluid: sample.fluid,
+            surface: sample.surface.clone(),
+        };
+        if cells.insert(key, cell).is_some() {
+            return Err(format!("fluid snapshot repeats absolute cell {:?}", sample.position));
+        }
+    }
+
+    let initial_volume = cell_volume(&cells)?;
+    // Only cells fluid-bearing at snapshot time are donors this tick. Newly filled cells cannot
+    // cascade through additional cells until the next fixed step.
+    let donors = cells.iter().filter_map(|(key, cell)| {
+        let initial = cell.original_fluid?;
+        let budget = if initial.source { max_source_level(cell).unwrap_or(initial.level) } else { initial.level };
+        Some((*key, budget))
+    }).collect::<Vec<_>>();
+
+    let mut accounting = MutableAccounting::default();
+    for (source_key, donor_budget) in donors.into_iter().take(rules.max_processed_cells) {
+        accounting.processed_donors += 1;
+        let Some(donor) = cells.get(&source_key).and_then(|cell| cell.fluid) else { continue };
+
+        let mut moved = 0;
+        if let Some(below_y) = source_key.1.checked_sub(1) {
+            moved = try_transfer(
+                &mut cells,
+                source_key,
+                (source_key.0, below_y, source_key.2),
+                donor_budget,
+                donor_budget,
+                &mut accounting,
+            )?;
+        }
+        if moved > 0 { continue; }
+
+        let mut candidates = Vec::<(u8, PositionKey, bool)>::new();
+        for (dx, dz) in [(-1_i64, 0_i64), (1, 0), (0, -1), (0, 1)] {
+            let Some(x) = source_key.0.checked_add(dx) else { continue };
+            let Some(z) = source_key.2.checked_add(dz) else { continue };
+            let target_key = (x, source_key.1, z);
+            let Some(target) = cells.get(&target_key) else { continue };
+            if surface_fill(target, donor.kind) == 0 { continue; }
+            let sink = matches!(target.surface, FluidCellSurface::Sink { .. });
+            let target_level = target_fill_level(target);
+            if sink || target_level.saturating_add(1) < donor.level {
+                candidates.push((target_level, target_key, sink));
+            }
+        }
+        candidates.sort_by_key(|(level, key, _)| (*level, *key));
+        if let Some((target_level, target_key, sink)) = candidates.first().copied() {
+            let requested = if sink {
+                donor_budget
+            } else {
+                (donor.level.saturating_sub(target_level) / 2)
+                    .max(1)
+                    .min(rules.max_horizontal_transfer)
+            };
+            let _ = try_transfer(
+                &mut cells,
+                source_key,
+                target_key,
+                requested,
+                donor_budget,
+                &mut accounting,
+            )?;
+        }
+    }
+
+    let final_volume = cell_volume(&cells)?;
+    let expected_volume = initial_volume.checked_add(accounting.source_generated)
+        .ok_or_else(|| "fluid conservation expectation overflowed".to_owned())?;
+    let accounted_volume = final_volume.checked_add(accounting.sink_consumed)
+        .ok_or_else(|| "fluid conservation result overflowed".to_owned())?;
+    if expected_volume != accounted_volume {
+        return Err(format!(
+            "fluid volume accounting mismatch: initial {initial_volume} + generated {} != final {final_volume} + consumed {}",
+            accounting.source_generated, accounting.sink_consumed
+        ));
+    }
+
+    let mut block_state_writes = Vec::new();
+    let mut fluid_cell_writes = Vec::new();
+    for (key, cell) in &cells {
+        if cell.original_block_state != cell.block_state {
+            block_state_writes.push(FluidBlockStateWrite {
+                position: position_from_key(*key),
+                expected_state: cell.original_block_state.clone(),
+                next_state: cell.block_state.clone(),
+            });
+        }
+        if cell.original_fluid != cell.fluid {
+            fluid_cell_writes.push(FluidCellStateWrite {
+                position: position_from_key(*key),
+                expected: cell.original_fluid,
+                next: cell.fluid,
+            });
+        }
+    }
+    if block_state_writes.len() > MAX_FLUID_WRITES_PER_STEP
+        || fluid_cell_writes.len() > MAX_FLUID_WRITES_PER_STEP
+    {
+        return Err(format!("fluid step write set exceeds {MAX_FLUID_WRITES_PER_STEP} entries"));
+    }
+    let block_state_write_count = block_state_writes.len();
+    let fluid_cell_write_count = fluid_cell_writes.len();
+
+    Ok(FluidStepPlan {
+        token: snapshot.token.clone(),
+        tick: snapshot.tick,
+        block_state_writes,
+        fluid_cell_writes,
+        accounting: FluidStepAccounting {
+            initial_volume,
+            final_volume,
+            source_generated: accounting.source_generated,
+            sink_consumed: accounting.sink_consumed,
+            transferred_volume: accounting.transferred_volume,
+            processed_donors: accounting.processed_donors,
+            fluid_cell_writes: fluid_cell_write_count,
+            block_state_writes: block_state_write_count,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::NamespacedId;
+
+    fn pos(x: i64, y: i32, z: i64) -> BlockPosition { BlockPosition { x, y, z } }
+    fn state(id: &str) -> BlockStateKey { BlockStateKey::simple(id).unwrap() }
+
+    fn encoded_state(id: &str, level: u8, source: bool) -> BlockStateKey {
+        BlockStateKey::new(
+            NamespacedId::parse(id).unwrap(),
+            [
+                ("level".to_owned(), level.to_string()),
+                ("source".to_owned(), source.to_string()),
+            ],
+        ).unwrap()
+    }
+
+    fn profile(kind: FluidKind, id: &str, dry_state: BlockStateKey) -> FluidBlockStateMap {
+        let max_level = 8;
+        let mut states = (1..=max_level).map(|level| FluidStateMapping {
+            level,
+            source: false,
+            state: encoded_state(id, level, false),
+        }).collect::<Vec<_>>();
+        states.push(FluidStateMapping {
+            level: max_level,
+            source: true,
+            state: encoded_state(id, max_level, true),
+        });
+        FluidBlockStateMap { kind, max_level, dry_state, states }
+    }
+
+    fn token() -> FluidWorldEpochToken {
+        FluidWorldEpochToken {
+            world_id: "fluid-fixture".to_owned(),
+            world_revision: 3,
+            owner_epoch_sequence: 11,
+            shape_table_revision: 5,
+            event_feed_sequence: 29,
+            edit_ledger_revision: 17,
+        }
+    }
+
+    fn fluid_sample(position: BlockPosition, fluid: SettledFluidCell, mapping: FluidBlockStateMap) -> FluidCellSnapshot {
+        let block_state = mapping.state_for(&fluid).unwrap().clone();
+        FluidCellSnapshot {
+            position,
+            block_state,
+            fluid: Some(fluid),
+            surface: FluidCellSurface::Fluid { mapping },
+        }
+    }
+
+    fn replaceable_sample(position: BlockPosition, mapping: FluidBlockStateMap) -> FluidCellSnapshot {
+        let block_state = mapping.dry_state.clone();
+        FluidCellSnapshot {
+            position,
+            block_state,
+            fluid: None,
+            surface: FluidCellSurface::Replaceable { fluids: vec![mapping] },
+        }
+    }
+
+    fn snapshot(cells: Vec<FluidCellSnapshot>) -> FluidWorldSnapshot {
+        FluidWorldSnapshot { token: token(), tick: 42, cells }
+    }
+
+    #[test]
+    fn finite_fluid_falls_into_loaded_replaceable_cell_without_losing_volume() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(4, 8, -2),
+            SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            water.clone(),
+        );
+        let below = replaceable_sample(pos(4, 7, -2), water);
+        let plan = plan_block_fluid_step(&snapshot(vec![below, donor]), FluidStepRules::default()).unwrap();
+
+        assert_eq!(plan.accounting.initial_volume, 3);
+        assert_eq!(plan.accounting.final_volume, 3);
+        assert_eq!(plan.accounting.source_generated, 0);
+        assert_eq!(plan.accounting.sink_consumed, 0);
+        assert_eq!(plan.fluid_cell_writes.len(), 2);
+        assert_eq!(plan.block_state_writes.len(), 2);
+        assert_eq!(plan.fluid_cell_writes[0].position, pos(4, 7, -2));
+        assert_eq!(plan.fluid_cell_writes[0].next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 3, source: false }));
+        assert_eq!(plan.fluid_cell_writes[1].next, None);
+    }
+
+    #[test]
+    fn explicit_source_generates_accounted_volume_without_debiting_source_state() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let source = fluid_sample(
+            pos(0, 5, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: true },
+            water.clone(),
+        );
+        let below = replaceable_sample(pos(0, 4, 0), water);
+        let plan = plan_block_fluid_step(&snapshot(vec![source, below]), FluidStepRules::default()).unwrap();
+
+        assert_eq!(plan.accounting.initial_volume, 8);
+        assert_eq!(plan.accounting.final_volume, 16);
+        assert_eq!(plan.accounting.source_generated, 8);
+        assert_eq!(plan.accounting.sink_consumed, 0);
+        assert_eq!(
+            plan.fluid_cell_writes.iter().find(|write| write.position == pos(0, 5, 0)).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 8, source: true })
+        );
+    }
+
+    #[test]
+    fn sink_consumes_only_its_declared_kind_and_accounts_the_loss() {
+        let lava = profile(FluidKind::Lava, "minecraft:lava", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(2, 3, 2),
+            SettledFluidCell { kind: FluidKind::Lava, level: 5, source: false },
+            lava,
+        );
+        let sink = FluidCellSnapshot {
+            position: pos(2, 2, 2),
+            block_state: state("minecraft:drain"),
+            fluid: None,
+            surface: FluidCellSurface::Sink { accepted_kind: FluidKind::Lava },
+        };
+        let plan = plan_block_fluid_step(&snapshot(vec![sink, donor]), FluidStepRules::default()).unwrap();
+
+        assert_eq!(plan.accounting.initial_volume, 5);
+        assert_eq!(plan.accounting.final_volume, 0);
+        assert_eq!(plan.accounting.sink_consumed, 5);
+        assert_eq!(plan.accounting.source_generated, 0);
+        assert!(plan.fluid_cell_writes.iter().all(|write| write.next.is_none()));
+        assert_eq!(plan.block_state_writes[0].next_state, state("minecraft:air"));
+    }
+
+    #[test]
+    fn waterloggable_cell_retains_settled_fluid_and_changes_explicit_block_state() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(-3, 9, 6),
+            SettledFluidCell { kind: FluidKind::Water, level: 4, source: false },
+            water,
+        );
+        let dry = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_fence").unwrap(),
+            [("waterlogged".to_owned(), "false".to_owned())],
+        ).unwrap();
+        let wet = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_fence").unwrap(),
+            [("waterlogged".to_owned(), "true".to_owned())],
+        ).unwrap();
+        let receiver = FluidCellSnapshot {
+            position: pos(-3, 8, 6),
+            block_state: dry.clone(),
+            fluid: None,
+            surface: FluidCellSurface::Waterloggable {
+                accepted_kind: FluidKind::Water,
+                capacity: 8,
+                dry_state: dry,
+                wet_state: wet.clone(),
+            },
+        };
+        let plan = plan_block_fluid_step(&snapshot(vec![receiver, donor]), FluidStepRules::default()).unwrap();
+
+        assert_eq!(
+            plan.fluid_cell_writes.iter().find(|write| write.position == pos(-3, 8, 6)).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 4, source: false })
+        );
+        assert_eq!(
+            plan.block_state_writes.iter().find(|write| write.position == pos(-3, 8, 6)).unwrap().next_state,
+            wet
+        );
+        assert_eq!(plan.accounting.initial_volume, plan.accounting.final_volume);
+    }
+
+    #[test]
+    fn horizontal_flow_is_bounded_and_conserves_volume() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor_position = pos(0, 10, 0);
+        let donor = fluid_sample(
+            donor_position,
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: false },
+            water.clone(),
+        );
+        let floor = FluidCellSnapshot {
+            position: pos(0, 9, 0),
+            block_state: state("minecraft:stone"),
+            fluid: None,
+            surface: FluidCellSurface::Solid,
+        };
+        let east = replaceable_sample(pos(1, 10, 0), water);
+        let plan = plan_block_fluid_step(&snapshot(vec![east, floor, donor]), FluidStepRules::default()).unwrap();
+
+        assert_eq!(plan.accounting.transferred_volume, 1);
+        assert_eq!(
+            plan.fluid_cell_writes.iter().find(|write| write.position == donor_position).unwrap().next.unwrap().level,
+            7
+        );
+        assert_eq!(
+            plan.fluid_cell_writes.iter().find(|write| write.position == pos(1, 10, 0)).unwrap().next.unwrap().level,
+            1
+        );
+        assert_eq!(plan.accounting.initial_volume, plan.accounting.final_volume);
+    }
+
+    #[test]
+    fn missing_neighbor_is_unavailable_not_implicit_air() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(0, 0, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: true },
+            water,
+        );
+        let plan = plan_block_fluid_step(&snapshot(vec![donor]), FluidStepRules::default()).unwrap();
+        assert!(plan.is_noop());
+        assert_eq!(plan.accounting.initial_volume, plan.accounting.final_volume);
+        assert_eq!(plan.accounting.processed_donors, 1);
+    }
+
+    #[test]
+    fn input_order_does_not_change_sorted_plan_or_accounting() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(5, 2, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 6, source: false },
+            water.clone(),
+        );
+        let receiver = replaceable_sample(pos(5, 1, 0), water);
+        let wall = FluidCellSnapshot {
+            position: pos(5, 0, 0),
+            block_state: state("minecraft:stone"),
+            fluid: None,
+            surface: FluidCellSurface::Solid,
+        };
+        let forward = plan_block_fluid_step(
+            &snapshot(vec![donor.clone(), receiver.clone(), wall.clone()]),
+            FluidStepRules::default(),
+        ).unwrap();
+        let reverse = plan_block_fluid_step(
+            &snapshot(vec![wall, receiver, donor]),
+            FluidStepRules::default(),
+        ).unwrap();
+
+        assert_eq!(forward, reverse);
+        assert!(forward.block_state_writes.windows(2)
+            .all(|pair| position_key(pair[0].position) < position_key(pair[1].position)));
+        assert!(forward.fluid_cell_writes.windows(2)
+            .all(|pair| position_key(pair[0].position) < position_key(pair[1].position)));
+    }
+
+    #[test]
+    fn donor_budget_is_applied_in_absolute_position_order() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let left = fluid_sample(
+            pos(-1, 4, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+            water.clone(),
+        );
+        let right = fluid_sample(
+            pos(1, 4, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+            water.clone(),
+        );
+        let left_below = replaceable_sample(pos(-1, 3, 0), water.clone());
+        let right_below = replaceable_sample(pos(1, 3, 0), water);
+        let plan = plan_block_fluid_step(
+            &snapshot(vec![right, right_below, left_below, left]),
+            FluidStepRules { max_processed_cells: 1, max_horizontal_transfer: 1 },
+        ).unwrap();
+
+        assert_eq!(plan.accounting.processed_donors, 1);
+        assert_eq!(plan.fluid_cell_writes.len(), 2);
+        assert!(plan.fluid_cell_writes.iter().any(|write| write.position == pos(-1, 3, 0)));
+        assert!(!plan.fluid_cell_writes.iter().any(|write| write.position == pos(1, 3, 0)));
+    }
+
+    #[test]
+    fn stale_owner_or_ledger_epoch_rejects_plan_before_commit() {
+        let snapshot = snapshot(Vec::new());
+        let plan = plan_block_fluid_step(&snapshot, FluidStepRules::default()).unwrap();
+        let mut stale_owner = snapshot.token.clone();
+        stale_owner.owner_epoch_sequence += 1;
+        assert!(plan.validate_current_epoch(&stale_owner).is_err());
+        let mut stale_ledger = snapshot.token.clone();
+        stale_ledger.edit_ledger_revision += 1;
+        assert!(plan.validate_current_epoch(&stale_ledger).is_err());
+        assert!(plan.validate_current_epoch(&snapshot.token).is_ok());
+    }
+
+    #[test]
+    fn duplicate_cells_and_unreversible_profiles_are_rejected() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let cell = replaceable_sample(pos(0, 0, 0), water.clone());
+        assert!(plan_block_fluid_step(
+            &snapshot(vec![cell.clone(), cell]),
+            FluidStepRules::default()
+        ).is_err());
+
+        let mut incomplete = water;
+        incomplete.states.pop();
+        assert!(incomplete.validate().is_err());
+    }
+
+    #[test]
+    fn different_kind_cannot_enter_a_sink_or_existing_fluid_cell() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(0, 1, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 5, source: false },
+            water,
+        );
+        let lava_sink = FluidCellSnapshot {
+            position: pos(0, 0, 0),
+            block_state: state("minecraft:lava_drain"),
+            fluid: None,
+            surface: FluidCellSurface::Sink { accepted_kind: FluidKind::Lava },
+        };
+        let plan = plan_block_fluid_step(&snapshot(vec![donor, lava_sink]), FluidStepRules::default()).unwrap();
+        assert!(plan.is_noop());
+        assert_eq!(plan.accounting.initial_volume, 5);
+        assert_eq!(plan.accounting.final_volume, 5);
+
+        let lava_map = profile(FluidKind::Lava, "minecraft:lava", state("minecraft:air"));
+        let lava_cell = fluid_sample(
+            pos(0, 0, 0),
+            SettledFluidCell { kind: FluidKind::Lava, level: 1, source: false },
+            lava_map,
+        );
+        let water_map = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let water_donor = fluid_sample(
+            pos(0, 1, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 5, source: false },
+            water_map,
+        );
+        let blocked_mix = plan_block_fluid_step(
+            &snapshot(vec![water_donor, lava_cell]),
+            FluidStepRules::default(),
+        ).unwrap();
+        assert!(blocked_mix.is_noop());
+    }
+}

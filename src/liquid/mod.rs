@@ -1,3 +1,4 @@
+mod block_fluid;
 mod collision;
 mod collision_snapshot;
 mod mark;
@@ -8,6 +9,13 @@ mod shape;
 mod sim_params;
 mod waterfall_seed;
 
+pub use block_fluid::{
+    FluidBlockStateMap, FluidBlockStateWrite, FluidCellSnapshot, FluidCellStateWrite,
+    FluidCellSurface, FluidStateMapping, FluidStepAccounting, FluidStepPlan, FluidStepRules,
+    FluidWorldEpochToken, FluidWorldSnapshot, MAX_FLUID_CELLS_PER_STEP,
+    MAX_FLUID_DONORS_PER_STEP, MAX_FLUID_PROFILE_STATES, MAX_FLUID_WRITES_PER_STEP,
+    SettledFluidCell, plan_block_fluid_step,
+};
 pub use collision::{
     CollisionError, PbfBodyAabb, PbfCollisionWorld, REFERENCE_COLLISION_EPSILON_M,
     REFERENCE_COLLISION_RADIUS_M, REFERENCE_MAX_DYNAMIC_BODIES, REFERENCE_SHAPE_SHIFT, is_solid,
@@ -52,11 +60,15 @@ use bevy::prelude::*;
 
 /// Liquid simulation foundation and plugin registration.
 ///
-/// The PBF numerical oracle is used for reproducible shader-port tests. The
-/// render-world backend owns persistent GPU buffers and executes the current
-/// partial particle-solver passes. Source-indexed SoA resources and sparse
-/// predict/finalize layouts are prepared but not yet dispatched. Collision
-/// uses the reference's packed voxel-shape format and swept projections.
+/// Settled block-space fluids have a deterministic CPU reference reducer that consumes
+/// canonical state snapshots and emits owner-epoch-tagged write intents. The owner commit and
+/// terrain scheduling bridge remain external to this module. This stateful block-fluid path is
+/// separate from the PBF particle owner and from the partial render-world solver below.
+///
+/// The PBF numerical oracle is used for reproducible shader-port tests. The render-world backend
+/// owns persistent GPU buffers and executes the current partial particle-solver passes.
+/// Source-indexed SoA resources and sparse predict/finalize layouts are prepared but not yet
+/// dispatched. Collision uses the reference's packed voxel-shape format and swept projections.
 /// SWE/fine coupling and liquid rendering remain separate port stages.
 pub struct LiquidPlugin;
 
