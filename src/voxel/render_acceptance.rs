@@ -374,9 +374,16 @@ fn granite_profile_render_acceptance_expectation(
         .get("definition")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "Granite candidate has no runtime block-state definition object".to_owned())?;
-    if definition.get("block_id").and_then(serde_json::Value::as_str)
-        != Some("minecraft:granite")
-    {
+    let definition_block_id: super::NamespacedId = serde_json::from_value(
+        definition
+            .get("block_id")
+            .cloned()
+            .ok_or_else(|| "Granite candidate definition has no block_id".to_owned())?,
+    )
+    .map_err(|error| {
+        format!("Granite candidate definition block_id is invalid: {error}")
+    })?;
+    if definition_block_id.to_string() != "minecraft:granite" {
         return Err(
             "Granite candidate definition identity does not match catalogue row 'minecraft:granite'"
                 .to_owned(),
@@ -1754,7 +1761,10 @@ mod tests {
             "entries": [{
                 "block_id": "minecraft:granite",
                 "canonical_source": "pinned_minecraft_1_19_2_block_index",
-                "definition": {"block_id": "minecraft:granite", "capabilities": {}},
+                "definition": {
+                    "block_id": {"namespace": "minecraft", "path": "granite"},
+                    "capabilities": {}
+                },
                 "canonical_state": {
                     "numeric_id": 1,
                     "default_state_id": 1,
@@ -2382,7 +2392,7 @@ mod tests {
         let mut wrong_definition: serde_json::Value =
             serde_json::from_slice(&catalogue_source).unwrap();
         wrong_definition["entries"][0]["definition"]["block_id"] =
-            serde_json::json!("minecraft:dirt");
+            serde_json::json!({"namespace": "minecraft", "path": "dirt"});
         let wrong_definition = serde_json::to_vec(&wrong_definition).unwrap();
         fs::write(root.join("data/voxel_block_catalogue.json"), &wrong_definition).unwrap();
         assert!(
