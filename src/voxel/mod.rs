@@ -18,6 +18,7 @@ mod minecraft_blockstate_assets;
 mod minecraft_model;
 mod minecraft_model_assets;
 mod minecraft_model_geometry;
+mod minecraft_model_library;
 mod mining;
 mod overlap;
 mod owner_epoch;
@@ -104,6 +105,15 @@ pub use minecraft_model_assets::{
 };
 pub use minecraft_model_geometry::{
     MinecraftModelMaterialBatch, MinecraftModelQuad, MinecraftModelVertex,
+};
+pub use minecraft_model_library::{
+    MAX_MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_BYTES, MINECRAFT_1_19_2_BLOCKSTATE_COUNT,
+    MINECRAFT_1_19_2_MODEL_COUNT, MINECRAFT_1_19_2_TEXTURE_COUNT,
+    MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_FORMAT,
+    MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_VERSION, MINECRAFT_MODEL_LIBRARY_SCHEMA,
+    MinecraftBlockModelLibrary, MinecraftSourceBlockModelApplication,
+    MinecraftSourceBlockstate, MinecraftSourceBlockstateSelector,
+    MinecraftSourceModelPin, MinecraftSourceModelPredicate, MinecraftSourceTexturePin,
 };
 pub use mining::{VoxelMiningSession, VoxelMiningTargetKey};
 pub use overlap::{CapsuleOverlapError, capsule_overlaps_collision_shape};
