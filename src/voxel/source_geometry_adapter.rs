@@ -88,6 +88,12 @@ impl SourceBlockstateGeometryAdapter {
                 outside_model_index.push(entry.block_id.clone());
                 continue;
             };
+            if entry.canonical_source != "pinned_minecraft_1_19_2_block_index" {
+                return Err(format!(
+                    "model library indexed '{}' outside the pinned vanilla 1.19.2 source partition",
+                    block_id
+                ));
+            }
             let canonical = entry.canonical_state.as_ref().ok_or_else(|| {
                 format!("{block_id} indexed source blockstate has no canonical state domain")
             })?;

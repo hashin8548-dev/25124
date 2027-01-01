@@ -9,10 +9,10 @@ use bevy::{
 
 use crate::voxel::{
     BlockFace, BlockModelTransform, BlockPosition, BlockStateKey, BlockStateRegistry,
-    CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
-    MinecraftBlockModelLibrary, MinecraftModelFace, ModelGeometry, NamespacedId, RenderClass,
-    SECTION_EDGE, SECTION_VOLUME, UnitBox,
-    VoxelChunkRegion, minecraft_model_material_key,
+    CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, MappingStatus,
+    MinecraftModelAssetCatalog, MinecraftBlockModelLibrary, MinecraftModelFace,
+    ModelGeometry, NamespacedId, RenderClass, SourceBlockstateGeometryAdapter,
+    SECTION_EDGE, SECTION_VOLUME, UnitBox, VoxelChunkRegion, minecraft_model_material_key,
 };
 
 use super::voxel_state_cache::{
@@ -20,6 +20,15 @@ use super::voxel_state_cache::{
     build_region_state_cache, build_voxel_product_identities, face_neighbor_state_at_index,
     validate_voxel_product_owner_revision,
 };
+
+const PINNED_VANILLA_BLOCKSTATE_SOURCE: &str = "pinned_minecraft_1_19_2_block_index";
+
+#[derive(Clone, Copy)]
+struct SourceModelRenderContext<'a> {
+    library: &'a MinecraftBlockModelLibrary,
+    adapter: &'a SourceBlockstateGeometryAdapter,
+    owner_material_key: &'a dyn Fn(&NamespacedId) -> Result<String, String>,
+}
 
 #[derive(Default)]
 struct MeshBuffers {
@@ -200,6 +209,7 @@ pub(super) fn build_voxel_region(
         true,
         None,
         None,
+        None,
     )
 }
 
@@ -216,6 +226,7 @@ pub(super) fn build_voxel_region_render_only(
         material_key,
         None,
         false,
+        None,
         None,
         None,
     )
@@ -236,6 +247,7 @@ pub(super) fn build_voxel_source_chunk_render_only(
         None,
         false,
         Some(target_chunk),
+        None,
         None,
     )
 }
@@ -281,6 +293,46 @@ pub(super) fn build_voxel_region_products(
 }
 
 /// Revision-aware production entry point with an immutable resolved model catalog.
+/// Revision-aware production entry point with the pinned vanilla blockstate/model library.
+/// Source textures are accepted only through exact project-owned PBR albedo bindings.
+pub(super) fn build_voxel_region_products_with_source_models(
+    region: &VoxelChunkRegion,
+    registry: &BlockStateRegistry,
+    terrain_origin_absolute: DVec3,
+    target_chunk: Option<[i64; 2]>,
+    include_collision_shapes: bool,
+    owner_revision: &VoxelProductOwnerRevision,
+    model_assets: Option<&MinecraftModelAssetCatalog>,
+    source_library: &MinecraftBlockModelLibrary,
+    source_adapter: &SourceBlockstateGeometryAdapter,
+    owner_material_key: impl Fn(&NamespacedId) -> Result<String, String>,
+    material_key: impl Fn(&BlockStateKey, BlockFace, &FaceTextureMaps) -> Result<String, String>,
+) -> Result<VoxelRenderOutput, String> {
+    if target_chunk.is_some_and(|target| owner_revision.unloaded_chunk_coords.contains(&target)) {
+        return Err("requested voxel render source chunk is unloaded in the captured owner epoch".to_owned());
+    }
+    if include_collision_shapes {
+        return Err("revision-aware render products require embedded collision shapes to be disabled; use the independent full-cube and partial-collider builders".to_owned());
+    }
+    validate_voxel_product_owner_revision(owner_revision, region, registry, terrain_origin_absolute)?;
+    let source_context = SourceModelRenderContext {
+        library: source_library,
+        adapter: source_adapter,
+        owner_material_key: &owner_material_key,
+    };
+    build_voxel_region_internal(
+        region,
+        registry,
+        terrain_origin_absolute,
+        material_key,
+        model_assets,
+        false,
+        target_chunk,
+        Some(owner_revision),
+        Some(source_context),
+    )
+}
+
 pub(super) fn build_voxel_region_products_with_models(
     region: &VoxelChunkRegion,
     registry: &BlockStateRegistry,
@@ -318,6 +370,7 @@ pub(super) fn build_voxel_region_products_with_models(
         false,
         target_chunk,
         Some(owner_revision),
+        None,
     )
 }
 
@@ -330,6 +383,7 @@ fn build_voxel_region_internal(
     include_collision_shapes: bool,
     target_chunk: Option<[i64; 2]>,
     owner_revision: Option<&VoxelProductOwnerRevision>,
+    source_models: Option<SourceModelRenderContext<'_>>,
 ) -> Result<VoxelRenderOutput, String> {
     region.validate()?;
     let state_cache = build_region_state_cache(region, registry)?;
@@ -345,6 +399,7 @@ fn build_voxel_region_internal(
         HashMap::<(&BlockStateKey, Option<usize>, u8), String>::with_capacity(
             state_cache.len().saturating_mul(BlockFace::ALL.len()),
         );
+    let mut source_materials = HashMap::<NamespacedId, String>::new();
     // Internal partial-box interfaces depend only on canonical state and selected variant.
     // Compute them once per model selection, not once per block instance.
     let mut hidden_internal_faces =
@@ -464,6 +519,124 @@ fn build_voxel_region_internal(
                         "voxel renderer does not yet implement {:?} materials for {}",
                         capabilities.render_class, canonical.block_id
                     ));
+                }
+
+                // Source model geometry is preferred only for an already admitted identity.
+                // It remains separate from collision, selection, occlusion and physics.
+                if let Some(source_models) = source_models
+                    && let Some(descriptor) = source_models.adapter.descriptor(&canonical.block_id)
+                    && matches!(descriptor.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly)
+                {
+                    if descriptor.canonical_source != PINNED_VANILLA_BLOCKSTATE_SOURCE {
+                        return Err(format!(
+                            "admitted source geometry for '{}' is not bound to the pinned vanilla 1.19.2 partition",
+                            canonical.block_id
+                        ));
+                    }
+                    let resolved_models = source_models.adapter.resolve_source_geometry(
+                        state, position, source_models.library
+                    )?;
+                    for resolved in resolved_models {
+                        if !resolved.unsupported_constructs.is_empty() {
+                            return Err(format!(
+                                "source model '{}' for '{}' uses unsupported render constructs: {:?}",
+                                resolved.application.model_id,
+                                canonical.block_id,
+                                resolved.unsupported_constructs
+                            ));
+                        }
+                        let transform = resolved.application.transform;
+                        let identity_source_rotation = transform.x_rotation_degrees == 0
+                            && transform.y_rotation_degrees == 0;
+                        let source_rotation = if identity_source_rotation {
+                            Quat::IDENTITY
+                        } else {
+                            block_model_rotation(transform)
+                        };
+                        for batch in &resolved.material_batches {
+                            let material = match source_materials.get(&batch.albedo_texture) {
+                                Some(material) => material.clone(),
+                                None => {
+                                    let material = (source_models.owner_material_key)(&batch.albedo_texture)?;
+                                    if material.trim().is_empty() {
+                                        return Err(format!(
+                                            "owner PBR resolver returned an empty key for '{}'",
+                                            batch.albedo_texture
+                                        ));
+                                    }
+                                    source_materials.insert(batch.albedo_texture.clone(), material.clone());
+                                    material
+                                }
+                            };
+                            for quad in &batch.quads {
+                                if let Some(tint_index) = quad.tint_index {
+                                    return Err(format!(
+                                        "source model '{}' for '{}' requires unsupported tint index {tint_index}",
+                                        resolved.application.model_id, canonical.block_id
+                                    ));
+                                }
+                                if !quad.shade {
+                                    return Err(format!(
+                                        "source model '{}' for '{}' requires unsupported shade=false lighting",
+                                        resolved.application.model_id, canonical.block_id
+                                    ));
+                                }
+                                if let Some(cullface) = quad.cullface
+                                    && minecraft_quad_touches_cullface_boundary(quad, cullface)
+                                {
+                                    let local_face = block_face_from_minecraft(cullface);
+                                    let world_face = if identity_source_rotation {
+                                        local_face
+                                    } else {
+                                        rotate_model_face(local_face, source_rotation)
+                                    };
+                                    let neighbor_state = face_neighbor_state_at_index(
+                                        region, chunk, section, section_y, position, index,
+                                        world_face,
+                                        owner_revision.map(|owner| owner.unloaded_chunk_coords.as_ref()),
+                                    )?;
+                                    let cached_neighbor = match neighbor_state {
+                                        Some(neighbor) if std::ptr::eq(neighbor, state) => cached_state,
+                                        Some(neighbor) => state_cache.get(neighbor).ok_or_else(|| {
+                                            format!("voxel neighbor state '{}' is missing from the region palette cache", neighbor.block_id)
+                                        })?,
+                                        None => cached_air,
+                                    };
+                                    if !should_render_selected_face(
+                                        cached_state, cached_neighbor, world_face,
+                                        FaceCullingRule::OpaqueFullFace,
+                                    ) {
+                                        continue;
+                                    }
+                                }
+                                let local_points = quad.vertices.map(|vertex| [
+                                    vertex.position[0] + block_model_origin[0],
+                                    vertex.position[1] + block_model_origin[1],
+                                    vertex.position[2] + block_model_origin[2],
+                                ]);
+                                let points = if identity_source_rotation {
+                                    local_points
+                                } else {
+                                    rotate_model_points(local_points, block_model_origin, source_rotation)
+                                };
+                                let normal = quad.normal.unwrap_or_else(|| {
+                                    face_normal(block_face_from_minecraft(quad.face)).to_array()
+                                });
+                                let normal = if identity_source_rotation {
+                                    normal
+                                } else {
+                                    (source_rotation * Vec3::from_array(normal)).to_array()
+                                };
+                                let uvs = resolve_minecraft_model_quad_uvs(quad, transform, source_rotation)?;
+                                meshes.entry((chunk.chunk_coord, material.clone())).or_default()
+                                    .push_custom_model_quad(points, normal, uvs);
+                                visible_face_count += 1;
+                            }
+                        }
+                    }
+                    // An admitted source blockstate, including an intentionally empty one, is
+                    // authoritative; never silently fall back to a guessed project model.
+                    continue;
                 }
 
                 if matches!(&model.geometry, ModelGeometry::CrossedPlanes) {

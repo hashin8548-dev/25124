@@ -234,12 +234,28 @@ fn voxel_chunk_rebuild_result_is_current(
 }
 
 #[derive(Clone)]
+struct SourceModelBuildAssets {
+    library: Arc<crate::voxel::MinecraftBlockModelLibrary>,
+    adapter: Arc<SourceBlockstateGeometryAdapter>,
+}
+
+fn capture_source_model_build_assets(
+    runtime: &MinecraftBlockStateAssetRuntime,
+) -> Option<Arc<SourceModelBuildAssets>> {
+    Some(Arc::new(SourceModelBuildAssets {
+        library: Arc::clone(runtime.model_library.as_ref()?),
+        adapter: Arc::clone(runtime.source_geometry_adapter.as_ref()?),
+    }))
+}
+
+#[derive(Clone)]
 struct VoxelRegionBuildSnapshot {
     root_entity: Entity,
     owner_epoch: Arc<crate::voxel::VoxelWorldEpoch>,
     build_region: crate::voxel::VoxelChunkRegion,
     registry: BlockStateRegistry,
     model_assets: Option<Arc<MinecraftModelAssetCatalog>>,
+    source_models: Option<Arc<SourceModelBuildAssets>>,
 }
 
 #[derive(Clone)]
@@ -2898,6 +2914,7 @@ struct TerrainStreamingSystemParams<'w, 's> {
     spawn_coordinator: ResMut<'w, WorldSpawnCoordinator>,
     block_materials: Res<'w, BlockMaterials>,
     model_assets: Res<'w, MinecraftModelAssetRuntime>,
+    source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
     voxel_catalogue: Res<'w, VoxelCatalogueRuntime>,
     voxel_edit_ledger: Res<'w, VoxelEditLedger>,
     owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
@@ -2923,6 +2940,7 @@ fn stream_terrain_chunks(
         mut spawn_coordinator,
         block_materials,
         model_assets,
+        source_model_assets,
         voxel_catalogue,
         voxel_edit_ledger,
         owner_runtime,
@@ -3242,6 +3260,7 @@ fn stream_terrain_chunks(
         );
 
         let worker_model_assets = model_assets.catalog.clone();
+        let worker_source_models = capture_source_model_build_assets(&source_model_assets);
         let task = AsyncComputeTaskPool::get().spawn(async move {
             let worker_started = Instant::now();
             let mut data = generation::generate_chunk_with_edit_snapshot(
@@ -3293,6 +3312,7 @@ fn stream_terrain_chunks(
                 absolute_region_origin,
                 None,
                 worker_model_assets.as_deref(),
+                worker_source_models.as_deref(),
             )?;
             if voxel_build.chunks.values().all(|chunk| chunk.spawn_columns.is_empty()) {
                 warn!(
@@ -3814,6 +3834,7 @@ fn make_voxel_region_build_snapshot(
     owner: Arc<VoxelWorldOwner>,
     owner_runtime: &TerrainVoxelOwnerRuntime,
     model_assets: Option<Arc<MinecraftModelAssetCatalog>>,
+    source_models: Option<Arc<SourceModelBuildAssets>>,
 ) -> Result<Arc<VoxelRegionBuildSnapshot>, String> {
     const REGION_SOURCE_CHUNKS: i64 = 8;
 
@@ -3895,6 +3916,7 @@ fn make_voxel_region_build_snapshot(
         build_region,
         registry,
         model_assets,
+        source_models,
     }))
 }
 
@@ -3906,6 +3928,7 @@ fn build_voxel_region_output(
     terrain_origin_absolute: DVec3,
     target_chunk: Option<[i64; 2]>,
     model_assets: Option<&MinecraftModelAssetCatalog>,
+    source_models: Option<&SourceModelBuildAssets>,
 ) -> Result<VoxelBuildOutput, String> {
     let owner_revision =
         voxel_state_cache::voxel_product_owner_revision(owner_epoch, terrain_origin_absolute)?;
@@ -3920,16 +3943,32 @@ fn build_voxel_region_output(
     });
 
     let meshing_started = Instant::now();
-    let render = voxel_mesh::build_voxel_region_products_with_models(
-        region,
-        registry,
-        terrain_origin_absolute,
-        target_chunk,
-        false,
-        &owner_revision,
-        model_assets,
-        |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
-    )?;
+    let render = if let Some(source_models) = source_models {
+        voxel_mesh::build_voxel_region_products_with_source_models(
+            region,
+            registry,
+            terrain_origin_absolute,
+            target_chunk,
+            false,
+            &owner_revision,
+            model_assets,
+            &source_models.library,
+            &source_models.adapter,
+            |texture_id| resolve_source_preview_owner_pbr_material_key(texture_id, config),
+            |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
+        )?
+    } else {
+        voxel_mesh::build_voxel_region_products_with_models(
+            region,
+            registry,
+            terrain_origin_absolute,
+            target_chunk,
+            false,
+            &owner_revision,
+            model_assets,
+            |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
+        )?
+    };
     let meshing_elapsed = meshing_started.elapsed();
 
     let collision_started = Instant::now();
@@ -4072,6 +4111,7 @@ fn sync_voxel_chunk_read_views(
     mut events: ResMut<VoxelChunkEventFeed>,
     mut owner_runtime: ResMut<TerrainVoxelOwnerRuntime>,
     model_assets: Res<MinecraftModelAssetRuntime>,
+    source_model_assets: Res<MinecraftBlockStateAssetRuntime>,
     mut behavior_scheduler: ResMut<crate::voxel::BlockBehaviorScheduler>,
     mut behavior_owner_event_cursor: ResMut<crate::voxel::BlockBehaviorOwnerEventCursor>,
     mut products: ResMut<VoxelChunkProductRegistry>,
@@ -4506,6 +4546,7 @@ fn sync_voxel_chunk_read_views(
             owner.clone(),
             &owner_runtime,
             model_assets.catalog.clone(),
+            capture_source_model_build_assets(&source_model_assets),
         ) else {
             continue;
         };
@@ -4609,6 +4650,7 @@ fn rebuild_voxel_region_snapshots(
     camera: Query<&Transform, With<FreeFlyCamera>>,
     block_materials: Res<BlockMaterials>,
     model_assets: Res<MinecraftModelAssetRuntime>,
+    source_model_assets: Res<MinecraftBlockStateAssetRuntime>,
     owner_runtime: Res<TerrainVoxelOwnerRuntime>,
     mut state: ResMut<TerrainStreamingState>,
     mut products: ResMut<VoxelChunkProductRegistry>,
@@ -4670,6 +4712,7 @@ fn rebuild_voxel_region_snapshots(
             current_owner.clone(),
             &owner_runtime,
             model_assets.catalog.clone(),
+            capture_source_model_build_assets(&source_model_assets),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -4830,6 +4873,7 @@ fn rebuild_voxel_region_snapshots(
             current_owner.clone(),
             &owner_runtime,
             model_assets.catalog.clone(),
+            capture_source_model_build_assets(&source_model_assets),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -5042,6 +5086,7 @@ fn rebuild_voxel_region_snapshots(
             owner.clone(),
             &owner_runtime,
             model_assets.catalog.clone(),
+            capture_source_model_build_assets(&source_model_assets),
         ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -5288,6 +5333,7 @@ fn rebuild_voxel_region_snapshots(
                 terrain_origin_absolute,
                 Some(worker_target),
                 worker_snapshot.model_assets.as_deref(),
+                worker_snapshot.source_models.as_deref(),
             )
         });
         let request = VoxelChunkBuildRequest {
@@ -6492,7 +6538,7 @@ mod voxel_rebuild_identity_tests {
             .insert([8, 0], neighbour_owner.clone());
         let root_entity = World::new().spawn_empty().id();
         let snapshot =
-            make_voxel_region_build_snapshot(root_entity, target_owner, &owner_runtime, None)
+            make_voxel_region_build_snapshot(root_entity, target_owner, &owner_runtime, None, None)
                 .unwrap();
 
         assert!(
@@ -7821,7 +7867,7 @@ mod voxel_rebuild_identity_tests {
         let mut ecs_world = World::new();
         let root_entity = ecs_world.spawn_empty().id();
 
-        let snapshot = make_voxel_region_build_snapshot(root_entity, owner, &owners, None).unwrap();
+        let snapshot = make_voxel_region_build_snapshot(root_entity, owner, &owners, None, None).unwrap();
         assert_eq!(snapshot.build_region.boundary_chunk_count(), 32);
         assert!(
             snapshot
