@@ -2989,18 +2989,22 @@ fn load_minecraft_source_blockstates(
 pub(crate) const TERRAIN_REGION_EDGE_CELLS: i64 = CHUNK_CELLS;
 
 #[derive(SystemParam)]
-struct TerrainStreamingSystemParams<'w, 's> {
+struct TerrainStreamingAssetParams<'w> {
     mode: Res<'w, State<AppMode>>,
     config: Res<'w, RuntimeConfig>,
     grid: Res<'w, GridSpec>,
-    origin: Res<'w, WorldOrigin>,
-    camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
-    spawn_coordinator: ResMut<'w, WorldSpawnCoordinator>,
     block_materials: Res<'w, BlockMaterials>,
     model_assets: Res<'w, MinecraftModelAssetRuntime>,
     source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
     voxel_catalogue: Res<'w, VoxelCatalogueRuntime>,
     voxel_edit_ledger: Res<'w, VoxelEditLedger>,
+}
+
+#[derive(SystemParam)]
+struct TerrainStreamingWorldParams<'w, 's> {
+    origin: Res<'w, WorldOrigin>,
+    camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
+    spawn_coordinator: ResMut<'w, WorldSpawnCoordinator>,
     owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
     product_registry: ResMut<'w, VoxelChunkProductRegistry>,
     state: ResMut<'w, TerrainStreamingState>,
@@ -3010,31 +3014,40 @@ struct TerrainStreamingSystemParams<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
 }
 
+#[derive(SystemParam)]
+struct TerrainStreamingSystemParams<'w, 's> {
+    assets: TerrainStreamingAssetParams<'w>,
+    world: TerrainStreamingWorldParams<'w, 's>,
+}
+
 fn stream_terrain_chunks(
     params: TerrainStreamingSystemParams,
     roots: Query<(Entity, &TerrainChunkRoot)>,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
-    let TerrainStreamingSystemParams {
+    let TerrainStreamingSystemParams { assets, world } = params;
+    let TerrainStreamingAssetParams {
         mode,
         config,
         grid,
-        origin,
-        camera,
-        mut spawn_coordinator,
         block_materials,
         model_assets,
         source_model_assets,
         voxel_catalogue,
         voxel_edit_ledger,
+    } = assets;
+    let TerrainStreamingWorldParams {
+        origin,
+        camera,
+        spawn_coordinator: mut spawn_coordinator,
         owner_runtime,
-        mut product_registry,
-        mut state,
-        mut voxel_events,
-        mut voxel_store,
-        mut commands,
-        mut meshes,
-    } = params;
+        product_registry: mut product_registry,
+        state: mut state,
+        voxel_events: mut voxel_events,
+        voxel_store: mut voxel_store,
+        commands: mut commands,
+        meshes: mut meshes,
+    } = world;
     let _performance_timer = performance_timer.start("terrain.stream_terrain_chunks");
     if *mode.get() != AppMode::Simulation || state.world_revision_exhausted || !model_assets.ready {
         return;
@@ -4186,25 +4199,61 @@ fn unload_voxel_views_for_loaded_terrain(
     }
 }
 
+#[derive(SystemParam)]
+struct VoxelChunkReadViewStateParams<'w> {
+    config: Res<'w, RuntimeConfig>,
+    state: Res<'w, TerrainStreamingState>,
+    voxel_edit_ledger: Res<'w, VoxelEditLedger>,
+    grid: Res<'w, GridSpec>,
+    origin: Res<'w, WorldOrigin>,
+    model_assets: Res<'w, MinecraftModelAssetRuntime>,
+    source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
+    behavior_scheduler: ResMut<'w, crate::voxel::BlockBehaviorScheduler>,
+    behavior_owner_event_cursor: ResMut<'w, crate::voxel::BlockBehaviorOwnerEventCursor>,
+    products: ResMut<'w, VoxelChunkProductRegistry>,
+    collision_owner: Option<ResMut<'w, CollisionSnapshotOwner>>,
+    collision_consumer: Option<Res<'w, CollisionSnapshotGpuConsumer>>,
+}
+
+#[derive(SystemParam)]
+struct VoxelChunkReadViewWorldParams<'w, 's> {
+    roots: Query<'w, 's, (Entity, &'static mut TerrainChunkRoot)>,
+    store: ResMut<'w, VoxelChunkReadStore>,
+    events: ResMut<'w, VoxelChunkEventFeed>,
+    owner_runtime: ResMut<'w, TerrainVoxelOwnerRuntime>,
+}
+
+#[derive(SystemParam)]
+struct VoxelChunkReadViewSystemParams<'w, 's> {
+    state: VoxelChunkReadViewStateParams<'w>,
+    world: VoxelChunkReadViewWorldParams<'w, 's>,
+}
+
 fn sync_voxel_chunk_read_views(
-    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
-    config: Res<RuntimeConfig>,
-    state: Res<TerrainStreamingState>,
-    voxel_edit_ledger: Res<VoxelEditLedger>,
-    grid: Res<GridSpec>,
-    origin: Res<WorldOrigin>,
-    mut store: ResMut<VoxelChunkReadStore>,
-    mut events: ResMut<VoxelChunkEventFeed>,
-    mut owner_runtime: ResMut<TerrainVoxelOwnerRuntime>,
-    model_assets: Res<MinecraftModelAssetRuntime>,
-    source_model_assets: Res<MinecraftBlockStateAssetRuntime>,
-    mut behavior_scheduler: ResMut<crate::voxel::BlockBehaviorScheduler>,
-    mut behavior_owner_event_cursor: ResMut<crate::voxel::BlockBehaviorOwnerEventCursor>,
-    mut products: ResMut<VoxelChunkProductRegistry>,
-    mut collision_owner: Option<ResMut<CollisionSnapshotOwner>>,
-    collision_consumer: Option<Res<CollisionSnapshotGpuConsumer>>,
+    params: VoxelChunkReadViewSystemParams,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
+    let VoxelChunkReadViewSystemParams { state, world } = params;
+    let VoxelChunkReadViewStateParams {
+        config,
+        state,
+        voxel_edit_ledger,
+        grid,
+        origin,
+        model_assets,
+        source_model_assets,
+        behavior_scheduler: mut behavior_scheduler,
+        behavior_owner_event_cursor: mut behavior_owner_event_cursor,
+        products: mut products,
+        collision_owner: mut collision_owner,
+        collision_consumer,
+    } = state;
+    let VoxelChunkReadViewWorldParams {
+        roots: mut roots,
+        store: mut store,
+        events: mut events,
+        owner_runtime: mut owner_runtime,
+    } = world;
     let _performance_timer = performance_timer.start("terrain.sync_voxel_chunk_read_views");
     let mut live_region_origins = BTreeSet::new();
     for (root_entity, root) in &mut roots {
@@ -4733,15 +4782,19 @@ fn rebuild_voxel_region_snapshots(
     mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
-    let TerrainStreamingSystemParams {
+    let TerrainStreamingSystemParams { assets, world } = params;
+    let TerrainStreamingAssetParams {
         mode,
         config,
         grid,
-        origin,
-        camera,
         block_materials,
         model_assets,
         source_model_assets,
+        ..
+    } = assets;
+    let TerrainStreamingWorldParams {
+        origin,
+        camera,
         owner_runtime,
         state: mut state,
         product_registry: mut products,
@@ -4750,7 +4803,7 @@ fn rebuild_voxel_region_snapshots(
         commands: mut commands,
         meshes: mut meshes,
         ..
-    } = params;
+    } = world;
 
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
     if *mode.get() != AppMode::Simulation || !block_materials.is_ready() || !model_assets.ready {
