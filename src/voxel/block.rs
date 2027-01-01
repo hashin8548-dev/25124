@@ -466,7 +466,7 @@ impl BlockPositionOffset {
 }
 
 /// Minecraft 1.19.2 AbstractBlock.getRenderingSeed / Mth.getSeed(BlockPos).
-pub fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
+pub pub(crate) fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
     let seed = (position.x.wrapping_mul(3_129_871))
         ^ (position.z.wrapping_mul(116_129_781))
         ^ i64::from(position.y);
@@ -479,12 +479,19 @@ pub fn minecraft_block_rendering_seed(position: BlockPosition) -> i64 {
 /// Low 32 bits of LegacyRandomSource.nextLong after setSeed(seed).
 /// BitRandomSource.nextLong concatenates two next(32) values; WeightedBakedModel then narrows
 /// the long back to i32, so the second LCG step supplies the weighted-choice input.
-fn minecraft_weighted_choice_random(seed: i64) -> i32 {
+pub(crate) fn minecraft_weighted_choice_random(seed: i64) -> i32 {
+    minecraft_weighted_choice_random_after(seed, 0)
+}
+
+/// Return the low 32 bits of the next LegacyRandomSource.nextLong after the requested
+/// number of weighted-model choices have already consumed one nextLong each.
+pub(crate) fn minecraft_weighted_choice_random_after(seed: i64, consumed_draws: usize) -> i32 {
     const MULTIPLIER: u64 = 25_214_903_917;
     const INCREMENT: u64 = 11;
     const MASK: u64 = (1_u64 << 48) - 1;
     let mut state = (seed as u64 ^ MULTIPLIER) & MASK;
-    for _ in 0..2 {
+    let steps = consumed_draws.saturating_add(1).saturating_mul(2);
+    for _ in 0..steps {
         state = state.wrapping_mul(MULTIPLIER).wrapping_add(INCREMENT) & MASK;
     }
     (state >> 16) as i32
@@ -493,7 +500,7 @@ fn minecraft_weighted_choice_random(seed: i64) -> i32 {
 /// Mirrors WeightedBakedModel -> WeightedRandom.getWeightedItem from Minecraft 1.19.2.
 /// Java Math.abs(Integer.MIN_VALUE) remains negative; the first positive entry is then
 /// selected by the ordered subtractive scan. Do not normalize that edge to an unsigned index.
-fn minecraft_weighted_choice_index(
+pub(crate) fn minecraft_weighted_choice_index(
     random: i32,
     total_weight: i32,
     weights: impl IntoIterator<Item = i32>,
