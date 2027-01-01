@@ -972,16 +972,17 @@ mod tests {
             item.get("construct").and_then(Value::as_str) == Some("face.invalid_cullface")
         }));
         let scaffolding_model = library.model(&scaffolding).unwrap();
-        assert!(scaffolding_model.elements.iter().flat_map(|element| element.faces.values())
-            .all(|face| face.cullface.is_none() || matches!(
-                face.cullface,
-                Some(super::super::MinecraftModelFace::Down
-                    | super::super::MinecraftModelFace::Up
-                    | super::super::MinecraftModelFace::North
-                    | super::super::MinecraftModelFace::South
-                    | super::super::MinecraftModelFace::West
-                    | super::super::MinecraftModelFace::East)
-            )));
+        for element_index in 10..14 {
+            let down_face = scaffolding_model.elements[element_index]
+                .faces
+                .get(&super::super::MinecraftModelFace::Down)
+                .expect("source scaffolding face is present");
+            assert_eq!(
+                down_face.cullface,
+                None,
+                "invalid source cullface must be stripped from the parsed AST but retained in the pin record"
+            );
+        }
         let planks = NamespacedId::parse("minecraft:oak_planks").unwrap();
         let applications = library.matching_applications(&planks, &BTreeMap::new()).unwrap();
         assert_eq!(applications.len(), 1);
