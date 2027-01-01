@@ -11,15 +11,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::voxel::{BlockPosition, BlockStateKey, FluidKind};
 
 pub const MAX_FLUID_CELLS_PER_STEP: usize = 16_384;
 pub const MAX_FLUID_DONORS_PER_STEP: usize = 4_096;
 pub const MAX_FLUID_WRITES_PER_STEP: usize = 8_192;
 pub const MAX_FLUID_PROFILE_STATES: usize = 256;
+pub const FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 1;
 
 /// Exact canonical voxel epoch used to derive a fluid intent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FluidWorldEpochToken {
     pub world_id: String,
     pub world_revision: u64,
@@ -121,11 +125,189 @@ impl FluidBlockStateMap {
 }
 
 /// Settled block-space fluid state. It is not a PBF particle or a GPU buffer index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SettledFluidCell {
     pub kind: FluidKind,
     pub level: u8,
     pub source: bool,
+}
+
+/// Absolute block position stored by the liquid persistence sidecar.
+///
+/// This uses explicit scalar coordinates because the shared `BlockPosition` intentionally
+/// has no serialization contract. It is not a chunk-local or GPU coordinate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidPersistentPosition {
+    pub x: i64,
+    pub y: i32,
+    pub z: i64,
+}
+
+impl From<BlockPosition> for FluidPersistentPosition {
+    fn from(position: BlockPosition) -> Self {
+        Self { x: position.x, y: position.y, z: position.z }
+    }
+}
+
+impl From<FluidPersistentPosition> for BlockPosition {
+    fn from(position: FluidPersistentPosition) -> Self {
+        Self { x: position.x, y: position.y, z: position.z }
+    }
+}
+
+/// One durable settled-fluid sidecar entry pinned to its canonical voxel state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidPersistentCell {
+    pub position: FluidPersistentPosition,
+    pub block_state: BlockStateKey,
+    pub fluid: SettledFluidCell,
+}
+
+/// Deterministic sidecar checkpoint captured from one exact voxel owner epoch.
+///
+/// The voxel owner remains authoritative for block states. The checkpoint is stored beside the
+/// owner's durable snapshot and may only be restored against the same world/revision/ledger token.
+/// The caller must persist/replace both artifacts atomically; this type does not write storage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidPersistenceCheckpoint {
+    pub schema_version: u32,
+    pub token: FluidWorldEpochToken,
+    pub tick: u64,
+    pub cells: Vec<FluidPersistentCell>,
+}
+
+impl FluidPersistenceCheckpoint {
+    /// Capture only fluid-bearing cells in canonical absolute-position order.
+    pub fn capture(snapshot: &FluidWorldSnapshot) -> Result<Self, String> {
+        let mut ordered = BTreeMap::<PositionKey, FluidPersistentCell>::new();
+        let mut seen = BTreeSet::new();
+        for sample in &snapshot.cells {
+            validate_cell(sample)?;
+            let key = position_key(sample.position);
+            if !seen.insert(key) {
+                return Err(format!("fluid persistence snapshot repeats cell {:?}", sample.position));
+            }
+            if let Some(fluid) = sample.fluid {
+                ordered.insert(key, FluidPersistentCell {
+                    position: sample.position.into(),
+                    block_state: sample.block_state.clone(),
+                    fluid,
+                });
+            }
+        }
+        let checkpoint = Self {
+            schema_version: FLUID_PERSISTENCE_SCHEMA_VERSION,
+            token: snapshot.token.clone(),
+            tick: snapshot.tick,
+            cells: ordered.into_values().collect(),
+        };
+        checkpoint.validate_structure()?;
+        Ok(checkpoint)
+    }
+
+    pub fn validate_structure(&self) -> Result<(), String> {
+        if self.schema_version != FLUID_PERSISTENCE_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported fluid persistence schema {}; expected {}",
+                self.schema_version, FLUID_PERSISTENCE_SCHEMA_VERSION
+            ));
+        }
+        if self.token.world_id.trim().is_empty()
+            || self.token.world_id.trim() != self.token.world_id
+        {
+            return Err("fluid persistence checkpoint has a non-canonical world ID".to_owned());
+        }
+        let mut previous = None;
+        for entry in &self.cells {
+            let key = (entry.position.x, entry.position.y, entry.position.z);
+            if previous.is_some_and(|prior| prior >= key) {
+                return Err("fluid persistence cells must be unique and sorted by absolute XYZ".to_owned());
+            }
+            previous = Some(key);
+            require_canonical_state(&entry.block_state, "fluid persistence block state")?;
+            if entry.fluid.level == 0 {
+                return Err("persisted settled fluid level must be non-zero".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse restore when the voxel owner or edit ledger has moved since capture.
+    pub fn validate_current_epoch(&self, current: &FluidWorldEpochToken) -> Result<(), String> {
+        self.validate_structure()?;
+        if &self.token != current {
+            return Err("fluid persistence checkpoint belongs to a stale voxel owner epoch".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Ensure the sidecar covers every fluid-bearing cell resolved from one owner snapshot.
+    ///
+    /// `required_positions` must be enumerated from canonical owner states and the exact
+    /// registry adapters; this catches omitted wet-block entries as well as stale extras.
+    pub fn validate_required_positions<I>(
+        &self,
+        current: &FluidWorldEpochToken,
+        required_positions: I,
+    ) -> Result<(), String>
+    where
+        I: IntoIterator<Item = BlockPosition>,
+    {
+        self.validate_current_epoch(current)?;
+        let stored = self.cells.iter()
+            .map(|entry| (entry.position.x, entry.position.y, entry.position.z))
+            .collect::<BTreeSet<_>>();
+        let mut required = BTreeSet::new();
+        for position in required_positions {
+            if !required.insert(position_key(position)) {
+                return Err(format!("owner fluid snapshot repeats required position {position:?}"));
+            }
+        }
+        if stored != required {
+            let missing = required.difference(&stored).next().copied();
+            let stale = stored.difference(&required).next().copied();
+            return Err(format!(
+                "fluid persistence coverage mismatch: missing {missing:?}, stale {stale:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify every sidecar entry still refers to the exact canonical block state in the owner.
+    ///
+    /// The callback must read from one immutable owner snapshot. The coordinator must separately
+    /// verify that all owner cells requiring fluid sidecars are represented, then commit both
+    /// owner state and checkpoint through one durable transaction.
+    pub fn validate_owner_states<F, V>(
+        &self,
+        current: &FluidWorldEpochToken,
+        mut state_at: F,
+        mut validate_fluid_state: V,
+    ) -> Result<(), String>
+    where
+        F: FnMut(BlockPosition) -> Result<Option<BlockStateKey>, String>,
+        V: FnMut(BlockPosition, &BlockStateKey, SettledFluidCell) -> Result<(), String>,
+    {
+        self.validate_current_epoch(current)?;
+        for entry in &self.cells {
+            let position: BlockPosition = entry.position.into();
+            let actual = state_at(position)?
+                .ok_or_else(|| format!("persisted fluid cell {position:?} is no longer loaded"))?;
+            if actual != entry.block_state {
+                return Err(format!(
+                    "persisted fluid cell {position:?} no longer matches its canonical block state"
+                ));
+            }
+            // Resolve through the caller's exact registry profile/adapter. A matching owner
+            // block-state key alone is insufficient to trust a tampered level/source sidecar.
+            validate_fluid_state(position, &actual, entry.fluid)?;
+        }
+        Ok(())
+    }
 }
 
 /// Explicit behavior available at one canonical voxel cell.
@@ -766,9 +948,12 @@ mod tests {
         assert_eq!(plan.accounting.source_generated, 8);
         assert_eq!(plan.accounting.sink_consumed, 0);
         assert_eq!(
-            plan.fluid_cell_writes.iter().find(|write| write.position == pos(0, 5, 0)).unwrap().next,
-            Some(SettledFluidCell { kind: FluidKind::Water, level: 8, source: true })
+            plan.fluid_cell_writes.iter()
+                .find(|write| write.position == pos(0, 4, 0)).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 8, source: false })
         );
+        // The infinite source is unchanged, so the canonical write set omits it.
+        assert!(!plan.fluid_cell_writes.iter().any(|write| write.position == pos(0, 5, 0)));
     }
 
     #[test]
@@ -908,6 +1093,90 @@ mod tests {
     }
 
     #[test]
+    fn persistence_checkpoint_round_trips_and_rejects_stale_owner_or_block_state() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let first = fluid_sample(
+            pos(7, 3, -2),
+            SettledFluidCell { kind: FluidKind::Water, level: 4, source: false },
+            water.clone(),
+        );
+        let second = fluid_sample(
+            pos(-1, 8, 5),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: true },
+            water,
+        );
+        let world_snapshot = snapshot(vec![first, second]);
+        let checkpoint = FluidPersistenceCheckpoint::capture(&world_snapshot).unwrap();
+        let encoded = serde_json::to_vec(&checkpoint).unwrap();
+        let decoded: FluidPersistenceCheckpoint = serde_json::from_slice(&encoded).unwrap();
+
+        assert_eq!(decoded, checkpoint);
+        assert_eq!(decoded.cells.len(), 2);
+        assert!(decoded.cells.windows(2).all(|pair| pair[0].position < pair[1].position));
+        assert!(decoded.validate_current_epoch(&world_snapshot.token).is_ok());
+        assert!(decoded.validate_required_positions(
+            &world_snapshot.token,
+            [pos(-1, 8, 5), pos(7, 3, -2)],
+        ).is_ok());
+        assert!(decoded.validate_required_positions(
+            &world_snapshot.token,
+            [pos(7, 3, -2)],
+        ).unwrap_err().contains("coverage mismatch"));
+
+        let mut stale = world_snapshot.token.clone();
+        stale.edit_ledger_revision += 1;
+        assert!(decoded.validate_current_epoch(&stale).is_err());
+
+        let error = decoded.validate_owner_states(&world_snapshot.token, |position| {
+            if position == pos(-1, 8, 5) {
+                Ok(Some(state("minecraft:air")))
+            } else {
+                Ok(decoded.cells.iter()
+                    .find(|entry| BlockPosition::from(entry.position) == position)
+                    .map(|entry| entry.block_state.clone()))
+            }
+        }, |_, _, _| Ok(())).unwrap_err();
+        assert!(error.contains("canonical block state"));
+
+        let mapping = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let valid = decoded.validate_owner_states(
+            &world_snapshot.token,
+            |position| {
+                Ok(decoded.cells.iter()
+                    .find(|entry| BlockPosition::from(entry.position) == position)
+                    .map(|entry| entry.block_state.clone()))
+            },
+            |_, canonical_state, fluid| {
+                if mapping.state_for(&fluid) == Some(canonical_state) {
+                    Ok(())
+                } else {
+                    Err("fluid sidecar does not match its canonical block codec".to_owned())
+                }
+            },
+        );
+        assert!(valid.is_ok());
+
+        let mut tampered = decoded.clone();
+        tampered.cells[0].fluid.level += 1;
+        let mismatch = tampered.validate_owner_states(
+            &world_snapshot.token,
+            |position| {
+                Ok(decoded.cells.iter()
+                    .find(|entry| BlockPosition::from(entry.position) == position)
+                    .map(|entry| entry.block_state.clone()))
+            },
+            |_, canonical_state, fluid| {
+                if mapping.state_for(&fluid) == Some(canonical_state) {
+                    Ok(())
+                } else {
+                    Err("fluid sidecar does not match its canonical block codec".to_owned())
+                }
+            },
+        ).unwrap_err();
+        assert!(mismatch.contains("canonical block codec"));
+    }
+
+    #[test]
     fn drained_fluid_cell_can_be_refilled_later_in_the_same_ordered_step() {
         let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
         let first_donor = fluid_sample(
@@ -941,17 +1210,14 @@ mod tests {
         assert_eq!(plan.accounting.initial_volume, 9);
         assert_eq!(plan.accounting.sink_consumed, 1);
         assert_eq!(plan.accounting.final_volume, 8);
+        // The first donor was drained and then refilled to its exact starting state.
+        // The final write-set is coalesced, so no redundant write is emitted for that cell.
+        assert!(!plan.fluid_cell_writes.iter().any(|write| write.position == pos(-1, 10, 0)));
+        assert!(!plan.block_state_writes.iter().any(|write| write.position == pos(-1, 10, 0)));
         assert_eq!(
             plan.fluid_cell_writes.iter()
-                .find(|write| write.position == pos(-1, 10, 0)).unwrap().next,
-            Some(SettledFluidCell { kind: FluidKind::Water, level: 1, source: false })
-        );
-        assert_eq!(
-            plan.block_state_writes.iter()
-                .find(|write| write.position == pos(-1, 10, 0)).unwrap().next_state,
-            profile(FluidKind::Water, "minecraft:water", state("minecraft:air"))
-                .state_for(&SettledFluidCell { kind: FluidKind::Water, level: 1, source: false })
-                .unwrap().clone()
+                .find(|write| write.position == pos(0, 10, 0)).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 7, source: false })
         );
     }
 

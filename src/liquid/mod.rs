@@ -11,8 +11,9 @@ mod waterfall_seed;
 
 pub use block_fluid::{
     FluidBlockStateMap, FluidBlockStateWrite, FluidCellSnapshot, FluidCellStateWrite,
-    FluidCellSurface, FluidStateMapping, FluidStepAccounting, FluidStepPlan, FluidStepRules,
-    FluidWorldEpochToken, FluidWorldSnapshot, MAX_FLUID_CELLS_PER_STEP,
+    FluidCellSurface, FluidPersistenceCheckpoint, FluidPersistentCell, FluidPersistentPosition,
+    FluidStateMapping, FluidStepAccounting, FluidStepPlan, FluidStepRules, FluidWorldEpochToken,
+    FluidWorldSnapshot, FLUID_PERSISTENCE_SCHEMA_VERSION, MAX_FLUID_CELLS_PER_STEP,
     MAX_FLUID_DONORS_PER_STEP, MAX_FLUID_PROFILE_STATES, MAX_FLUID_WRITES_PER_STEP,
     SettledFluidCell, plan_block_fluid_step,
 };
@@ -61,9 +62,10 @@ use bevy::prelude::*;
 /// Liquid simulation foundation and plugin registration.
 ///
 /// Settled block-space fluids have a deterministic CPU reference reducer that consumes
-/// canonical state snapshots and emits owner-epoch-tagged write intents. The owner commit and
-/// terrain scheduling bridge remain external to this module. This stateful block-fluid path is
-/// separate from the PBF particle owner and from the partial render-world solver below.
+/// canonical state snapshots and emits owner-epoch-tagged write intents. A versioned sidecar
+/// checkpoint captures settled cells but must be committed with the voxel owner's durable
+/// snapshot; the owner transaction and terrain scheduling bridge remain external to this module.
+/// This stateful block-fluid path is separate from the PBF particle owner and partial GPU solver.
 ///
 /// The PBF numerical oracle is used for reproducible shader-port tests. The render-world backend
 /// owns persistent GPU buffers and executes the current partial particle-solver passes.
