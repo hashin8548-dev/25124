@@ -35,7 +35,7 @@ use crate::{
         BlockSupportRule, CollisionShape, CollisionShapeTable, FaceTextureMaps,
         MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
         RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape,
-        StaticBlockAdapter, BooleanStateInteractionAdapter, WaterloggedBlockAdapter, UnitBox,
+        StaticBlockAdapter, BooleanStateInteractionAdapter, SourceBlockstateGeometryAdapter, WaterloggedBlockAdapter, UnitBox,
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
         minecraft_model_material_key, raycast_blocks,
@@ -1445,6 +1445,9 @@ struct MinecraftBlockStateAssetRuntime {
     /// This never registers blocks or assigns source textures as project materials.
     model_library: Option<Arc<crate::voxel::MinecraftBlockModelLibrary>>,
     model_library_error: Option<String>,
+    /// State-domain checked source geometry descriptors for the pinned 911 blockstate cohort.
+    source_geometry_adapter: Option<Arc<SourceBlockstateGeometryAdapter>>,
+    source_geometry_adapter_error: Option<String>,
     /// Canonical source-static descriptors; separate from runtime registry admission.
     static_adapter: Option<Arc<StaticBlockAdapter>>,
     static_adapter_error: Option<String>,
@@ -2726,6 +2729,27 @@ fn load_minecraft_source_blockstates(
                         library.blockstate_count(),
                         library.closure_sha256()
                     );
+                    if let Some(catalogue) = catalogue_runtime.catalogue.as_ref() {
+                        match SourceBlockstateGeometryAdapter::from_catalogue(catalogue, &library) {
+                            Ok(adapter) => {
+                                let coverage = adapter.coverage();
+                                info!(
+                                    "[VOXEL SOURCE GEOMETRY ADAPTER] indexed={}, complete_closures={}, incomplete_closures={}, model_applications={}, outside_model_index={}; admission_effect=none",
+                                    coverage.indexed_identities,
+                                    coverage.complete_model_closures,
+                                    coverage.incomplete_model_closures,
+                                    coverage.model_applications,
+                                    coverage.outside_model_index,
+                                );
+                                runtime.source_geometry_adapter = Some(Arc::new(adapter));
+                            }
+                            Err(error) => {
+                                let message = format!("source blockstate geometry adapter failed: {error}");
+                                warn!("{message}; source geometry resolution remains unavailable");
+                                runtime.source_geometry_adapter_error = Some(message);
+                            }
+                        }
+                    }
                     runtime.model_library = Some(Arc::new(library));
                 }
                 Err(error) => {

@@ -763,6 +763,31 @@ pub(super) struct MinecraftSourcePreviewMesh {
     pub unsupported_constructs: Vec<serde_json::Value>,
 }
 
+/// Resolve and mesh one catalogue block through the batch state-to-source-geometry adapter.
+/// This remains a render-only path: caller-provided owner materials are mandatory and no
+/// collision/selection/gameplay state is synthesized.
+pub(super) fn build_catalogue_source_block_meshes(
+    adapter: &crate::voxel::SourceBlockstateGeometryAdapter,
+    library: &MinecraftBlockModelLibrary,
+    state: &BlockStateKey,
+    position: BlockPosition,
+    block_origin_local: [f32; 3],
+    owner_material_key: impl Fn(&NamespacedId) -> Result<String, String>,
+) -> Result<Vec<MinecraftSourcePreviewMesh>, String> {
+    let descriptor = adapter.descriptor(&state.block_id).ok_or_else(|| {
+        format!("'{}' is outside the source model geometry index", state.block_id)
+    })?;
+    let properties = descriptor.resolve_properties(state)?;
+    build_minecraft_source_preview_meshes(
+        library,
+        &state.block_id,
+        &properties,
+        position,
+        block_origin_local,
+        owner_material_key,
+    )
+}
+
 /// Build a single block's source-derived model mesh without consulting or mutating the
 /// production BlockStateRegistry. This is a render-only data path: it creates no collision,
 /// selection, occlusion, physics, lifecycle or admission data.

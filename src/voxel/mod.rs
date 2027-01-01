@@ -28,6 +28,7 @@ mod region;
 mod render_acceptance;
 mod render_preview;
 mod static_adapter;
+mod source_geometry_adapter;
 mod state_adapters;
 mod section;
 mod snapshot;
@@ -158,6 +159,10 @@ pub use static_adapter::{
 pub use state_adapters::{
     BooleanStateInteractionAdapter, BooleanStateInteractionCoverage,
     WaterloggedBlockAdapter, WaterloggedBlockAdapterCoverage,
+};
+pub use source_geometry_adapter::{
+    SourceBlockstateGeometryAdapter, SourceBlockstateGeometryCoverage,
+    SourceBlockstateGeometryDescriptor,
 };
 pub use section::{SECTION_VOLUME, VoxelSection};
 pub use snapshot::{
