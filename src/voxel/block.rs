@@ -1328,8 +1328,9 @@ mod tests {
     use super::{
         BlockBehaviorHandler, BlockCapabilities, BlockFace, BlockLightProperties,
         BlockMiningProperties, BlockModel, BlockModelVariant, BlockPersistenceProperties,
-        BlockPositionOffset, BlockStateDefinition, BlockStateRegistry, BlockSupportFaces,
-        BlockSupportRule, CollisionShape, FaceCullingRule, FaceOcclusion, FaceTextureMaps,
+        BlockPositionOffset, BlockStateDefinition, BlockStateRegistry, BlockStateShapeVariant,
+        BlockSupportFaces, BlockSupportRule, CollisionShape, FaceCullingRule, FaceOcclusion,
+        FaceTextureMaps,
         FaceUvTransform, FluidCollisionPolicy, FluidKind, FluidProperties, ModelGeometry,
         PhysicalProperties, RenderClass, SelectionShape, StatePropertyDefinition, UnitBox,
     };
@@ -1720,6 +1721,73 @@ mod tests {
         assert_eq!(full_cube_hit.position, BlockPosition { x: 4, y: 0, z: 0 });
         assert!((full_cube_hit.distance - 1.0).abs() < 1.0e-9);
         assert_eq!(full_cube_hit.face, Some(BlockFace::East));
+    }
+
+    #[test]
+    fn state_shape_variants_resolve_minecraft_slab_collision_selection_and_support() {
+        let slab_type = StatePropertyDefinition::enumeration(
+            ["bottom".to_owned(), "top".to_owned(), "double".to_owned()],
+            Some("bottom".to_owned()),
+        ).unwrap();
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.state_shape_variants =
+            BlockStateShapeVariant::minecraft_slab("type").unwrap();
+        let mut registry = BlockStateRegistry::new();
+        registry.register(BlockStateDefinition {
+            block_id: NamespacedId::parse("minecraft:test_slab").unwrap(),
+            properties: BTreeMap::from([("type".to_owned(), slab_type)]),
+            capabilities,
+        }).unwrap();
+
+        let bottom = registry.canonicalize(&BlockStateKey::new(
+            NamespacedId::parse("minecraft:test_slab").unwrap(),
+            [("type".to_owned(), "bottom".to_owned())],
+        ).unwrap()).unwrap();
+        let top = registry.canonicalize(&BlockStateKey::new(
+            NamespacedId::parse("minecraft:test_slab").unwrap(),
+            [("type".to_owned(), "top".to_owned())],
+        ).unwrap()).unwrap();
+        let double = registry.canonicalize(&BlockStateKey::new(
+            NamespacedId::parse("minecraft:test_slab").unwrap(),
+            [("type".to_owned(), "double".to_owned())],
+        ).unwrap()).unwrap();
+        let definition = registry.definition(&bottom.block_id).unwrap();
+
+        let CollisionShape::Boxes { boxes } = definition.capabilities.collision_for_state(&bottom) else {
+            panic!("bottom slab must use a half-height collision box");
+        };
+        assert_eq!(boxes[0].min, [0.0, 0.0, 0.0]);
+        assert_eq!(boxes[0].max, [1.0, 0.5, 1.0]);
+        assert_eq!(definition.capabilities.selection_for_state(&bottom), &SelectionShape::SameAsCollision);
+        assert!(definition.capabilities.occlusion_for_state(&bottom).occludes(BlockFace::Down));
+        assert!(!definition.capabilities.occlusion_for_state(&bottom).occludes(BlockFace::Up));
+        assert!(definition.capabilities.support_faces_for_state(&bottom).supports_full_face(BlockFace::Down));
+        assert!(!definition.capabilities.support_faces_for_state(&bottom).supports_full_face(BlockFace::Up));
+
+        let CollisionShape::Boxes { boxes } = definition.capabilities.collision_for_state(&top) else {
+            panic!("top slab must use a half-height collision box");
+        };
+        assert_eq!(boxes[0].min, [0.0, 0.5, 0.0]);
+        assert_eq!(boxes[0].max, [1.0, 1.0, 1.0]);
+        assert!(definition.capabilities.occlusion_for_state(&top).occludes(BlockFace::Up));
+        assert!(definition.capabilities.support_faces_for_state(&top).supports_full_face(BlockFace::Up));
+
+        assert_eq!(definition.capabilities.collision_for_state(&double), &CollisionShape::FullCube);
+        assert!(definition.capabilities.support_faces_for_state(&double).is_full_cube());
+    }
+
+    #[test]
+    fn state_shape_variants_reject_undeclared_property_selectors() {
+        let mut capabilities = BlockCapabilities::full_cube();
+        capabilities.state_shape_variants =
+            BlockStateShapeVariant::minecraft_slab("type").unwrap();
+        let mut registry = BlockStateRegistry::new();
+        let error = registry.register(BlockStateDefinition {
+            block_id: NamespacedId::parse("minecraft:invalid_slab").unwrap(),
+            properties: BTreeMap::new(),
+            capabilities,
+        }).unwrap_err();
+        assert!(error.contains("undeclared property 'type'"));
     }
 
     #[test]
