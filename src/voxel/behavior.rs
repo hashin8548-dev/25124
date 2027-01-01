@@ -440,10 +440,13 @@ impl BlockSupportRule {
 
         match self {
             Self::None | Self::AnyBlockBelow => Ok(true),
-            Self::FullCubeBelow => Ok(support_definition.capabilities.support_faces.is_full_cube()),
+            Self::FullCubeBelow => Ok(support_definition
+                .capabilities
+                .support_faces_for_state(support_state)
+                .is_full_cube()),
             Self::SolidFaceBelow => Ok(support_definition
                 .capabilities
-                .support_faces
+                .support_faces_for_state(support_state)
                 .supports_full_face(BlockFace::Up)),
             Self::BlockIds { ids } => Ok(ids.iter().any(|id| id == &support_state.block_id)),
             Self::BlockTag { tag } => registry.block_tag_contains(tag, &support_state.block_id),
