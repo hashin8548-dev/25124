@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    VoxelBehaviorCommitResult, BlockPosition, BlockRayHit, BlockStateRegistry,
-    LoadedBlockCatalogue, MappingStatus, NamespacedId, SourceBehaviorClassification,
-    VoxelEditLedger, VoxelTargetStateChange, VoxelWorldOwner,
+    BlockBehaviorOwnerScope, BlockBehaviorScheduler, BlockBehaviorTrigger,
+    VoxelBehaviorCommitResult, BlockPosition, BlockRayHit, BlockStateKey,
+    BlockStateRegistry, LoadedBlockCatalogue, MappingStatus, NamespacedId,
+    SourceBehaviorClassification, VoxelEditLedger, VoxelTargetStateChange, VoxelWorldOwner,
 };
 
 fn boolean_domain() -> BTreeSet<String> {
@@ -539,6 +540,223 @@ fn toggle_boolean_state(state: &BlockStateKey, property: &str) -> Result<BlockSt
         if current == "true" { "false" } else { "true" }.to_owned(),
     );
     BlockStateKey::new(state.block_id.clone(), properties)
+}
+
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTickBehaviorDescriptor {
+    pub block_id: NamespacedId,
+    pub mapping_status: MappingStatus,
+    pub source_class_name: String,
+    pub evidence_path: String,
+    pub evidence_sha256: String,
+    pub source_random_tick: bool,
+    pub source_scheduled_tick: bool,
+    pub handler_random_tick: bool,
+    pub handler_scheduled_tick: bool,
+    pub behavior_registerable: bool,
+    pub blockers: Vec<String>,
+}
+
+impl SourceTickBehaviorDescriptor {
+    pub fn can_schedule(&self, trigger: BlockBehaviorTrigger) -> bool {
+        if !matches!(self.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly)
+            || !self.behavior_registerable
+            || !self.blockers.is_empty()
+        {
+            return false;
+        }
+        match trigger {
+            BlockBehaviorTrigger::RandomTick => self.source_random_tick && self.handler_random_tick,
+            BlockBehaviorTrigger::ScheduledTick => self.source_scheduled_tick && self.handler_scheduled_tick,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceTickBehaviorAdapterCoverage {
+    pub identities: usize,
+    pub random_tick_identities: usize,
+    pub scheduled_tick_identities: usize,
+    pub identities_with_both_tick_kinds: usize,
+    pub registerable_handlers: usize,
+    pub admitted_random_tick_identities: usize,
+    pub admitted_scheduled_tick_identities: usize,
+}
+
+/// Binds source-observed randomTick/scheduledTick methods to the bounded owner scheduler.
+/// The authoritative world simulation supplies selected random positions and source delay
+/// intervals. This adapter never guesses RNG state, random-tick frequency or scheduled delay.
+#[derive(Clone, Debug, Default)]
+pub struct SourceTickBehaviorAdapter {
+    descriptors: BTreeMap<NamespacedId, SourceTickBehaviorDescriptor>,
+}
+
+impl SourceTickBehaviorAdapter {
+    pub fn from_catalogue(catalogue: &LoadedBlockCatalogue) -> Result<Self, String> {
+        const VERIFIED_REVIEW: &str =
+            "verified_pinned_1_19_2_class_superclass_and_implemented_interface_mapping";
+        let mut descriptors = BTreeMap::new();
+
+        for entry in &catalogue.ordered_entries {
+            let Some(evidence) = entry.source_behavior.as_ref() else { continue };
+            if evidence.classification != SourceBehaviorClassification::Dynamic {
+                continue;
+            }
+            let methods = &evidence.lifecycle_method_names;
+            let families = &evidence.handler_families;
+            let source_random_tick = families.iter().any(|family| family == "random_tick")
+                && methods.iter().any(|method| method == "randomTick");
+            let source_scheduled_tick = families.iter().any(|family| family == "scheduled_tick")
+                && methods.iter().any(|method| method == "scheduledTick");
+            if !source_random_tick && !source_scheduled_tick {
+                continue;
+            }
+
+            let block_id = NamespacedId::parse(&entry.block_id)?;
+            if evidence.review_status != VERIFIED_REVIEW {
+                return Err(format!(
+                    "{block_id} tick lifecycle methods are not bound to the verified pinned source class review"
+                ));
+            }
+            if !valid_sha256(&evidence.evidence_sha256) {
+                return Err(format!("{block_id} tick lifecycle evidence SHA-256 is malformed"));
+            }
+
+            let behavior = entry.behavior_definition.as_ref();
+            let handler_random_tick = behavior.is_some_and(|definition| {
+                definition.handler.supports_trigger(BlockBehaviorTrigger::RandomTick)
+            });
+            let handler_scheduled_tick = behavior.is_some_and(|definition| {
+                definition.handler.supports_trigger(BlockBehaviorTrigger::ScheduledTick)
+            });
+            let behavior_registerable = behavior.is_some_and(|definition| definition.is_registerable());
+            let mut blockers = Vec::new();
+            if !matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly) {
+                blockers.push(format!("canonical mapping remains {:?}", entry.status));
+            }
+            if !behavior_registerable {
+                blockers.push(
+                    "typed behavior is blocked or incomplete; source tick method alone cannot authorize evaluation"
+                        .to_owned()
+                );
+            }
+            if source_random_tick && !handler_random_tick {
+                blockers.push(
+                    "source randomTick method has no matching registerable RandomTick handler"
+                        .to_owned()
+                );
+            }
+            if source_scheduled_tick && !handler_scheduled_tick {
+                blockers.push(
+                    "source scheduledTick method has no matching registerable ScheduledTick handler"
+                        .to_owned()
+                );
+            }
+
+            let descriptor = SourceTickBehaviorDescriptor {
+                block_id: block_id.clone(),
+                mapping_status: entry.status,
+                source_class_name: evidence.source_class_name.clone().unwrap_or_default(),
+                evidence_path: evidence.evidence_path.clone(),
+                evidence_sha256: evidence.evidence_sha256.clone(),
+                source_random_tick,
+                source_scheduled_tick,
+                handler_random_tick,
+                handler_scheduled_tick,
+                behavior_registerable,
+                blockers,
+            };
+            if descriptors.insert(block_id.clone(), descriptor).is_some() {
+                return Err(format!("source tick adapter repeats identity '{block_id}'"));
+            }
+        }
+
+        Ok(Self { descriptors })
+    }
+
+    pub fn descriptor(&self, block_id: &NamespacedId) -> Option<&SourceTickBehaviorDescriptor> {
+        self.descriptors.get(block_id)
+    }
+
+    pub fn descriptors(&self) -> impl Iterator<Item = (&NamespacedId, &SourceTickBehaviorDescriptor)> {
+        self.descriptors.iter()
+    }
+
+    pub fn coverage(&self) -> SourceTickBehaviorAdapterCoverage {
+        let mut coverage = SourceTickBehaviorAdapterCoverage {
+            identities: self.descriptors.len(),
+            ..SourceTickBehaviorAdapterCoverage::default()
+        };
+        for descriptor in self.descriptors.values() {
+            coverage.random_tick_identities += descriptor.source_random_tick as usize;
+            coverage.scheduled_tick_identities += descriptor.source_scheduled_tick as usize;
+            coverage.identities_with_both_tick_kinds +=
+                (descriptor.source_random_tick && descriptor.source_scheduled_tick) as usize;
+            coverage.registerable_handlers += descriptor.behavior_registerable as usize;
+            coverage.admitted_random_tick_identities +=
+                descriptor.can_schedule(BlockBehaviorTrigger::RandomTick) as usize;
+            coverage.admitted_scheduled_tick_identities +=
+                descriptor.can_schedule(BlockBehaviorTrigger::ScheduledTick) as usize;
+        }
+        coverage
+    }
+
+    /// Enqueue a random tick position selected by the authoritative world random-tick sampler.
+    pub fn schedule_random_tick(
+        &self,
+        scheduler: &mut BlockBehaviorScheduler,
+        owner_scope: BlockBehaviorOwnerScope,
+        current_tick: u64,
+        position: BlockPosition,
+        expected_state: BlockStateKey,
+    ) -> Result<u64, String> {
+        self.require_trigger(&expected_state, BlockBehaviorTrigger::RandomTick)?;
+        scheduler.schedule_at(
+            owner_scope, current_tick, position, expected_state,
+            BlockBehaviorTrigger::RandomTick,
+        )
+    }
+
+    /// Enqueue a source-specified delayed tick. delay_ticks must come from the pinned source
+    /// policy; the adapter does not infer timing from a block-family or class name.
+    pub fn schedule_scheduled_tick(
+        &self,
+        scheduler: &mut BlockBehaviorScheduler,
+        owner_scope: BlockBehaviorOwnerScope,
+        current_tick: u64,
+        delay_ticks: u32,
+        position: BlockPosition,
+        expected_state: BlockStateKey,
+    ) -> Result<u64, String> {
+        self.require_trigger(&expected_state, BlockBehaviorTrigger::ScheduledTick)?;
+        scheduler.schedule_after(
+            owner_scope, current_tick, delay_ticks, position, expected_state,
+        )
+    }
+
+    fn require_trigger(
+        &self,
+        state: &BlockStateKey,
+        trigger: BlockBehaviorTrigger,
+    ) -> Result<&SourceTickBehaviorDescriptor, String> {
+        let descriptor = self.descriptors.get(&state.block_id).ok_or_else(|| {
+            format!("'{}' has no reviewed source tick descriptor", state.block_id)
+        })?;
+        if !descriptor.can_schedule(trigger) {
+            return Err(format!(
+                "{} cannot schedule {:?}: {}",
+                state.block_id, trigger, descriptor.blockers.join("; ")
+            ));
+        }
+        Ok(descriptor)
+    }
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 

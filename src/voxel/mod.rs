@@ -159,7 +159,8 @@ pub use static_adapter::{
 };
 pub use state_adapters::{
     BooleanStateInteractionAdapter, BooleanStateInteractionCoverage, SourceBlockUseAdapter,
-    SourceBlockUseAdapterCoverage, WaterloggedBlockAdapter, WaterloggedBlockAdapterCoverage,
+    SourceBlockUseAdapterCoverage, SourceTickBehaviorAdapter, SourceTickBehaviorAdapterCoverage,
+    SourceTickBehaviorDescriptor, WaterloggedBlockAdapter, WaterloggedBlockAdapterCoverage,
 };
 pub use source_geometry_adapter::{
     SourceBlockstateGeometryAdapter, SourceBlockstateGeometryCoverage,

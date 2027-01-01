@@ -1443,6 +1443,8 @@ struct VoxelCatalogueRuntime {
     catalogue: Option<crate::voxel::LoadedBlockCatalogue>,
     source_block_use: Option<Arc<crate::voxel::SourceBlockUseAdapter>>,
     source_block_use_error: Option<String>,
+    source_tick_adapter: Option<Arc<crate::voxel::SourceTickBehaviorAdapter>>,
+    source_tick_adapter_error: Option<String>,
     error: Option<String>,
 }
 
@@ -2681,6 +2683,26 @@ fn load_voxel_block_catalogue(
                 counts[4],
                 catalogue.registry.definitions().count()
             );
+            match crate::voxel::SourceTickBehaviorAdapter::from_catalogue(&catalogue) {
+                Ok(adapter) => {
+                    let coverage = adapter.coverage();
+                    info!(
+                        "[VOXEL SOURCE TICK ADAPTER] identities={}, random_tick={}, scheduled_tick={}, both={}, registerable_handlers={}, admitted_random={}, admitted_scheduled={}; timing_and_rng=caller_supplied",
+                        coverage.identities,
+                        coverage.random_tick_identities,
+                        coverage.scheduled_tick_identities,
+                        coverage.identities_with_both_tick_kinds,
+                        coverage.registerable_handlers,
+                        coverage.admitted_random_tick_identities,
+                        coverage.admitted_scheduled_tick_identities,
+                    );
+                    runtime.source_tick_adapter = Some(Arc::new(adapter));
+                }
+                Err(error) => {
+                    warn!("[VOXEL SOURCE TICK ADAPTER] {error}; tick scheduling remains unavailable");
+                    runtime.source_tick_adapter_error = Some(error);
+                }
+            }
             match crate::voxel::SourceBlockUseAdapter::from_catalogue(&catalogue) {
                 Ok(adapter) => {
                     let coverage = adapter.coverage();
