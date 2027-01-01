@@ -3547,7 +3547,7 @@ mod voxel_material_resolver_tests {
     };
     use crate::{
         config::RuntimeConfig,
-        voxel::{BlockFace, BlockStateKey, FaceTextureMaps},
+        voxel::{BlockFace, BlockStateKey, FaceTextureMaps, NamespacedId},
     };
 
     fn project_runtime_config() -> RuntimeConfig {
