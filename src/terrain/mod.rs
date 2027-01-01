@@ -3805,21 +3805,28 @@ mod voxel_material_resolver_tests {
         let config = project_runtime_config();
         assert_eq!(
             try_resolve_source_preview_owner_pbr_material_key(
-                &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+                &NamespacedId::parse("minecraft:block/stone").unwrap(),
                 &config,
             )
             .unwrap(),
-            Some("dirt".to_owned()),
-            "exact configured owner assets reuse the existing Dirt PBR material key"
+            Some("stone".to_owned()),
+            "a unique exact configured owner asset reuses its existing PBR material key"
         );
         assert_eq!(
             resolve_source_preview_owner_pbr_material_key(
-                &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+                &NamespacedId::parse("minecraft:block/stone").unwrap(),
                 &config,
             )
             .unwrap(),
-            "dirt"
+            "stone"
         );
+        let dirt = try_resolve_source_preview_owner_pbr_material_key(
+            &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+            &config,
+        ).unwrap_err();
+        assert!(dirt.contains("ambiguous owner PBR bindings"));
+        assert!(dirt.contains("dirt"));
+        assert!(dirt.contains("mud"));
         assert_eq!(
             resolve_source_preview_owner_pbr_material_key(
                 &NamespacedId::parse("minecraft:block/oak_log").unwrap(),
