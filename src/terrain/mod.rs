@@ -4742,7 +4742,6 @@ struct VoxelRegionRebuildSystemParams<'w, 's> {
     owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
     state: ResMut<'w, TerrainStreamingState>,
     products: ResMut<'w, VoxelChunkProductRegistry>,
-    roots: Query<'w, 's, (Entity, &'static mut TerrainChunkRoot)>,
     store: ResMut<'w, VoxelChunkReadStore>,
     events: ResMut<'w, VoxelChunkEventFeed>,
     commands: Commands<'w, 's>,
@@ -4751,6 +4750,7 @@ struct VoxelRegionRebuildSystemParams<'w, 's> {
 
 fn rebuild_voxel_region_snapshots(
     params: VoxelRegionRebuildSystemParams,
+    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
     let VoxelRegionRebuildSystemParams {
@@ -4765,7 +4765,6 @@ fn rebuild_voxel_region_snapshots(
         owner_runtime,
         mut state,
         mut products,
-        mut roots,
         mut store,
         mut events,
         mut commands,
