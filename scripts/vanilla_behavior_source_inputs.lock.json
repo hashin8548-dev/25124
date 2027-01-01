@@ -32,13 +32,14 @@
       "checksum_url": "https://maven.fabricmc.net/net/fabricmc/yarn/1.19.2%2Bbuild.28/yarn-1.19.2%2Bbuild.28-tiny.gz.sha256",
       "allowed_host": "maven.fabricmc.net",
       "max_bytes": 2097152,
-      "sha256": null,
-      "digest_status": "pending_exact_digest_capture",
+      "sha256": "175f60102f4807fe1b046aec48b58e0b3bb53441b9e50c3d57596bef2c8f2ec5",
+      "digest_status": "pinned_verified_source_lock",
       "published_at": "2022-10-19T08:58:00Z",
       "published_size": "846K",
       "mapping_contract": "FabricMC Yarn build task publishes a gzip-compressed Tiny mapping with official, intermediary and named namespaces. The audit consumes the Tiny CLASS/METHOD/FIELD records.",
       "license": "CC0-1.0",
-      "provenance_note": "The exact official artifact and its SHA-256 sidecar are publicly listed. The sidecar body was not captured in this run, so its digest is deliberately null. --allow-upstream-sidecar can recover and verify the bytes against the Maven sidecar, but that result remains unpinned until the observed digest is copied into this lock and strict acquisition is rerun."
+      "provenance_note": "The exact official Fabric Maven artifact was reported verified against its official .sha256 sidecar by the source-input artifact at WIP head fcd7f8ba18a8cf7f093cb675309e99c818172c3d. Its observed SHA-256 175f60102f4807fe1b046aec48b58e0b3bb53441b9e50c3d57596bef2c8f2ec5 is frozen here as the immutable source-lock digest. Strict acquisition now verifies downloaded or existing artifact bytes against this exact lock value; the official checksum_url is retained for provenance and the sidecar-only fallback remains available only when deliberately operating with an unpinned input.",
+      "verification_report_head": "fcd7f8ba18a8cf7f093cb675309e99c818172c3d"
     },
     "prismarine_blocks": {
       "path": "target/voxel-catalogue-reference/minecraft-data-1.19.2-blocks.json",
@@ -55,7 +56,10 @@
       "byte_size": 655460,
       "block_records": 933,
       "unique_numeric_ids": 933,
-      "numeric_id_range": [0, 932],
+      "numeric_id_range": [
+        0,
+        932
+      ],
       "provenance_note": "The exact JSON was fetched at the immutable upstream commit; Git blob SHA, byte size and independently computed SHA-256 agree. PrismarineJS describes blocks.json as generated protocol/registry data. It supports identity and registry metadata reconciliation, not gameplay semantics or vanilla implementation behavior."
     },
     "block_system_source_reconciliation": {

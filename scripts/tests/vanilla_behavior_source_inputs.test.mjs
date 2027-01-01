@@ -25,7 +25,7 @@ function fakeResponse(bytes, url) {
   };
 }
 
-test("source lock pins Prismarine's exact 1.19.2 registry file and leaves owner/Yarn digests explicitly open", () => {
+test("source lock pins Prismarine and the sidecar-verified Yarn build-28 artifact while owner reconciliation remains open", () => {
   const lock = readVanillaBehaviorSourceLock();
   const prismarine = lock.inputs.prismarine_blocks;
   assert.equal(prismarine.git_commit, "895d57aa998b20b6a991faae10188f0a00966ecf");
@@ -33,8 +33,18 @@ test("source lock pins Prismarine's exact 1.19.2 registry file and leaves owner/
   assert.equal(prismarine.sha256, "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f");
   assert.equal(prismarine.block_records, 933);
   assert.deepEqual(prismarine.numeric_id_range, [0, 932]);
-  assert.equal(lock.inputs.yarn_tiny.sha256, null);
+  const yarn = lock.inputs.yarn_tiny;
+  assert.equal(yarn.version, "1.19.2+build.28");
+  assert.equal(yarn.url, "https://maven.fabricmc.net/net/fabricmc/yarn/1.19.2%2Bbuild.28/yarn-1.19.2%2Bbuild.28-tiny.gz");
+  assert.equal(yarn.checksum_url, "https://maven.fabricmc.net/net/fabricmc/yarn/1.19.2%2Bbuild.28/yarn-1.19.2%2Bbuild.28-tiny.gz.sha256");
+  assert.equal(yarn.allowed_host, "maven.fabricmc.net");
+  assert.equal(yarn.sha256, "175f60102f4807fe1b046aec48b58e0b3bb53441b9e50c3d57596bef2c8f2ec5");
+  assert.equal(yarn.digest_status, "pinned_verified_source_lock");
+  assert.equal(yarn.verification_report_head, "fcd7f8ba18a8cf7f093cb675309e99c818172c3d");
+  assert.match(yarn.provenance_note, /official Fabric Maven artifact/);
+  assert.match(yarn.provenance_note, /official \.sha256 sidecar/);
   assert.equal(lock.inputs.block_system_source_reconciliation.sha256, null);
+  assert.equal(lock.inputs.block_system_source_reconciliation.digest_status, "blocked_owner_recovery");
   assert.equal(lock.expected_behavior_matrix.sha256, "bdfc30d6d0c01a3f4def6aed5f79c7a2f7cc78ec98ce4d29243839f4d2e43496");
 });
 
@@ -263,6 +273,57 @@ test("behavior audit prerequisite fails closed on unpinned, missing, mismatched 
       }),
       /prismarine: source-lock path does not match/,
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test("strict Yarn acquisition uses the exact source-lock digest and rejects tampered artifact bytes", async () => {
+  const root = temporaryRoot();
+  try {
+    const lock = readVanillaBehaviorSourceLock();
+    const input = lock.inputs.yarn_tiny;
+    assert.equal(input.sha256, "175f60102f4807fe1b046aec48b58e0b3bb53441b9e50c3d57596bef2c8f2ec5");
+    assert.equal(input.digest_status, "pinned_verified_source_lock");
+    const tampered = Buffer.from("tampered Yarn Tiny artifact bytes");
+    const requested = [];
+    const result = await acquireSidecarVerifiedInput({
+      projectRoot: root,
+      input,
+      allowUpstreamSidecar: true,
+      fetchImpl: async (url) => {
+        requested.push(url);
+        return fakeResponse(tampered, url);
+      },
+    });
+
+    assert.equal(result.status, "blocked_download_hash_mismatch");
+    assert.equal(result.expected_sha256, input.sha256);
+    assert.equal(result.observed_sha256, sha256Hex(tampered));
+    assert.equal(result.write, "refused");
+    assert.deepEqual(requested, [input.url], "a pinned strict acquisition must use the lock, not sidecar-only fallback");
+    assert.equal(fs.existsSync(path.join(root, input.path)), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pinned Yarn does not make the behavior matrix ready while owner reconciliation is unrecovered", async () => {
+  const root = temporaryRoot();
+  try {
+    const lock = readVanillaBehaviorSourceLock();
+    const report = await acquireVanillaBehaviorSourceInputs({
+      projectRoot: root,
+      lock,
+      checkOnly: true,
+    });
+    assert.equal(report.inputs.yarn_tiny.status, "blocked_input_missing");
+    assert.equal(report.inputs.block_system_source_reconciliation.status, "blocked_owner_recovery");
+    assert.equal(report.matrix_ready, false);
+    assert.ok(report.blockers.some((item) =>
+      item.input === "block_system_source_reconciliation" && item.status === "blocked_owner_recovery"
+    ));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
