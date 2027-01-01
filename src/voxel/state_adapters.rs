@@ -385,15 +385,11 @@ impl SourceBlockUseAdapter {
         let Some(descriptor) = self.descriptors.get(&target.state.block_id) else {
             return Ok(None);
         };
+        // A blocked source-use action must not consume the user's right-click. The same
+        // input may still place the selected creative block in the adjacent cell. Only an
+        // admitted source behavior may take precedence over ordinary placement.
         if !matches!(descriptor.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly) {
-            return Err(format!(
-                "{} source use behavior is not admitted ({:?}); source class={} evidence={}#{}",
-                descriptor.block_id,
-                descriptor.mapping_status,
-                descriptor.source_class_name,
-                descriptor.evidence_path,
-                descriptor.evidence_sha256
-            ));
+            return Ok(None);
         }
 
         let epoch = owner.read_epoch()?;
