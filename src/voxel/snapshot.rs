@@ -5,7 +5,7 @@ use super::{
     NamespacedId, VoxelAccessError, VoxelChunk, VoxelChunkRegion,
 };
 
-pub const VOXEL_COLLISION_SNAPSHOT_VERSION: u32 = 2;
+pub const VOXEL_COLLISION_SNAPSHOT_VERSION: u32 = 3;
 pub const SOURCE_COLLISION_SHAPE_CAPACITY: usize = 4096;
 const SOURCE_SHAPE_COLUMNS: usize = 16 * 16;
 const EMPTY_INTERVAL: [u8; 2] = [0, 0];
@@ -30,19 +30,23 @@ pub struct CollisionShapeTable {
     registry_fingerprint: u64,
     records: Vec<SourceCollisionShapeRecord>,
     block_shape_ids: BTreeMap<NamespacedId, u16>,
+    shape_ids: BTreeMap<String, u16>,
 }
 
 impl CollisionShapeTable {
     pub fn from_registry(registry: &BlockStateRegistry) -> Result<Self, String> {
         let mut unique = BTreeMap::<String, CollisionShape>::new();
         for definition in registry.definitions() {
-            let shape = &definition.capabilities.collision;
-            if *shape == CollisionShape::None {
-                continue;
+            let mut shapes = vec![&definition.capabilities.collision];
+            shapes.extend(definition.capabilities.state_shape_variants.iter().map(|variant| &variant.collision));
+            for shape in shapes {
+                if *shape == CollisionShape::None {
+                    continue;
+                }
+                let key = serde_json::to_string(shape)
+                    .map_err(|error| format!("could not canonicalize collision shape: {error}"))?;
+                unique.entry(key).or_insert_with(|| shape.clone());
             }
-            let key = serde_json::to_string(shape)
-                .map_err(|error| format!("could not canonicalize collision shape: {error}"))?;
-            unique.entry(key).or_insert_with(|| shape.clone());
         }
         if unique.len() > SOURCE_COLLISION_SHAPE_CAPACITY {
             return Err(format!(
@@ -97,6 +101,7 @@ impl CollisionShapeTable {
             registry_fingerprint,
             records,
             block_shape_ids,
+            shape_ids,
         })
     }
 
@@ -114,6 +119,27 @@ impl CollisionShapeTable {
 
     pub fn shape_id_for_block(&self, block_id: &NamespacedId) -> Option<u16> {
         self.block_shape_ids.get(block_id).copied()
+    }
+
+    /// Resolve the source collision shape for one canonical state. Zero is the stable
+    /// no-collision sentinel; all non-zero values index records() exactly as before.
+    pub fn shape_id_for_state(
+        &self,
+        state: &BlockStateKey,
+        registry: &BlockStateRegistry,
+    ) -> Result<Option<u16>, String> {
+        let canonical = registry.canonicalize(state)?;
+        let definition = registry.definition(&canonical.block_id)
+            .expect("registry canonicalization guarantees a definition");
+        let shape = definition.capabilities.collision_for_state(&canonical);
+        if *shape == CollisionShape::None {
+            return Ok(Some(0));
+        }
+        let key = serde_json::to_string(shape)
+            .map_err(|error| format!("could not canonicalize collision shape: {error}"))?;
+        self.shape_ids.get(&key).copied().map(Some).ok_or_else(|| {
+            format!("{} state collision shape is absent from its table", canonical.block_id)
+        })
     }
 }
 
