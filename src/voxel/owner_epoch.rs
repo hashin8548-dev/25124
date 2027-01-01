@@ -229,6 +229,13 @@ pub struct VoxelEditCommitResult {
     pub edit_ledger_revision: u64,
 }
 
+/// State transition applied by the shared waterloggable-block adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoxelWaterlogInteraction {
+    Fill,
+    Drain,
+}
+
 fn validate_placement_support(
     epoch: &VoxelWorldEpoch,
     destination: BlockPosition,
@@ -504,6 +511,92 @@ impl VoxelWorldOwner {
                 target.position,
                 target.state.clone(),
                 BlockStateKey::air(),
+                coord,
+                revision,
+            ))
+        })
+    }
+
+    /// Applies the shared waterlogging adapter to any registered block whose source-backed
+    /// descriptor declares waterloggable=true and an explicit boolean waterlogged property.
+    /// The target token, block state, chunk revision, owner epoch and session overlay are
+    /// validated/committed under the same owner publication lock as ordinary placement.
+    pub fn interact_waterlogged_target_with_ledger(
+        &self,
+        target: &BlockRayHit,
+        interaction: VoxelWaterlogInteraction,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelEditCommitResult, String> {
+        self.commit_edit(ledger, |next| {
+            validate_interaction_target(next, target)?;
+            let coord = target.source_chunk_coord;
+            let mut chunk = next.region.source_chunk(coord).cloned().ok_or_else(|| {
+                format!("voxel target chunk {coord:?} is outside the owner region")
+            })?;
+            let definition = next
+                .registry
+                .definition(&target.state.block_id)
+                .ok_or_else(|| {
+                    format!(
+                        "voxel target block {} is no longer registered",
+                        target.state.block_id
+                    )
+                })?;
+            if !definition.capabilities.waterloggable {
+                return Err(format!(
+                    "block {} does not declare waterloggable capability",
+                    target.state.block_id
+                ));
+            }
+            let property = definition.properties.get("waterlogged").ok_or_else(|| {
+                format!(
+                    "waterloggable block {} has no waterlogged state property",
+                    target.state.block_id
+                )
+            })?;
+            if property.allowed_values != BTreeSet::from(["false".to_owned(), "true".to_owned()]) {
+                return Err(format!(
+                    "waterlogged property for {} must be the explicit boolean domain",
+                    target.state.block_id
+                ));
+            }
+
+            let current_value = target.state.property("waterlogged").ok_or_else(|| {
+                format!(
+                    "current state for {} is missing waterlogged",
+                    target.state.block_id
+                )
+            })?;
+            let next_value = match interaction {
+                VoxelWaterlogInteraction::Fill => "true",
+                VoxelWaterlogInteraction::Drain => "false",
+            };
+            if current_value == next_value {
+                return Err(format!(
+                    "block {} is already waterlogged={next_value}",
+                    target.state.block_id
+                ));
+            }
+
+            let mut properties = target.state.properties.clone();
+            properties.insert("waterlogged".to_owned(), next_value.to_owned());
+            let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
+            let state = next.registry.canonicalize(&state)?;
+            chunk
+                .set_block_state_registered(target.position, state.clone(), &next.registry)
+                .map_err(|error| {
+                    format!(
+                        "could not update waterlogged state at {:?}: {error}",
+                        target.position
+                    )
+                })?;
+            let revision = chunk.chunk_revision();
+            let replacement = next.region.with_replaced_source_chunk(chunk)?;
+            next.region = Arc::new(replacement);
+            Ok((
+                target.position,
+                target.state.clone(),
+                state,
                 coord,
                 revision,
             ))
