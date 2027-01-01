@@ -1701,6 +1701,7 @@ fn c48_parsed_source_owner_pbr_products_install_through_voxelterrain_lifecycle()
         DVec3::ZERO,
         None,
         Some(&model_assets),
+        None,
     )
     .expect("C48 must use the actual production VoxelTerrain region worker");
     assert_eq!(build.block_count, 6);
@@ -1883,7 +1884,7 @@ fn c48_parsed_source_owner_pbr_products_install_through_voxelterrain_lifecycle()
         .insert_resource(super::VoxelCatalogueRuntime {
             loaded: true,
             catalogue: Some(test_catalogue),
-            error: None,
+            ..Default::default()
         })
         .insert_resource(worker_fixture)
         .init_resource::<super::MinecraftModelAssetRuntime>()

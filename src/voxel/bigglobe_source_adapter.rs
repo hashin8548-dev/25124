@@ -32,7 +32,7 @@ pub struct BigGlobeSourceIdentityDescriptor {
     pub registry_field_name: String,
     pub registry_field_descriptor: String,
     pub concrete_block_class: String,
-    pub source_class_name: String,
+    pub source_class_name: Option<String>,
     pub class_binding_status: String,
     pub class_superclass: Option<String>,
     pub source_custom_class: bool,

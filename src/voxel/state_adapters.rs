@@ -451,7 +451,10 @@ impl SourceBlockUseAdapter {
         if current_chunk.chunk_revision() != target.chunk_revision {
             return Err("paired door target source chunk revision is stale".to_owned());
         }
-        let current_target = epoch.region().get_block_state(target.position)?
+        let current_target = epoch
+            .region()
+            .get_block_state(target.position)
+            .map_err(|error| error.to_string())?
             .ok_or_else(|| "paired door target position is outside the owner region".to_owned())?;
         if epoch.registry().canonicalize(&current_target)? != target.state {
             return Err("paired door target state changed after the hit was captured".to_owned());
@@ -479,7 +482,10 @@ impl SourceBlockUseAdapter {
             ));
         };
         let sibling_position = BlockPosition { y: sibling_y, ..target.position };
-        let sibling_raw = epoch.region().get_block_state(sibling_position)?
+        let sibling_raw = epoch
+            .region()
+            .get_block_state(sibling_position)
+            .map_err(|error| error.to_string())?
             .ok_or_else(|| "paired door half is outside the owner region".to_owned())?;
         let sibling_state = epoch.registry().canonicalize(&sibling_raw)?;
         if sibling_state.block_id != target.state.block_id {

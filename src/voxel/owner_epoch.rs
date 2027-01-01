@@ -230,7 +230,7 @@ pub struct VoxelEditCommitResult {
 }
 
 /// One state-only change selected from the same immutable owner epoch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VoxelTargetStateChange {
     pub target: BlockRayHit,
     pub next_state: BlockStateKey,
@@ -1956,7 +1956,7 @@ fn validate_region(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::{BlockStateDefinition, BlockStateKey, DimensionBounds};
+    use crate::voxel::{BlockStateDefinition, BlockStateKey, DimensionBounds, NamespacedId};
     #[test]
     fn multi_target_interaction_state_changes_publish_in_one_epoch() {
         let mut registry = BlockStateRegistry::new();

@@ -1706,6 +1706,16 @@ impl Plugin for TerrainPlugin {
                     stream_terrain_chunks,
                     sync_voxel_chunk_read_views,
                     rebuild_voxel_region_snapshots,
+                )
+                    .chain()
+                    .after(crate::camera::CameraUpdateSet)
+                    .after(crate::world::ChunkStreamingUpdateSet)
+                    .after(crate::blocks::BlockUpdateSet)
+                    .in_set(TerrainStreamingUpdateSet),
+            )
+            .add_systems(
+                Update,
+                (
                     process_voxel_block_behaviors,
                     update_voxel_interaction_target,
                     handle_voxel_interaction_input,
@@ -1713,6 +1723,7 @@ impl Plugin for TerrainPlugin {
                     draw_voxel_interaction_highlight,
                 )
                     .chain()
+                    .after(rebuild_voxel_region_snapshots)
                     .after(crate::camera::CameraUpdateSet)
                     .after(crate::world::ChunkStreamingUpdateSet)
                     .after(crate::blocks::BlockUpdateSet)
