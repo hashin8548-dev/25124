@@ -272,6 +272,52 @@ function adapterPlan(sourceClass, classFamilies, interfaceFamilies) {
   };
 }
 
+function buildStateShapePlan(blockId, familyIds, sourceProperties) {
+  const plans = [];
+  const blockers = [];
+  if (familyIds.includes("stateful_slab_geometry")) {
+    const type = sourceProperties?.type;
+    const allowed = sortedUnique(type?.allowed_values ?? [], blockId + ".type.allowed_values");
+    const required = ["bottom", "double", "top"];
+    if (required.some((value) => !allowed.includes(value))) {
+      blockers.push("SlabBlock type state does not contain the exact bottom/top/double domain");
+    } else {
+      plans.push({
+        family_id: "stateful_slab_geometry",
+        runtime_template: "BlockStateShapeVariant::minecraft_slab",
+        selector_property: "type",
+        selector_values: required,
+        ignored_state_properties: ["waterlogged"],
+        variants: [
+          {
+            when: { type: "bottom" },
+            collision: { kind: "boxes", boxes: [{ min: [0, 0, 0], max: [1, 0.5, 1] }] },
+            selection: { kind: "same_as_collision" },
+            occlusion_full_faces: ["down"],
+            support_full_faces: ["down"],
+          },
+          {
+            when: { type: "top" },
+            collision: { kind: "boxes", boxes: [{ min: [0, 0.5, 0], max: [1, 1, 1] }] },
+            selection: { kind: "same_as_collision" },
+            occlusion_full_faces: ["up"],
+            support_full_faces: ["up"],
+          },
+          {
+            when: { type: "double" },
+            collision: { kind: "full_cube" },
+            selection: { kind: "same_as_collision" },
+            occlusion_full_faces: ["down", "east", "north", "south", "up", "west"],
+            support_full_faces: ["down", "east", "north", "south", "up", "west"],
+          },
+        ],
+        source_semantics: "Minecraft 1.19.2 SlabBlock bottom/top/double geometry; waterlogged is shape-invariant",
+      });
+    }
+  }
+  return { plans, blockers };
+}
+
 function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const effective = overlay ? { ...entry, ...overlay, block_id: entry.block_id, status: entry.status, canonical_source: entry.canonical_source } : entry;
   const behavior = validateBehavior(effective);
@@ -285,6 +331,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     }
   }
   const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies);
+  const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies, state?.properties ?? {});
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
   const blockers = new Set();
@@ -310,6 +357,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   if (behavior.source.classification === "dynamic" && behavior.methods.length) {
     blockers.add("source lifecycle callbacks are not fully integrated with the voxel owner");
   }
+  for (const item of stateShape.blockers) blockers.add("state shape: " + item);
 
   const readiness = {
     canonical_status: entry.status,
@@ -346,6 +394,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     target_semantics: effective.target_semantics ?? null,
     behavior_definition: { disposition: behavior.wrapper.disposition, handler: behavior.handler, blockers: behavior.blockers },
     adapter_plan: plan,
+    state_shape_plan: stateShape.plans,
     model_source: closure ? {
       blockstate: closure.blockstate,
       closure_status: closure.closure_status,
