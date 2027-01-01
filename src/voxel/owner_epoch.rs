@@ -42,8 +42,6 @@ pub struct VoxelOwnerEpochEvent {
     /// Present for block-edit commits and owner cursor catch-up; identifies the matching
     /// session-overlay revision represented by this immutable epoch.
     pub edit_ledger_revision: Option<u64>,
-    /// World-scoped settled-fluid ledger revision represented by this immutable epoch.
-    pub fluid_ledger_revision: u64,
     pub edited_position: Option<BlockPosition>,
     pub previous_state: Option<BlockStateKey>,
     pub edited_state: Option<BlockStateKey>,
@@ -1115,7 +1113,6 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(committed_ledger_revision),
-            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: Some(destination),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -1618,7 +1615,6 @@ impl VoxelWorldOwner {
                 .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
-            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: single_write.map(|write| write.position),
             previous_state: single_write.map(|write| write.previous_state.clone()),
             edited_state: single_write.map(|write| write.state.clone()),
@@ -2012,7 +2008,6 @@ impl VoxelWorldOwner {
                 .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
-            fluid_ledger_revision,
             edited_position: single_write.map(|write| write.position),
             previous_state: single_write.map(|write| write.previous_block_state.clone()),
             edited_state: single_write.map(|write| write.block_state.clone()),
@@ -2140,7 +2135,6 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(ledger_revision),
-            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: Some(position),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -2214,7 +2208,6 @@ impl VoxelWorldOwner {
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: matches!(kind, VoxelOwnerEpochChangeKind::EditLedgerSynchronized)
                 .then_some(next.edit_ledger_revision),
-            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: None,
             previous_state: None,
             edited_state: None,
