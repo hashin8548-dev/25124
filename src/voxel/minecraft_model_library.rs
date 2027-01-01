@@ -1102,8 +1102,13 @@ mod tests {
             item.get("construct").and_then(Value::as_str) == Some("face.invalid_cullface")
         }));
         let scaffolding_model = library.model(&scaffolding).unwrap();
+        let scaffolding_elements = scaffolding_model
+            .elements
+            .as_ref()
+            .expect("pinned scaffolding model must carry its own source elements");
+        assert!(scaffolding_elements.len() >= 14);
         for element_index in 10..14 {
-            let down_face = scaffolding_model.elements[element_index]
+            let down_face = scaffolding_elements[element_index]
                 .faces
                 .get(&super::super::MinecraftModelFace::Down)
                 .expect("source scaffolding face is present");
