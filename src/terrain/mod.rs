@@ -4729,25 +4729,48 @@ fn sync_voxel_chunk_read_views(
 /// Each task is bounded to one 16×16 source chunk and carries the complete product identity
 /// from one immutable owner/halo snapshot. The stale render may remain as a visual fallback,
 /// but outdated collision is invalidated and target/spawn readiness remain gated on failure.
-fn rebuild_voxel_region_snapshots(
-    mode: Res<State<AppMode>>,
-    config: Res<RuntimeConfig>,
-    grid: Res<GridSpec>,
-    origin: Res<WorldOrigin>,
-    camera: Query<&Transform, With<FreeFlyCamera>>,
-    block_materials: Res<BlockMaterials>,
-    model_assets: Res<MinecraftModelAssetRuntime>,
-    source_model_assets: Res<MinecraftBlockStateAssetRuntime>,
-    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
-    mut state: ResMut<TerrainStreamingState>,
-    mut products: ResMut<VoxelChunkProductRegistry>,
-    mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
-    mut store: ResMut<VoxelChunkReadStore>,
-    mut events: ResMut<VoxelChunkEventFeed>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
-) {
+#[derive(SystemParam)]
+struct VoxelRegionRebuildSystemParams<'w, 's> {
+    mode: Res<'w, State<AppMode>>,
+    config: Res<'w, RuntimeConfig>,
+    grid: Res<'w, GridSpec>,
+    origin: Res<'w, WorldOrigin>,
+    camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
+    block_materials: Res<'w, BlockMaterials>,
+    model_assets: Res<'w, MinecraftModelAssetRuntime>,
+    source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
+    owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
+    state: ResMut<'w, TerrainStreamingState>,
+    products: ResMut<'w, VoxelChunkProductRegistry>,
+    roots: Query<'w, 's, (Entity, &'static mut TerrainChunkRoot)>,
+    store: ResMut<'w, VoxelChunkReadStore>,
+    events: ResMut<'w, VoxelChunkEventFeed>,
+    commands: Commands<'w, 's>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    performance_timer: crate::performance::SystemTimer<'w, 's>,
+}
+
+fn rebuild_voxel_region_snapshots(params: VoxelRegionRebuildSystemParams) {
+    let VoxelRegionRebuildSystemParams {
+        mode,
+        config,
+        grid,
+        origin,
+        camera,
+        block_materials,
+        model_assets,
+        source_model_assets,
+        owner_runtime,
+        mut state,
+        mut products,
+        mut roots,
+        mut store,
+        mut events,
+        mut commands,
+        mut meshes,
+        mut performance_timer,
+    } = params;
+
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
     if *mode.get() != AppMode::Simulation || !block_materials.is_ready() || !model_assets.ready {
         return;
