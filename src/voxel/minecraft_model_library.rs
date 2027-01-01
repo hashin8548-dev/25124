@@ -873,7 +873,7 @@ fn require_resource_path(value: &Value, directory: &str, extension: &str, id: &N
 }
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::PathBuf};
+    use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 
     use super::*;
 
@@ -947,11 +947,11 @@ mod tests {
     fn multipart_or_predicates_match_any_source_condition() {
         let predicate = MinecraftSourceModelPredicate::Any(vec![
             MinecraftSourceModelPredicate::All(BTreeMap::from([
-                ("north".to_owned(), "true".to_owned()),
+                ("north".to_owned(), BTreeSet::from(["true".to_owned()])),
             ])),
             MinecraftSourceModelPredicate::All(BTreeMap::from([
-                ("east".to_owned(), "true".to_owned()),
-                ("south".to_owned(), "false".to_owned()),
+                ("east".to_owned(), BTreeSet::from(["true".to_owned()])),
+                ("south".to_owned(), BTreeSet::from(["false".to_owned()])),
             ])),
         ]);
         assert!(predicate.matches(&BTreeMap::from([
@@ -968,6 +968,22 @@ mod tests {
             ("east".to_owned(), "false".to_owned()),
             ("south".to_owned(), "true".to_owned()),
         ])));
+    }
+
+    #[test]
+    fn variant_selector_pipe_values_match_each_allowed_state() {
+        let block_id = NamespacedId::parse("minecraft:test_block").unwrap();
+        let selector = parse_variant_selector("facing=east|west", &block_id).unwrap();
+        let values = selector.get("facing").unwrap();
+        assert_eq!(
+            values,
+            &BTreeSet::from(["east".to_owned(), "west".to_owned()])
+        );
+        assert!(values.contains("east"));
+        assert!(values.contains("west"));
+        assert!(!values.contains("north"));
+        assert!(parse_variant_selector("facing=east|east", &block_id).is_err());
+        assert!(parse_variant_selector("facing=east|", &block_id).is_err());
     }
 
     #[test]
