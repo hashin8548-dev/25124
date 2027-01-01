@@ -1897,6 +1897,118 @@ fn validate_region(
 mod tests {
     use super::*;
     use crate::voxel::{BlockStateDefinition, BlockStateKey, DimensionBounds};
+    #[test]
+    fn target_property_batch_boolean_toggle_and_waterlogged_state_commit_atomically() {
+        let mut registry = BlockStateRegistry::new();
+        let mut panel = BlockStateDefinition::full_cube("test:panel").unwrap();
+        panel.properties = BTreeMap::from([
+            (
+                "open".to_owned(),
+                crate::voxel::StatePropertyDefinition::enumeration(
+                    vec!["false".to_owned(), "true".to_owned()],
+                    Some("false".to_owned()),
+                )
+                .unwrap(),
+            ),
+            (
+                "facing".to_owned(),
+                crate::voxel::StatePropertyDefinition::enumeration(
+                    vec![
+                        "north".to_owned(),
+                        "south".to_owned(),
+                        "east".to_owned(),
+                        "west".to_owned(),
+                    ],
+                    Some("north".to_owned()),
+                )
+                .unwrap(),
+            ),
+            (
+                "waterlogged".to_owned(),
+                crate::voxel::StatePropertyDefinition::enumeration(
+                    vec!["false".to_owned(), "true".to_owned()],
+                    Some("false".to_owned()),
+                )
+                .unwrap(),
+            ),
+        ]);
+        panel.capabilities.waterloggable = true;
+        registry.register(panel).unwrap();
+
+        let owner = owner_at_with_registry([0, 0], registry);
+        let position = BlockPosition { x: 1, y: 4, z: 1 };
+        let initial = owner.read_epoch().unwrap();
+        let state = BlockStateKey::new(
+            NamespacedId::parse("test:panel").unwrap(),
+            BTreeMap::from([
+                ("open".to_owned(), "false".to_owned()),
+                ("facing".to_owned(), "north".to_owned()),
+                ("waterlogged".to_owned(), "false".to_owned()),
+            ]),
+        )
+        .unwrap();
+        let mut chunk = initial.region().source_chunk([0, 0]).unwrap().clone();
+        chunk
+            .set_block_state_registered(position, state.clone(), initial.registry())
+            .unwrap();
+        let seeded = owner
+            .publish_chunk(chunk, initial.world_revision())
+            .unwrap();
+
+        let make_hit = |epoch: &VoxelWorldEpoch, state: BlockStateKey| {
+            let source = epoch.region().source_chunk([0, 0]).unwrap();
+            BlockRayHit {
+                world_id: epoch.world_id().to_owned(),
+                world_revision: epoch.world_revision(),
+                owner_epoch_sequence: epoch.owner_epoch_sequence(),
+                source_chunk_coord: [0, 0],
+                chunk_revision: source.chunk_revision(),
+                position,
+                state,
+                face: Some(crate::voxel::BlockFace::Up),
+                distance: 1.0,
+                point: [1.5, 5.0, 1.5],
+                breakable: true,
+                placeable: true,
+            }
+        };
+
+        let mut ledger = VoxelEditLedger::default();
+        let hit = make_hit(&seeded, state);
+        let changed = owner
+            .set_target_properties_with_ledger(
+                &hit,
+                &BTreeMap::from([
+                    ("open".to_owned(), "true".to_owned()),
+                    ("facing".to_owned(), "east".to_owned()),
+                ]),
+                &mut ledger,
+            )
+            .unwrap();
+        assert_eq!(changed.state.property("open"), Some("true"));
+        assert_eq!(changed.state.property("facing"), Some("east"));
+        assert_eq!(changed.state.property("waterlogged"), Some("false"));
+        assert_eq!(changed.edit_ledger_revision, 1);
+
+        let after_batch = owner.read_epoch().unwrap();
+        let hit = make_hit(&after_batch, changed.state.clone());
+        let toggled = owner
+            .toggle_target_boolean_property_with_ledger(&hit, "open", &mut ledger)
+            .unwrap();
+        assert_eq!(toggled.state.property("open"), Some("false"));
+        assert_eq!(toggled.edit_ledger_revision, 2);
+
+        let after_toggle = owner.read_epoch().unwrap();
+        let hit = make_hit(&after_toggle, toggled.state.clone());
+        let waterlogged = owner
+            .set_waterlogged_target_with_ledger(&hit, true, &mut ledger)
+            .unwrap();
+        assert_eq!(waterlogged.state.property("waterlogged"), Some("true"));
+        assert_eq!(waterlogged.edit_ledger_revision, 3);
+        assert_eq!(ledger.revision_for_world(after_toggle.world_id()), 3);
+        assert_eq!(waterlogged.epoch.owner_epoch_sequence(), waterlogged.owner_epoch_sequence);
+    }
+
 
     fn registry() -> BlockStateRegistry {
         let mut registry = BlockStateRegistry::new();
