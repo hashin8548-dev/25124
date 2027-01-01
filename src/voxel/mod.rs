@@ -121,8 +121,8 @@ pub use overlap::{CapsuleOverlapError, capsule_overlaps_collision_shape};
 pub use owner_epoch::{
     VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT, VoxelBehaviorCommitResult,
     VoxelBehaviorWriteCommitResult, VoxelEditCommitResult, VoxelOwnerEpochChangeKind,
-    VoxelOwnerEpochEditedCell, VoxelOwnerEpochEvent, VoxelWorldEpoch,
-    VoxelWorldOwner,
+    VoxelOwnerEpochEditedCell, VoxelOwnerEpochEvent, VoxelTargetStateChange,
+    VoxelWorldEpoch, VoxelWorldOwner,
 };
 pub use projection::{ColumnMaterialRun, VoxelColumnProjection};
 pub use region::{

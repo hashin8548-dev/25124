@@ -229,6 +229,13 @@ pub struct VoxelEditCommitResult {
     pub edit_ledger_revision: u64,
 }
 
+/// One state-only change selected from the same immutable owner epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoxelTargetStateChange {
+    pub target: BlockRayHit,
+    pub next_state: BlockStateKey,
+}
+
 fn validate_placement_support(
     epoch: &VoxelWorldEpoch,
     destination: BlockPosition,
@@ -1297,6 +1304,53 @@ impl VoxelWorldOwner {
             next.absolute_rebase_origin = absolute_rebase_origin;
             Ok((VoxelOwnerEpochChangeKind::Rebased, None, None))
         })
+    }
+
+    /// Applies several interaction-driven state changes to one immutable owner epoch.
+    /// All target tokens and replacement schemas are checked before a single owner+ledger
+    /// publication. This supports paired state transitions without sequential partial commits;
+    /// source-specific pair rules and placement/survival checks remain the caller's responsibility.
+    pub fn update_target_state_batch_with_ledger(
+        &self,
+        changes: &[VoxelTargetStateChange],
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelBehaviorCommitResult, String> {
+        if changes.is_empty() {
+            return Err("target-state batch contains no changes".to_owned());
+        }
+        let epoch = self.read_epoch()?;
+        let mut seen = BTreeSet::new();
+        let mut writes = Vec::with_capacity(changes.len());
+        for change in changes {
+            validate_interaction_target(&epoch, &change.target)?;
+            let position = change.target.position;
+            if !seen.insert((position.x, position.y, position.z)) {
+                return Err(format!("target-state batch contains duplicate position {position:?}"));
+            }
+            let next_state = epoch
+                .registry
+                .canonicalize(&change.next_state)
+                .map_err(|error| format!("replacement state at {position:?} is invalid: {error}"))?;
+            if next_state.block_id != change.target.state.block_id {
+                return Err(format!(
+                    "interaction batch cannot replace block identity {} with {} at {position:?}",
+                    change.target.state.block_id, next_state.block_id
+                ));
+            }
+            writes.push(BlockBehaviorWrite {
+                position,
+                expected_state: change.target.state.clone(),
+                next_state,
+                trigger: BlockBehaviorTrigger::Interaction,
+            });
+        }
+        self.commit_behavior_writes(
+            epoch.world_id(),
+            epoch.world_revision(),
+            epoch.owner_epoch_sequence(),
+            &writes,
+            ledger,
+        )
     }
 
     /// Applies a deterministic behavior write-set against the exact immutable epoch that

@@ -948,6 +948,7 @@ impl BlockBehaviorRegistry {
 #[serde(rename_all = "snake_case")]
 pub enum BlockBehaviorTrigger {
     Placement,
+    Interaction,
     NeighborUpdate,
     ScheduledTick,
     RandomTick,
