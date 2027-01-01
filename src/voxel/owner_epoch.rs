@@ -1952,6 +1952,75 @@ mod tests {
     use super::*;
     use crate::voxel::{BlockStateDefinition, BlockStateKey, DimensionBounds};
     #[test]
+    fn multi_target_interaction_state_changes_publish_in_one_epoch() {
+        let mut registry = BlockStateRegistry::new();
+        let mut panel = BlockStateDefinition::full_cube("test:panel").unwrap();
+        panel.properties = BTreeMap::from([(
+            "open".to_owned(),
+            crate::voxel::StatePropertyDefinition::enumeration(
+                vec!["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            ).unwrap(),
+        )]);
+        registry.register(panel).unwrap();
+        let owner = owner_at_with_registry([0, 0], registry);
+        let positions = [
+            BlockPosition { x: 1, y: 4, z: 1 },
+            BlockPosition { x: 2, y: 4, z: 1 },
+        ];
+        let initial_state = BlockStateKey::new(
+            NamespacedId::parse("test:panel").unwrap(),
+            BTreeMap::from([("open".to_owned(), "false".to_owned())]),
+        ).unwrap();
+        let mut chunk = owner.read_epoch().unwrap().region().source_chunk([0, 0]).unwrap().clone();
+        for position in positions {
+            chunk.set_block_state_registered(position, initial_state.clone(), owner.read_epoch().unwrap().registry()).unwrap();
+        }
+        let seeded = owner.publish_chunk(chunk, owner.read_epoch().unwrap().world_revision()).unwrap();
+        let make_hit = |position: BlockPosition| {
+            let source = seeded.region().source_chunk([0, 0]).unwrap();
+            BlockRayHit {
+                world_id: seeded.world_id().to_owned(),
+                world_revision: seeded.world_revision(),
+                owner_epoch_sequence: seeded.owner_epoch_sequence(),
+                source_chunk_coord: [0, 0],
+                chunk_revision: source.chunk_revision(),
+                position,
+                state: initial_state.clone(),
+                face: Some(crate::voxel::BlockFace::Up),
+                distance: 1.0,
+                point: [position.x as f64 + 0.5, f64::from(position.y) + 1.0, position.z as f64 + 0.5],
+                breakable: true,
+                placeable: true,
+            }
+        };
+        let open_state = BlockStateKey::new(
+            NamespacedId::parse("test:panel").unwrap(),
+            BTreeMap::from([("open".to_owned(), "true".to_owned())]),
+        ).unwrap();
+        let changes = positions.map(|position| VoxelTargetStateChange {
+            target: make_hit(position),
+            next_state: open_state.clone(),
+        });
+        let mut ledger = VoxelEditLedger::default();
+        let before = owner.read_epoch().unwrap();
+        let result = owner.update_target_state_batch_with_ledger(&changes, &mut ledger).unwrap();
+
+        assert_eq!(result.writes.len(), 2);
+        assert_eq!(result.owner_epoch_sequence, before.owner_epoch_sequence() + 1);
+        assert_eq!(result.edit_ledger_revision, 2);
+        assert_eq!(result.first_edit_ledger_revision, 1);
+        assert!(result.writes.iter().all(|write| write.trigger == BlockBehaviorTrigger::Interaction));
+        assert_eq!(result.epoch.region().get_block_state(positions[0]).unwrap(), Some(open_state.clone()));
+        assert_eq!(result.epoch.region().get_block_state(positions[1]).unwrap(), Some(open_state));
+        let event = result.epoch.events_after(before.owner_epoch_sequence()).unwrap();
+        assert_eq!(event.len(), 1);
+        assert_eq!(event[0].edited_cells.len(), 2);
+        assert!(event[0].edited_cells.iter().all(|cell| cell.trigger == Some(BlockBehaviorTrigger::Interaction)));
+        assert_eq!(ledger.edited_block_count(result.world_id.as_str()), 2);
+    }
+
+    #[test]
     fn target_property_batch_boolean_toggle_and_waterlogged_state_commit_atomically() {
         let mut registry = BlockStateRegistry::new();
         let mut panel = BlockStateDefinition::full_cube("test:panel").unwrap();
