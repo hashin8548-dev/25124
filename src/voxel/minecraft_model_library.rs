@@ -729,7 +729,7 @@ impl MinecraftBlockModelLibrary {
 
         let seed = minecraft_block_rendering_seed(position);
         let is_variant = matches!(
-            matching[0].selector,
+            &matching[0].selector,
             MinecraftSourceBlockstateSelector::Variant { .. }
         );
         if is_variant {
