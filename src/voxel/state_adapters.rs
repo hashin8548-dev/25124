@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    VoxelBehaviorCommitResult, BlockRayHit, BlockStateRegistry, NamespacedId, VoxelEditLedger,
-    VoxelWorldOwner,
+    VoxelBehaviorCommitResult, BlockPosition, BlockRayHit, BlockStateRegistry,
+    LoadedBlockCatalogue, MappingStatus, NamespacedId, SourceBehaviorClassification,
+    VoxelEditLedger, VoxelTargetStateChange, VoxelWorldOwner,
 };
 
 fn boolean_domain() -> BTreeSet<String> {
@@ -185,6 +186,362 @@ impl WaterloggedBlockAdapter {
     }
 }
 
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SourceBlockUseKind {
+    SingleBoolean { toggle_property: String },
+    PairedBoolean {
+        half_property: String,
+        lower_value: String,
+        upper_value: String,
+        toggle_property: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourceBlockUseDescriptor {
+    block_id: NamespacedId,
+    mapping_status: MappingStatus,
+    source_class_name: String,
+    evidence_path: String,
+    evidence_sha256: String,
+    kind: SourceBlockUseKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceBlockUseAdapterCoverage {
+    pub block_identities: usize,
+    pub paired_door_identities: usize,
+    pub fence_gate_identities: usize,
+    pub trapdoor_identities: usize,
+}
+
+/// Source-backed use interactions for doors, fence gates and trapdoors.
+///
+/// It indexes the exact 1.19.2 source-class cohorts and onUse evidence. Door halves are
+/// synchronized with one owner+ledger batch commit; gate/trapdoor state changes use the same
+/// owner transaction boundary. It does not implement placement/survival, neighbor updates,
+/// powered redstone, pressure-plate occupancy, button release timers or bucket fluid transfer.
+#[derive(Clone, Debug, Default)]
+pub struct SourceBlockUseAdapter {
+    descriptors: BTreeMap<NamespacedId, SourceBlockUseDescriptor>,
+}
+
+impl SourceBlockUseAdapter {
+    pub fn from_catalogue(catalogue: &LoadedBlockCatalogue) -> Result<Self, String> {
+        const REVIEW: &str = "verified_pinned_1_19_2_class_superclass_and_implemented_interface_mapping";
+        let mut descriptors = BTreeMap::new();
+
+        for entry in &catalogue.ordered_entries {
+            let Some(evidence) = entry.source_behavior.as_ref() else { continue };
+            let Some(source_class_name) = evidence.source_class_name.as_deref() else { continue };
+            let kind = match source_class_name {
+                "net.minecraft.block.DoorBlock" => {
+                    if !evidence.source_class_capability_families.iter()
+                        .any(|family| family == "two_block_interactive_structure")
+                    {
+                        return Err(format!(
+                            "{} DoorBlock source evidence is missing the two-block structure capability",
+                            entry.block_id
+                        ));
+                    }
+                    SourceBlockUseKind::PairedBoolean {
+                        half_property: "half".to_owned(),
+                        lower_value: "lower".to_owned(),
+                        upper_value: "upper".to_owned(),
+                        toggle_property: "open".to_owned(),
+                    }
+                }
+                "net.minecraft.block.FenceGateBlock" => {
+                    if !evidence.source_class_capability_families.iter()
+                        .any(|family| family == "interactive_gate_state")
+                    {
+                        return Err(format!(
+                            "{} FenceGateBlock source evidence is missing the gate-state capability",
+                            entry.block_id
+                        ));
+                    }
+                    SourceBlockUseKind::SingleBoolean {
+                        toggle_property: "open".to_owned(),
+                    }
+                }
+                "net.minecraft.block.TrapdoorBlock" => {
+                    if !evidence.source_class_capability_families.iter()
+                        .any(|family| family == "interactive_trapdoor_state")
+                    {
+                        return Err(format!(
+                            "{} TrapdoorBlock source evidence is missing the trapdoor-state capability",
+                            entry.block_id
+                        ));
+                    }
+                    SourceBlockUseKind::SingleBoolean {
+                        toggle_property: "open".to_owned(),
+                    }
+                }
+                _ => continue,
+            };
+
+            if evidence.classification != SourceBehaviorClassification::Dynamic
+                || !evidence.handler_families.iter().any(|family| family == "interactive_use")
+                || !evidence.lifecycle_method_names.iter().any(|method| method == "onUse")
+                || evidence.review_status != REVIEW
+            {
+                return Err(format!(
+                    "{} source use interaction is not backed by the reviewed dynamic onUse evidence",
+                    entry.block_id
+                ));
+            }
+
+            let canonical = entry.canonical_state.as_ref().ok_or_else(|| {
+                format!("{} source use interaction has no canonical state descriptor", entry.block_id)
+            })?;
+            if canonical.defaults_status != "decoded" {
+                return Err(format!(
+                    "{} source use interaction canonical defaults are not decoded",
+                    entry.block_id
+                ));
+            }
+            let open_domain = canonical.properties.get("open")
+                .map(|property| property.allowed_values.iter().cloned().collect::<BTreeSet<_>>())
+                .unwrap_or_default();
+            if open_domain != boolean_domain() {
+                return Err(format!(
+                    "{} source onUse interaction requires an exact boolean 'open' property",
+                    entry.block_id
+                ));
+            }
+            if let SourceBlockUseKind::PairedBoolean {
+                half_property,
+                lower_value,
+                upper_value,
+                ..
+            } = &kind
+            {
+                let half_domain = canonical.properties.get(half_property)
+                    .map(|property| property.allowed_values.iter().cloned().collect::<BTreeSet<_>>())
+                    .unwrap_or_default();
+                if half_domain != BTreeSet::from([lower_value.clone(), upper_value.clone()]) {
+                    return Err(format!(
+                        "{} door source state does not declare exact lower/upper halves",
+                        entry.block_id
+                    ));
+                }
+            }
+
+            let block_id = NamespacedId::parse(&entry.block_id)?;
+            let descriptor = SourceBlockUseDescriptor {
+                block_id: block_id.clone(),
+                mapping_status: entry.status,
+                source_class_name: source_class_name.to_owned(),
+                evidence_path: evidence.evidence_path.clone(),
+                evidence_sha256: evidence.evidence_sha256.clone(),
+                kind,
+            };
+            if descriptors.insert(block_id.clone(), descriptor).is_some() {
+                return Err(format!("source block-use adapter repeats identity '{block_id}'"));
+            }
+        }
+
+        Ok(Self { descriptors })
+    }
+
+    pub fn coverage(&self) -> SourceBlockUseAdapterCoverage {
+        let mut coverage = SourceBlockUseAdapterCoverage {
+            block_identities: self.descriptors.len(),
+            ..SourceBlockUseAdapterCoverage::default()
+        };
+        for descriptor in self.descriptors.values() {
+            match descriptor.kind {
+                SourceBlockUseKind::PairedBoolean { .. } => coverage.paired_door_identities += 1,
+                SourceBlockUseKind::SingleBoolean { .. }
+                    if descriptor.source_class_name == "net.minecraft.block.FenceGateBlock" =>
+                {
+                    coverage.fence_gate_identities += 1;
+                }
+                SourceBlockUseKind::SingleBoolean { .. }
+                    if descriptor.source_class_name == "net.minecraft.block.TrapdoorBlock" =>
+                {
+                    coverage.trapdoor_identities += 1;
+                }
+                _ => {}
+            }
+        }
+        coverage
+    }
+
+    pub fn supports(&self, block_id: &NamespacedId) -> bool {
+        self.descriptors.contains_key(block_id)
+    }
+
+    /// Returns None for blocks outside these three exact source cohorts. A matching descriptor
+    /// must also pass live mapping admission and owner registry canonicalization before use.
+    pub fn use_target(
+        &self,
+        owner: &VoxelWorldOwner,
+        target: &BlockRayHit,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<Option<VoxelBehaviorCommitResult>, String> {
+        let Some(descriptor) = self.descriptors.get(&target.state.block_id) else {
+            return Ok(None);
+        };
+        if !matches!(descriptor.mapping_status, MappingStatus::Available | MappingStatus::LocalOnly) {
+            return Err(format!(
+                "{} source use behavior is not admitted ({:?}); source class={} evidence={}#{}",
+                descriptor.block_id,
+                descriptor.mapping_status,
+                descriptor.source_class_name,
+                descriptor.evidence_path,
+                descriptor.evidence_sha256
+            ));
+        }
+
+        let epoch = owner.read_epoch()?;
+        if epoch.world_id() != target.world_id
+            || epoch.world_revision() != target.world_revision
+            || epoch.owner_epoch_sequence() != target.owner_epoch_sequence
+        {
+            return Err("source use target belongs to a stale owner epoch".to_owned());
+        }
+        let canonical_target = epoch.registry().canonicalize(&target.state)?;
+        if canonical_target != target.state {
+            return Err("source use target state is not canonical in the owner registry".to_owned());
+        }
+
+        let commit = match &descriptor.kind {
+            SourceBlockUseKind::SingleBoolean { toggle_property } => {
+                ensure_boolean_value(&target.state, toggle_property)?;
+                owner.toggle_target_boolean_property_with_ledger(target, toggle_property, ledger)?
+            }
+            SourceBlockUseKind::PairedBoolean {
+                half_property,
+                lower_value,
+                upper_value,
+                toggle_property,
+            } => {
+                ensure_boolean_value(&target.state, toggle_property)?;
+                self.toggle_paired_state(
+                    owner,
+                    target,
+                    &epoch,
+                    half_property,
+                    lower_value,
+                    upper_value,
+                    toggle_property,
+                    ledger,
+                )?
+            }
+        };
+        Ok(Some(commit))
+    }
+
+    fn toggle_paired_state(
+        &self,
+        owner: &VoxelWorldOwner,
+        target: &BlockRayHit,
+        epoch: &super::VoxelWorldEpoch,
+        half_property: &str,
+        lower_value: &str,
+        upper_value: &str,
+        toggle_property: &str,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelBehaviorCommitResult, String> {
+        let current_chunk = epoch.region().source_chunk(target.source_chunk_coord)
+            .ok_or_else(|| "paired door source chunk is unavailable".to_owned())?;
+        if current_chunk.chunk_revision() != target.chunk_revision {
+            return Err("paired door target source chunk revision is stale".to_owned());
+        }
+        let current_target = epoch.region().get_block_state(target.position)?
+            .ok_or_else(|| "paired door target position is outside the owner region".to_owned())?;
+        if epoch.registry().canonicalize(&current_target)? != target.state {
+            return Err("paired door target state changed after the hit was captured".to_owned());
+        }
+
+        let half = target.state.properties.get(half_property)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{} target has no '{half_property}' half property", target.state.block_id))?;
+        let (sibling_y, expected_sibling_half) = if half == lower_value {
+            (
+                target.position.y.checked_add(1)
+                    .ok_or_else(|| "paired door upper-half Y coordinate overflowed".to_owned())?,
+                upper_value,
+            )
+        } else if half == upper_value {
+            (
+                target.position.y.checked_sub(1)
+                    .ok_or_else(|| "paired door lower-half Y coordinate underflowed".to_owned())?,
+                lower_value,
+            )
+        } else {
+            return Err(format!(
+                "{} target has unsupported '{half_property}' value '{half}'",
+                target.state.block_id
+            ));
+        };
+        let sibling_position = BlockPosition { y: sibling_y, ..target.position };
+        let sibling_raw = epoch.region().get_block_state(sibling_position)?
+            .ok_or_else(|| "paired door half is outside the owner region".to_owned())?;
+        let sibling_state = epoch.registry().canonicalize(&sibling_raw)?;
+        if sibling_state.block_id != target.state.block_id {
+            return Err(format!(
+                "paired door at {:?} requires matching {} at {:?}, found {}",
+                target.position, target.state.block_id, sibling_position, sibling_state.block_id
+            ));
+        }
+        if sibling_state.properties.get(half_property).map(String::as_str)
+            != Some(expected_sibling_half)
+        {
+            return Err(format!(
+                "paired door at {:?} has no correctly oriented {:?} partner at {:?}",
+                target.position, expected_sibling_half, sibling_position
+            ));
+        }
+
+        let mut target_shared = target.state.properties.clone();
+        target_shared.remove(half_property);
+        let mut sibling_shared = sibling_state.properties.clone();
+        sibling_shared.remove(half_property);
+        if target_shared != sibling_shared {
+            return Err(format!(
+                "paired door halves at {:?} and {:?} disagree on shared state",
+                target.position, sibling_position
+            ));
+        }
+
+        let target_next = toggle_boolean_state(&target.state, toggle_property)?;
+        let sibling_next = toggle_boolean_state(&sibling_state, toggle_property)?;
+        let mut sibling_hit = target.clone();
+        sibling_hit.position = sibling_position;
+        sibling_hit.state = sibling_state;
+        let changes = [
+            VoxelTargetStateChange { target: target.clone(), next_state: target_next },
+            VoxelTargetStateChange { target: sibling_hit, next_state: sibling_next },
+        ];
+        owner.update_target_state_batch_with_ledger(&changes, ledger)
+    }
+}
+
+fn ensure_boolean_value(state: &BlockStateKey, property: &str) -> Result<(), String> {
+    match state.property(property) {
+        Some("false" | "true") => Ok(()),
+        _ => Err(format!(
+            "{} has no canonical false/true value for '{property}'",
+            state.block_id
+        )),
+    }
+}
+
+fn toggle_boolean_state(state: &BlockStateKey, property: &str) -> Result<BlockStateKey, String> {
+    ensure_boolean_value(state, property)?;
+    let mut properties = state.properties.clone();
+    let current = properties.get(property).map(String::as_str).unwrap_or("false");
+    properties.insert(
+        property.to_owned(),
+        if current == "true" { "false" } else { "true" }.to_owned(),
+    );
+    BlockStateKey::new(state.block_id.clone(), properties)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,4 +584,48 @@ mod tests {
         assert!(adapter.supports(&NamespacedId::parse("minecraft:fence_fixture").unwrap()));
         assert_eq!(adapter.coverage().block_identities, 1);
     }
+    #[test]
+    fn paired_state_toggle_preserves_shared_properties_and_flips_only_open() {
+        let lower = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_door").unwrap(),
+            [
+                ("facing".to_owned(), "east".to_owned()),
+                ("half".to_owned(), "lower".to_owned()),
+                ("hinge".to_owned(), "right".to_owned()),
+                ("open".to_owned(), "false".to_owned()),
+                ("powered".to_owned(), "false".to_owned()),
+            ],
+        ).unwrap();
+        let upper = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_door").unwrap(),
+            [
+                ("facing".to_owned(), "east".to_owned()),
+                ("half".to_owned(), "upper".to_owned()),
+                ("hinge".to_owned(), "right".to_owned()),
+                ("open".to_owned(), "false".to_owned()),
+                ("powered".to_owned(), "false".to_owned()),
+            ],
+        ).unwrap();
+        let next_lower = toggle_boolean_state(&lower, "open").unwrap();
+        let next_upper = toggle_boolean_state(&upper, "open").unwrap();
+        assert_eq!(next_lower.property("open"), Some("true"));
+        assert_eq!(next_upper.property("open"), Some("true"));
+        assert_eq!(next_lower.property("half"), Some("lower"));
+        assert_eq!(next_upper.property("half"), Some("upper"));
+        assert_eq!(next_lower.property("facing"), Some("east"));
+        assert_eq!(next_upper.property("hinge"), Some("right"));
+        assert_eq!(next_lower.property("powered"), Some("false"));
+    }
+
+    #[test]
+    fn paired_state_toggle_rejects_missing_or_non_boolean_open_properties() {
+        let no_open = BlockStateKey::simple("minecraft:oak_door").unwrap();
+        assert!(toggle_boolean_state(&no_open, "open").is_err());
+        let invalid = BlockStateKey::new(
+            NamespacedId::parse("minecraft:oak_door").unwrap(),
+            [("open".to_owned(), "unknown".to_owned())],
+        ).unwrap();
+        assert!(toggle_boolean_state(&invalid, "open").is_err());
+    }
+
 }

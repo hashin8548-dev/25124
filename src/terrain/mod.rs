@@ -1441,6 +1441,8 @@ impl TerrainVoxelOwnerRuntime {
 struct VoxelCatalogueRuntime {
     loaded: bool,
     catalogue: Option<crate::voxel::LoadedBlockCatalogue>,
+    source_block_use: Option<Arc<crate::voxel::SourceBlockUseAdapter>>,
+    source_block_use_error: Option<String>,
     error: Option<String>,
 }
 
@@ -2679,6 +2681,23 @@ fn load_voxel_block_catalogue(
                 counts[4],
                 catalogue.registry.definitions().count()
             );
+            match crate::voxel::SourceBlockUseAdapter::from_catalogue(&catalogue) {
+                Ok(adapter) => {
+                    let coverage = adapter.coverage();
+                    info!(
+                        "[VOXEL SOURCE USE ADAPTER] identities={}, paired_doors={}, fence_gates={}, trapdoors={}; runtime_admission=unchanged",
+                        coverage.block_identities,
+                        coverage.paired_door_identities,
+                        coverage.fence_gate_identities,
+                        coverage.trapdoor_identities,
+                    );
+                    runtime.source_block_use = Some(Arc::new(adapter));
+                }
+                Err(error) => {
+                    warn!("[VOXEL SOURCE USE ADAPTER] {error}; source interaction remains unavailable");
+                    runtime.source_block_use_error = Some(error);
+                }
+            }
             hotbar.populate_from_catalogue(&catalogue);
             info!(
                 "[VOXEL HOTBAR] populated {} transient creative slots from available placeable opaque catalogue entries: {}",
@@ -5657,6 +5676,50 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
     let mut placement_owner = std::sync::Arc::clone(owner);
 
     if place_pressed {
+        if let Some(adapter) = catalogue_runtime.source_block_use.as_ref() {
+            match adapter.use_target(owner, &hit, &mut voxel_edit_ledger) {
+                Ok(Some(commit)) => {
+                    if let Err(error) = voxel_store.publish_owner_behavior_commit(&commit, &mut voxel_events) {
+                        error!("[VOXEL SOURCE USE] owner commit publication failed: {error}");
+                        *target = VoxelInteractionTarget::default();
+                        mining_session.reset();
+                        return;
+                    }
+                    for (changed_chunk, _) in &commit.chunk_event_sequences {
+                        let changed_region = [
+                            changed_chunk[0].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                            changed_chunk[1].div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                                * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                        ];
+                        let invalidated =
+                            products.invalidate_source_and_cardinal_neighbors(changed_region, *changed_chunk);
+                        disable_invalidated_voxel_colliders(&mut commands, &mut roots, &invalidated);
+                    }
+                    info!(
+                        "[VOXEL SOURCE USE COMMIT] block={} writes={} owner_epoch={} ledger_revision={}",
+                        hit.state.block_id,
+                        commit.writes.len(),
+                        commit.owner_epoch_sequence,
+                        commit.edit_ledger_revision,
+                    );
+                    *target = VoxelInteractionTarget::default();
+                    mining_session.reset();
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(
+                        "[VOXEL SOURCE USE] block={} position={:?} rejected: {error}",
+                        hit.state.block_id,
+                        hit.position
+                    );
+                    *target = VoxelInteractionTarget::default();
+                    mining_session.reset();
+                    return;
+                }
+            }
+        }
         let Some(destination) = hit.placement_position() else {
             warn!("[VOXEL PLACE] rejected: target has no unambiguous adjacent placement cell");
             return;
