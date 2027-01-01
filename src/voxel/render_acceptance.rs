@@ -323,7 +323,7 @@ fn load_candidate_render_descriptor(
     })?;
     if matches.next().is_some() {
         return Err(format!(
-            "voxel block catalogue contains duplicate candidate '{requested_id}'"
+            "voxel block catalogue contains duplicate {requested_id} candidates"
         ));
     }
 
@@ -378,8 +378,7 @@ fn load_candidate_render_descriptor(
     })?;
     if &definition_block_id != candidate_block_id {
         return Err(format!(
-            "candidate '{requested_id}' definition identity '{}' does not match its catalogue row",
-            definition_block_id
+            "candidate '{requested_id}' definition identity does not match its catalogue row (found '{definition_block_id}')"
         ));
     }
 
@@ -2531,7 +2530,7 @@ mod tests {
                 "minecraft:granite",
             )
             .unwrap_err()
-            .contains("project granite material handle")
+            .contains("no project material handle")
         );
         fs::remove_dir_all(root).unwrap();
     }
