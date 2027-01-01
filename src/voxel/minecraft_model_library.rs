@@ -264,7 +264,12 @@ impl MinecraftBlockModelLibrary {
                 .as_bool()
                 .ok_or_else(|| format!("source model '{model_id}' has no boolean has_elements flag"))?;
             let raw_elements = model.get("elements").unwrap_or(&Value::Null);
-            let elements = if has_elements {
+            let unsupported_constructs = require_array(
+                field(model, "unsupported_constructs")?,
+                &format!("source model '{model_id}' unsupported_constructs"),
+            )?
+            .clone();
+            let mut elements = if has_elements {
                 Some(require_array(raw_elements, &format!("source model '{model_id}' elements"))?.clone())
             } else {
                 if !raw_elements.is_null() {
@@ -274,6 +279,45 @@ impl MinecraftBlockModelLibrary {
                 }
                 None
             };
+
+            // Worker15 records malformed vanilla cullface values explicitly. Preserve the
+            // exact unsupported source record, but remove only that invalid cull hint from
+            // the parsed AST; silently mapping "bottom" to "down" would invent semantics.
+            if let Some(elements) = elements.as_mut() {
+                const VALID_CULL_FACES: [&str; 6] =
+                    ["down", "up", "north", "south", "west", "east"];
+                for (element_index, element) in elements.iter_mut().enumerate() {
+                    let Some(faces) = element.get_mut("faces").and_then(Value::as_object_mut) else {
+                        continue;
+                    };
+                    for (face_name, face) in faces.iter_mut() {
+                        let Some(face_object) = face.as_object_mut() else {
+                            return Err(format!(
+                                "source model '{model_id}' element {element_index} face '{face_name}' must be an object"
+                            ));
+                        };
+                        let Some(cullface) = face_object.get("cullface").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if VALID_CULL_FACES.contains(&cullface) {
+                            continue;
+                        }
+                        let pinned_unsupported = unsupported_constructs.iter().any(|item| {
+                            item.get("construct").and_then(Value::as_str)
+                                == Some("face.invalid_cullface")
+                                && item.get("element_index").and_then(Value::as_u64)
+                                    == Some(element_index as u64)
+                                && item.get("face").and_then(Value::as_str) == Some(face_name)
+                        });
+                        if !pinned_unsupported {
+                            return Err(format!(
+                                "source model '{model_id}' has invalid cullface '{cullface}' without a matching pinned unsupported-construct record"
+                            ));
+                        }
+                        face_object.remove("cullface");
+                    }
+                }
+            }
             let raw_parent = model.get("parent_model_id").unwrap_or(&Value::Null);
             let parent_model_id = if raw_parent.is_null() {
                 None
@@ -300,11 +344,6 @@ impl MinecraftBlockModelLibrary {
             let parsed = MinecraftBlockModel::parse(&Value::Object(json).to_string())
                 .map_err(|error| format!("source model '{model_id}' failed AST validation: {error}"))?;
             model_documents.push((model_id.clone(), parsed));
-            let unsupported_constructs = require_array(
-                field(model, "unsupported_constructs")?,
-                &format!("source model '{model_id}' unsupported_constructs"),
-            )?
-            .clone();
             if model_pins.insert(
                 model_id.clone(),
                 MinecraftSourceModelPin {
@@ -927,6 +966,22 @@ mod tests {
             app.model_id == NamespacedId::parse("minecraft:block/oak_fence_side").unwrap()
         }));
 
+        let scaffolding = NamespacedId::parse("minecraft:block/scaffolding_unstable").unwrap();
+        let scaffolding_pin = library.model_pin(&scaffolding).unwrap();
+        assert!(scaffolding_pin.unsupported_constructs.iter().any(|item| {
+            item.get("construct").and_then(Value::as_str) == Some("face.invalid_cullface")
+        }));
+        let scaffolding_model = library.model(&scaffolding).unwrap();
+        assert!(scaffolding_model.elements.iter().flat_map(|element| element.faces.values())
+            .all(|face| face.cullface.is_none() || matches!(
+                face.cullface,
+                Some(super::super::MinecraftModelFace::Down
+                    | super::super::MinecraftModelFace::Up
+                    | super::super::MinecraftModelFace::North
+                    | super::super::MinecraftModelFace::South
+                    | super::super::MinecraftModelFace::West
+                    | super::super::MinecraftModelFace::East)
+            )));
         let planks = NamespacedId::parse("minecraft:oak_planks").unwrap();
         let applications = library.matching_applications(&planks, &BTreeMap::new()).unwrap();
         assert_eq!(applications.len(), 1);
