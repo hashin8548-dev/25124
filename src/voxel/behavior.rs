@@ -752,9 +752,11 @@ impl BlockBehaviorHandler {
             Self::SpreadableSurface { .. } | Self::CropGrowth { .. } => {
                 trigger == BlockBehaviorTrigger::RandomTick
             }
-            Self::LeafDistanceDecay { .. } | Self::PlantSupport { .. } => {
-                trigger == BlockBehaviorTrigger::NeighborUpdate
-            }
+            Self::LeafDistanceDecay { .. } => matches!(
+                trigger,
+                BlockBehaviorTrigger::NeighborUpdate | BlockBehaviorTrigger::RandomTick
+            ),
+            Self::PlantSupport { .. } => trigger == BlockBehaviorTrigger::NeighborUpdate
             Self::Composite { handlers } => handlers
                 .iter()
                 .any(|handler| handler.supports_trigger(trigger)),
@@ -1657,6 +1659,18 @@ mod tests {
         let dark = BlockLightField::rebuild(&registry, bounds, |_| Some(state("test:transparent")))
             .unwrap();
         assert_eq!(dark.light_at(BlockPosition { x: 1, y: 0, z: 0 }), 0);
+    }
+
+    #[test]
+    fn leaf_distance_decay_supports_neighbor_and_random_tick_triggers() {
+        let handler = BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property: "distance".to_owned(),
+            persistent_property: "persistent".to_owned(),
+            maximum_distance: 7,
+        };
+        assert!(handler.supports_trigger(BlockBehaviorTrigger::NeighborUpdate));
+        assert!(handler.supports_trigger(BlockBehaviorTrigger::RandomTick));
+        assert!(!handler.supports_trigger(BlockBehaviorTrigger::ScheduledTick));
     }
 
     #[test]
