@@ -292,7 +292,6 @@ pub(super) fn build_voxel_region_products(
     )
 }
 
-/// Revision-aware production entry point with an immutable resolved model catalog.
 /// Revision-aware production entry point with the pinned vanilla blockstate/model library.
 /// Source textures are accepted only through exact project-owned PBR albedo bindings.
 pub(super) fn build_voxel_region_products_with_source_models(
@@ -499,18 +498,6 @@ fn build_voxel_region_internal(
                     )?;
                 }
 
-                let selection = match cached_state.static_model {
-                    Some(selection) => selection,
-                    None => capabilities.resolve_model_for_state(canonical, position)?,
-                };
-                let model = selection.model;
-                let identity_rotation = selection.transform.x_rotation_degrees == 0
-                    && selection.transform.y_rotation_degrees == 0;
-                let rotation = if identity_rotation {
-                    Quat::IDENTITY
-                } else {
-                    block_model_rotation(selection.transform)
-                };
                 if !matches!(
                     capabilities.render_class,
                     RenderClass::Opaque | RenderClass::Cutout | RenderClass::DoubleSidedCutout
@@ -638,6 +625,19 @@ fn build_voxel_region_internal(
                     // authoritative; never silently fall back to a guessed project model.
                     continue;
                 }
+
+                let selection = match cached_state.static_model {
+                    Some(selection) => selection,
+                    None => capabilities.resolve_model_for_state(canonical, position)?,
+                };
+                let model = selection.model;
+                let identity_rotation = selection.transform.x_rotation_degrees == 0
+                    && selection.transform.y_rotation_degrees == 0;
+                let rotation = if identity_rotation {
+                    Quat::IDENTITY
+                } else {
+                    block_model_rotation(selection.transform)
+                };
 
                 if matches!(&model.geometry, ModelGeometry::CrossedPlanes) {
                     if capabilities.render_class != RenderClass::DoubleSidedCutout {
