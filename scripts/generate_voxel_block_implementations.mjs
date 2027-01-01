@@ -416,6 +416,36 @@ function buildStateShapePlan(blockId, familyIds) {
   return { plans: [], blockers };
 }
 
+function buildStatePropertyAdapter(definition) {
+  if (!definition || typeof definition !== "object") {
+    return {
+      descriptor: "missing",
+      set_handler: null,
+      boolean_toggle_handler: null,
+      declared_properties: [],
+      boolean_properties: [],
+    };
+  }
+  const properties = object(definition.properties ?? {}, "runtime descriptor properties");
+  const declared = Object.entries(properties).sort(([a], [b]) => a.localeCompare(b)).map(([name, property]) => ({
+    name,
+    default_value: property.default_value ?? null,
+    allowed_values: sortedUnique(property.allowed_values ?? [], "runtime property " + name + ".allowed_values"),
+  }));
+  const booleans = declared
+    .filter((property) => property.allowed_values.length === 2
+      && property.allowed_values.includes("false")
+      && property.allowed_values.includes("true"))
+    .map((property) => property.name);
+  return {
+    descriptor: "present",
+    set_handler: declared.length ? "set_target_property_with_ledger" : null,
+    boolean_toggle_handler: booleans.length ? "toggle_target_boolean_property_with_ledger" : null,
+    declared_properties: declared,
+    boolean_properties: booleans,
+  };
+}
+
 function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const effective = overlay ? { ...entry, ...overlay, block_id: entry.block_id, status: entry.status, canonical_source: entry.canonical_source } : entry;
   const behavior = validateBehavior(effective);
@@ -430,6 +460,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   }
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
+  const propertyAdapter = buildStatePropertyAdapter(definition);
   const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies, definition);
   const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const isExplicitlyVerified = (value) => {
@@ -513,6 +544,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     target_semantics: effective.target_semantics ?? null,
     behavior_definition: { disposition: behavior.wrapper.disposition, handler: behavior.handler, blockers: behavior.blockers },
     adapter_plan: plan,
+    state_property_adapter: propertyAdapter,
     state_shape_plan: stateShape.plans,
     state_shape_blockers: stateShape.blockers,
     model_source: closure ? {
@@ -600,6 +632,10 @@ export function buildBlockImplementationManifest(input) {
     const runtimeAdapterMembers = members.filter((blockId) =>
       blockById.get(blockId).adapter_plan.adapters.some((adapter) =>
         adapter.family_id === family && adapter.contract));
+    const propertyUpdateMembers = members.filter((blockId) =>
+      blockById.get(blockId).state_property_adapter.set_handler !== null);
+    const booleanToggleMembers = members.filter((blockId) =>
+      blockById.get(blockId).state_property_adapter.boolean_toggle_handler !== null);
     return {
       family_id: family,
       template: spec?.[0] ?? family,
@@ -607,6 +643,10 @@ export function buildBlockImplementationManifest(input) {
       handler_contract_exists: Boolean(spec?.[2]) || runtimeAdapterMembers.length > 0,
       runtime_adapter_member_count: runtimeAdapterMembers.length,
       runtime_adapter_member_ids: runtimeAdapterMembers.sort(),
+      state_property_update_member_count: propertyUpdateMembers.length,
+      state_property_update_member_ids: propertyUpdateMembers.sort(),
+      boolean_property_toggle_member_count: booleanToggleMembers.length,
+      boolean_property_toggle_member_ids: booleanToggleMembers.sort(),
       integration_gate: spec?.[3] ?? (runtimeAdapterMembers.length
         ? "owner_target_state_transaction"
         : "source_family_requires_runtime_adapter"),
@@ -663,6 +703,10 @@ export function buildBlockImplementationManifest(input) {
       source_model_library: closureIndex.modelStats,
       candidate_overlays: overlays.size,
       existing_descriptors: blocks.filter((block) => block.source_descriptor.present).length,
+      state_property_update_blocks: blocks.filter((block) => block.state_property_adapter.set_handler !== null).length,
+      boolean_property_toggle_blocks: blocks.filter((block) => block.state_property_adapter.boolean_toggle_handler !== null).length,
+      declared_runtime_state_properties: blocks.reduce((total, block) =>
+        total + block.state_property_adapter.declared_properties.length, 0),
       project_material_bindings: blocks.filter((block) => block.material_source.configured).length,
       implementation_cohorts: cohorts.length,
       implementation_families: families.length,
