@@ -38,6 +38,15 @@ export const ADAPTER_TEMPLATES = Object.freeze({
   fluid_flow: ["fluid_flow", null, false, "fluid_solver_level_falling_and_neighbor_updates"],
   redstone_controlled_light_state: ["redstone_controlled_light_state", null, false, "redstone_signal_and_light_rebuild"],
   sapling_growth: ["sapling_growth", null, false, "tree_feature_generation_and_worldgen_seed"],
+  block_entity_provider: ["block_entity_provider", null, false, "block_entity_storage_and_chunk_lifecycle"],
+  fertilizable_growth: ["fertilizable_growth", null, false, "source_fertilization_and_growth_callbacks"],
+  fluid_fillable: ["fluid_fillable", null, false, "fluid_fill_and_waterlogged_state"],
+  fluid_drainable: ["fluid_drainable", null, false, "fluid_drain_and_waterlogged_state"],
+  stainable_color: ["stainable_color", null, false, "source_color_state_and_color_provider"],
+  landing_behavior: ["landing_behavior", null, false, "falling_entity_landing_and_damage"],
+  degradable_state: ["degradable_state", null, false, "source_degradation_level_and_neighbor_updates"],
+  sculk_spread: ["sculk_spread", null, false, "sculk_spread_scheduler_and_block_conversion"],
+  inventory_provider: ["inventory_provider", null, false, "block_inventory_access_and_persistence"],
 });
 
 export class BlockCompilerError extends Error {
@@ -271,7 +280,7 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const properties = [];
   if (state?.properties) {
     for (const [name, property] of Object.entries(state.properties).sort(([a], [b]) => a.localeCompare(b))) {
-      properties.push({ name, default_value: property.default ?? null,
+      properties.push({ name, default_value: property.default_value ?? property.default ?? null,
         allowed_values: sortedUnique(property.allowed_values ?? [], entry.block_id + "." + name + " values") });
     }
   }
