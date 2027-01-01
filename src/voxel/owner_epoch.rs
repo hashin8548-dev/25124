@@ -577,7 +577,7 @@ impl VoxelWorldOwner {
         target: &BlockRayHit,
         changes: &BTreeMap<String, String>,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<VoxelEditCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         if changes.is_empty() {
             return Err("target-state update must contain at least one property change".to_owned());
         }
@@ -610,7 +610,13 @@ impl VoxelWorldOwner {
             properties.insert(name.clone(), value.clone());
         }
         let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
-        self.update_target_state_with_ledger(target, state, ledger)
+        self.update_target_state_batch_with_ledger(
+            &[VoxelTargetStateChange {
+                target: target.clone(),
+                next_state: state,
+            }],
+            ledger,
+        )
     }
 
     /// Sets one explicitly declared property to an allowed value.
@@ -620,7 +626,7 @@ impl VoxelWorldOwner {
         property_name: &str,
         value: &str,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<VoxelEditCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         self.set_target_properties_with_ledger(
             target,
             &BTreeMap::from([(property_name.to_owned(), value.to_owned())]),
@@ -635,7 +641,7 @@ impl VoxelWorldOwner {
         target: &BlockRayHit,
         property_name: &str,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<VoxelEditCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         let epoch = self.read_epoch()?;
         validate_interaction_target(&epoch, target)?;
         let definition = epoch
@@ -672,7 +678,7 @@ impl VoxelWorldOwner {
         target: &BlockRayHit,
         waterlogged: bool,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<VoxelEditCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         let epoch = self.read_epoch()?;
         validate_interaction_target(&epoch, target)?;
         let definition = epoch
@@ -2108,25 +2114,25 @@ mod tests {
                 &mut ledger,
             )
             .unwrap();
-        assert_eq!(changed.state.property("open"), Some("true"));
-        assert_eq!(changed.state.property("facing"), Some("east"));
-        assert_eq!(changed.state.property("waterlogged"), Some("false"));
+        assert_eq!(changed.writes[0].state.property("open"), Some("true"));
+        assert_eq!(changed.writes[0].state.property("facing"), Some("east"));
+        assert_eq!(changed.writes[0].state.property("waterlogged"), Some("false"));
         assert_eq!(changed.edit_ledger_revision, 1);
 
         let after_batch = owner.read_epoch().unwrap();
-        let hit = make_hit(&after_batch, changed.state.clone());
+        let hit = make_hit(&after_batch, changed.writes[0].state.clone());
         let toggled = owner
             .toggle_target_boolean_property_with_ledger(&hit, "open", &mut ledger)
             .unwrap();
-        assert_eq!(toggled.state.property("open"), Some("false"));
+        assert_eq!(toggled.writes[0].state.property("open"), Some("false"));
         assert_eq!(toggled.edit_ledger_revision, 2);
 
         let after_toggle = owner.read_epoch().unwrap();
-        let hit = make_hit(&after_toggle, toggled.state.clone());
+        let hit = make_hit(&after_toggle, toggled.writes[0].state.clone());
         let waterlogged = owner
             .set_waterlogged_target_with_ledger(&hit, true, &mut ledger)
             .unwrap();
-        assert_eq!(waterlogged.state.property("waterlogged"), Some("true"));
+        assert_eq!(waterlogged.writes[0].state.property("waterlogged"), Some("true"));
         assert_eq!(waterlogged.edit_ledger_revision, 3);
         assert_eq!(ledger.revision_for_world(after_toggle.world_id()), 3);
         assert_eq!(waterlogged.epoch.owner_epoch_sequence(), waterlogged.owner_epoch_sequence);
