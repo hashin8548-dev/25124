@@ -240,6 +240,8 @@ jobs:
 
       - name: Test Minecraft model parsing, resource loading and CPU geometry
         run: cargo test --locked --profile ci --jobs 2 minecraft_model
+      - name: Test source preview owner PBR mapping and Dirt fallback contract
+        run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox source_preview_material_mapping
 
       - name: Test crossed-plane geometry and source-chunk ownership
         run: cargo test --locked --profile ci --jobs 2 crossed_plane_foliage_builds_two_chunk_owned_double_sided_surfaces
