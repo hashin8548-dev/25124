@@ -280,6 +280,8 @@ test("missing collision, selection and physical data remain explicit blockers", 
 
 test("all source family templates have stable Rust-contract metadata", () => {
   assert.equal(ADAPTER_TEMPLATES.axis_oriented_placement[2], true);
+  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[2], true);
+  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[1], "state_shape_variants");
   assert.equal(ADAPTER_TEMPLATES.stateful_stair_geometry[2], false);
 });
 
