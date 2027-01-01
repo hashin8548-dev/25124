@@ -16,9 +16,9 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 const STATUSES = new Set(["unresolved", "available", "local_only", "incompatible", "unsupported"]);
 const DISPOSITIONS = new Set(["unclassified", "static", "implemented", "blocked", "unsupported"]);
 
-const WATERLOGGING_ADAPTER = Object.freeze([
-  "waterloggable_state_interaction",
-  "waterlog_interaction",
+const WATERLOGGED_STATE_ADAPTER = Object.freeze([
+  "waterlogged_state_update",
+  "set_waterlogged_target_with_ledger",
   true,
   "owner_target_state_transaction",
 ]);
@@ -392,7 +392,7 @@ function adapterPlan(sourceClass, classFamilies, interfaceFamilies, definition) 
   const adapters = families.map((family) => {
     const isWaterlogFamily = family === "fluid_fillable" || family === "fluid_drainable";
     const spec = isWaterlogFamily && waterloggable
-      ? WATERLOGGING_ADAPTER
+      ? WATERLOGGED_STATE_ADAPTER
       : ADAPTER_TEMPLATES[family];
     return spec
       ? { family_id: family, template: spec[0], rust_handler: spec[1], contract: spec[2], integration: spec[3] }
@@ -603,8 +603,8 @@ export function buildBlockImplementationManifest(input) {
     return {
       family_id: family,
       template: spec?.[0] ?? family,
-      rust_handler: spec?.[1] ?? (runtimeAdapterMembers.length ? "waterlog_interaction" : null),
-      handler_contract_exists: Boolean(spec?.[2]),
+      rust_handler: spec?.[1] ?? (runtimeAdapterMembers.length ? "set_waterlogged_target_with_ledger" : null),
+      handler_contract_exists: Boolean(spec?.[2]) || runtimeAdapterMembers.length > 0,
       runtime_adapter_member_count: runtimeAdapterMembers.length,
       runtime_adapter_member_ids: runtimeAdapterMembers.sort(),
       integration_gate: spec?.[3] ?? (runtimeAdapterMembers.length

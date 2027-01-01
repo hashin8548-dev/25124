@@ -229,13 +229,6 @@ pub struct VoxelEditCommitResult {
     pub edit_ledger_revision: u64,
 }
 
-/// State transition applied by the shared waterloggable-block adapter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VoxelWaterlogInteraction {
-    Fill,
-    Drain,
-}
-
 fn validate_placement_support(
     epoch: &VoxelWorldEpoch,
     destination: BlockPosition,
@@ -570,14 +563,85 @@ impl VoxelWorldOwner {
         })
     }
 
-    /// Applies the shared waterlogging adapter to any registered block whose source-backed
-    /// descriptor declares waterloggable=true and an explicit boolean waterlogged property.
-    /// The target token, block state, chunk revision, owner epoch and session overlay are
-    /// validated/committed under the same owner publication lock as ordinary placement.
-    pub fn interact_waterlogged_target_with_ledger(
+    /// Sets one explicitly declared property to an allowed value using the same
+    /// stale-token, owner publication and edit-ledger transaction as block placement.
+    pub fn set_target_property_with_ledger(
         &self,
         target: &BlockRayHit,
-        interaction: VoxelWaterlogInteraction,
+        property_name: &str,
+        value: &str,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelEditCommitResult, String> {
+        if property_name.trim().is_empty() || property_name.trim() != property_name {
+            return Err("target-state property name must be non-empty and canonical".to_owned());
+        }
+        let epoch = self.read_epoch()?;
+        validate_interaction_target(&epoch, target)?;
+        let definition = epoch
+            .registry
+            .definition(&target.state.block_id)
+            .ok_or_else(|| format!("voxel target block {} is no longer registered", target.state.block_id))?;
+        let property = definition.properties.get(property_name).ok_or_else(|| {
+            format!(
+                "block {} has no declared state property '{}'",
+                target.state.block_id, property_name
+            )
+        })?;
+        if !property.allowed_values.contains(value) {
+            return Err(format!(
+                "block {} property '{}' does not allow '{}'",
+                target.state.block_id, property_name, value
+            ));
+        }
+        let mut properties = target.state.properties.clone();
+        properties.insert(property_name.to_owned(), value.to_owned());
+        let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
+        self.update_target_state_with_ledger(target, state, ledger)
+    }
+
+    /// Toggles an explicitly declared boolean property. This is a state reducer only:
+    /// timed releases, redstone propagation and family-specific lifecycle remain separate.
+    pub fn toggle_target_boolean_property_with_ledger(
+        &self,
+        target: &BlockRayHit,
+        property_name: &str,
+        ledger: &mut VoxelEditLedger,
+    ) -> Result<VoxelEditCommitResult, String> {
+        let epoch = self.read_epoch()?;
+        validate_interaction_target(&epoch, target)?;
+        let definition = epoch
+            .registry
+            .definition(&target.state.block_id)
+            .ok_or_else(|| format!("voxel target block {} is no longer registered", target.state.block_id))?;
+        let property = definition.properties.get(property_name).ok_or_else(|| {
+            format!(
+                "block {} has no declared state property '{}'",
+                target.state.block_id, property_name
+            )
+        })?;
+        if property.allowed_values != BTreeSet::from(["false".to_owned(), "true".to_owned()]) {
+            return Err(format!(
+                "block {} property '{}' is not an explicit boolean domain",
+                target.state.block_id, property_name
+            ));
+        }
+        let current = target.state.property(property_name).ok_or_else(|| {
+            format!(
+                "current state for {} is missing property '{}'",
+                target.state.block_id, property_name
+            )
+        })?;
+        let value = if current == "true" { "false" } else { "true" };
+        self.set_target_property_with_ledger(target, property_name, value, ledger)
+    }
+
+    /// Sets the waterlogged state bit for blocks whose registered source descriptor
+    /// explicitly declares waterloggable=true and a boolean waterlogged property.
+    /// This does not simulate bucket items, fluid placement, source-fluid checks or flow.
+    pub fn set_waterlogged_target_with_ledger(
+        &self,
+        target: &BlockRayHit,
+        waterlogged: bool,
         ledger: &mut VoxelEditLedger,
     ) -> Result<VoxelEditCommitResult, String> {
         let epoch = self.read_epoch()?;
@@ -609,28 +673,12 @@ impl VoxelWorldOwner {
                 target.state.block_id
             ));
         }
-
-        let current_value = target.state.property("waterlogged").ok_or_else(|| {
-            format!(
-                "current state for {} is missing waterlogged",
-                target.state.block_id
-            )
-        })?;
-        let next_value = match interaction {
-            VoxelWaterlogInteraction::Fill => "true",
-            VoxelWaterlogInteraction::Drain => "false",
-        };
-        if current_value == next_value {
-            return Err(format!(
-                "block {} is already waterlogged={next_value}",
-                target.state.block_id
-            ));
-        }
-
-        let mut properties = target.state.properties.clone();
-        properties.insert("waterlogged".to_owned(), next_value.to_owned());
-        let state = BlockStateKey::new(target.state.block_id.clone(), properties)?;
-        self.update_target_state_with_ledger(target, state, ledger)
+        self.set_target_property_with_ledger(
+            target,
+            "waterlogged",
+            if waterlogged { "true" } else { "false" },
+            ledger,
+        )
     }
 
     /// Test-only compatibility surface for pre-transaction interaction fixtures.
