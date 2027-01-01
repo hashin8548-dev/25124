@@ -411,9 +411,12 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
-  const isExplicitlyVerified = (value) => typeof value === "string" &&
-    /\\bverified\\b/i.test(value) &&
-    !/\\b(?:not|unresolved|unavailable|missing|pending)\\b/i.test(value);
+  const isExplicitlyVerified = (value) => {
+    if (typeof value !== "string") return false;
+    const tokens = value.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+    return tokens.includes("verified") &&
+      !tokens.some((token) => ["not", "unverified", "unresolved", "unavailable", "missing", "pending"].includes(token));
+  };
   const collisionSelectionVerified = isExplicitlyVerified(
     effective.target_semantics?.collision_selection_status,
   );
