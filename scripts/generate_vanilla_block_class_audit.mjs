@@ -195,12 +195,12 @@ const NO_OPERAND = new Set([
   ...Array.from({ length: 0x10 }, (_, i) => i),
   ...Array.from({ length: 0x1c }, (_, i) => 0x1a + i),
   ...Array.from({ length: 0x49 }, (_, i) => 0x3b + i),
-  ...Array.from({ length: 0x0d }, (_, i) => 0x85 + i),
+  ...Array.from({ length: 0x14 }, (_, i) => 0x85 + i),
   ...Array.from({ length: 0x06 }, (_, i) => 0xac + i),
   0xbe, 0xbf, 0xc2, 0xc3,
 ]);
 const TWO_BYTE_OPERAND = new Set([
-  0x11, 0x13, 0x14,
+  0x11, 0x13, 0x14, 0x84,
   ...Array.from({ length: 0x10 }, (_, i) => 0x99 + i),
   0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8,
   0xbb, 0xbd, 0xc0, 0xc1, 0xc6, 0xc7,
@@ -209,7 +209,7 @@ const ONE_BYTE_OPERAND = new Set([
   0x10, 0x12,
   ...Array.from({ length: 5 }, (_, i) => 0x15 + i),
   ...Array.from({ length: 5 }, (_, i) => 0x36 + i),
-  0x84, 0xa9, 0xbc,
+  0xa9, 0xbc,
 ]);
 const FOUR_BYTE_OPERAND = new Set([0xb9, 0xba]);
 const THREE_BYTE_OPERAND = new Set([0xc5]);
@@ -246,10 +246,15 @@ function checkedInstructionEnd(code, pc, label) {
   if (opcode === 0xc4) {
     if (pc + 1 >= code.length) throw new Error(label + ": truncated wide instruction at pc " + pc);
     const widened = code[pc + 1];
-    if (widened === 0x84) return pc + 6;
-    if ([0x15, 0x16, 0x17, 0x18, 0x19, 0x36, 0x37, 0x38, 0x39, 0x3a, 0xa9].includes(widened)) {
-      return pc + 4;
+    let wideEnd;
+    if (widened === 0x84) wideEnd = pc + 6;
+    else if ([0x15, 0x16, 0x17, 0x18, 0x19, 0x36, 0x37, 0x38, 0x39, 0x3a, 0xa9].includes(widened)) {
+      wideEnd = pc + 4;
+    } else {
+      throw new Error(label + ": invalid wide opcode 0x" + widened.toString(16) + " at pc " + pc);
     }
+    if (wideEnd > code.length) throw new Error(label + ": truncated wide instruction at pc " + pc);
+    return wideEnd;
     throw new Error(label + ": invalid wide opcode 0x" + widened.toString(16) + " at pc " + pc);
   }
   let operands = 0;
