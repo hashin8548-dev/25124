@@ -294,6 +294,9 @@ jobs:
       - name: Test Granite acceptance normalizes omitted optional source fields
         run: cargo test --locked --profile ci --jobs 2 granite_expectation_normalizes_omitted_optional_source_fields_to_null
 
+      - name: Test candidate-keyed render expectation profile gates
+        run: cargo test --locked --profile ci --jobs 2 candidate_expectation
+
       - name: Render canonical unresolved Dirt with compiled PBR textures
         env:
           WGPU_BACKEND: vulkan
