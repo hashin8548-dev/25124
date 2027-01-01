@@ -332,6 +332,7 @@ pub fn raycast_blocks(
                 &ray,
                 position,
                 &definition.capabilities,
+                &state,
                 cell_entry_distance,
                 cell_exit_distance,
             )
@@ -403,6 +404,7 @@ fn nearest_selection_intersection(
     ray: &BlockRay,
     position: BlockPosition,
     capabilities: &BlockCapabilities,
+    state: &BlockStateKey,
     cell_entry_distance: f64,
     cell_exit_distance: f64,
 ) -> Result<Option<BoxIntersection>, String> {
@@ -439,7 +441,7 @@ fn nearest_selection_intersection(
         }
     };
 
-    match &capabilities.selection {
+    match capabilities.selection_for_state(state) {
         SelectionShape::None => {}
         SelectionShape::FullCube => consider(&FULL_BLOCK_SELECTION),
         SelectionShape::Boxes { boxes } => {
@@ -447,7 +449,7 @@ fn nearest_selection_intersection(
                 consider(shape);
             }
         }
-        SelectionShape::SameAsCollision => match &capabilities.collision {
+        SelectionShape::SameAsCollision => match capabilities.collision_for_state(state) {
             CollisionShape::None => {}
             CollisionShape::FullCube => consider(&FULL_BLOCK_SELECTION),
             CollisionShape::Boxes { boxes } => {
