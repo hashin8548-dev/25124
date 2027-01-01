@@ -88,7 +88,7 @@ impl StaticBlockRuntimeDescriptor {
     }
 
     pub fn has_complete_source_model(&self) -> bool {
-        matches!(self.model_source, StaticBlockModelSourceStatus::IndexedComplete { .. })
+        matches!(&self.model_source, StaticBlockModelSourceStatus::IndexedComplete { .. })
     }
 
     pub fn is_runtime_ready(&self) -> bool {
@@ -196,7 +196,7 @@ impl StaticBlockAdapter {
             if !matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly) {
                 blockers.push(format!("canonical mapping status remains {:?}", entry.status));
             }
-            if !matches!(model_source, StaticBlockModelSourceStatus::IndexedComplete { .. }) {
+            if !matches!(&model_source, StaticBlockModelSourceStatus::IndexedComplete { .. }) {
                 blockers.push(model_source_blocker(&model_source));
             }
             if entry.material_handle.is_none() {
@@ -256,7 +256,7 @@ impl StaticBlockAdapter {
             ..StaticBlockAdapterCoverage::default()
         };
         for descriptor in self.descriptors.values() {
-            match descriptor.model_source {
+            match &descriptor.model_source {
                 StaticBlockModelSourceStatus::IndexedComplete { .. } => {
                     coverage.indexed_model_sources += 1;
                     coverage.complete_model_sources += 1;
@@ -266,12 +266,12 @@ impl StaticBlockAdapter {
                 }
                 _ => {}
             }
-            coverage.owner_material_bindings += usize::from(descriptor.material_handle.is_some());
-            coverage.target_mining_light_profiles += usize::from(descriptor.mining.is_some() && descriptor.light.is_some());
-            coverage.collision_descriptors += usize::from(descriptor.collision.is_some());
-            coverage.selection_descriptors += usize::from(descriptor.selection.is_some());
-            coverage.physical_descriptors += usize::from(descriptor.physical.is_some());
-            coverage.runtime_ready += usize::from(descriptor.is_runtime_ready());
+            coverage.owner_material_bindings += descriptor.material_handle.is_some() as usize;
+            coverage.target_mining_light_profiles += (descriptor.mining.is_some() && descriptor.light.is_some()) as usize;
+            coverage.collision_descriptors += descriptor.collision.is_some() as usize;
+            coverage.selection_descriptors += descriptor.selection.is_some() as usize;
+            coverage.physical_descriptors += descriptor.physical.is_some() as usize;
+            coverage.runtime_ready += descriptor.is_runtime_ready() as usize;
         }
         coverage
     }
@@ -359,7 +359,8 @@ fn model_source_blocker(source: &StaticBlockModelSourceStatus) -> String {
 }
 
 fn explicitly_verified(value: &str) -> bool {
-    let tokens: BTreeSet<_> = value.to_ascii_lowercase()
+    let normalized = value.to_ascii_lowercase();
+    let tokens: BTreeSet<_> = normalized
         .split(|character: char| !character.is_ascii_alphabetic())
         .filter(|token| !token.is_empty())
         .collect();
