@@ -438,7 +438,7 @@ fn build_voxel_region_internal(
                 if include_collision_shapes {
                     append_collision_shapes(
                         &mut collider_shapes,
-                        &capabilities.collision,
+                        capabilities.collision_for_state(canonical),
                         block_local,
                     )?;
                 }
@@ -949,7 +949,7 @@ fn should_render_selected_face(
     let hides_face = neighbor
         .definition
         .capabilities
-        .occlusion
+        .occlusion_for_state(&neighbor.canonical)
         .occludes(face.opposite())
         && neighbor.definition.capabilities.render_class == RenderClass::Opaque;
     match culling {
