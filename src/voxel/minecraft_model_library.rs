@@ -15,7 +15,8 @@ use std::{
 use serde_json::{Map, Value};
 
 use super::{
-    BlockModelTransform, BlockPosition, MinecraftBlockModel, MinecraftModelSet, NamespacedId,
+    BlockModelTransform, BlockPosition, MinecraftBlockModel, MinecraftModelMaterialBatch,
+    MinecraftModelSet, NamespacedId,
     minecraft_block_rendering_seed, minecraft_weighted_choice_index,
     minecraft_weighted_choice_random_after, parse_minecraft_resource_identifier,
 };
@@ -160,6 +161,16 @@ pub struct MinecraftSourceBlockstate {
     pub closure_complete: bool,
     pub applications: Vec<MinecraftSourceBlockModelApplication>,
     pub blockers: Vec<String>,
+}
+
+/// CPU-resolved source model output for one selected blockstate application.
+/// Unsupported constructs remain explicit alongside the generated geometry batches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinecraftSourceResolvedModel {
+    pub application: MinecraftSourceBlockModelApplication,
+    pub parent_chain: Vec<NamespacedId>,
+    pub unsupported_constructs: Vec<Value>,
+    pub material_batches: Vec<MinecraftModelMaterialBatch>,
 }
 
 /// Complete source-backed model AST and blockstate selector library for the pinned 1.19.2
@@ -760,6 +771,38 @@ impl MinecraftBlockModelLibrary {
         Ok(selected)
     }
 
+    /// Resolve, expand and texture-group every selected model application for a canonical
+    /// block state. Geometry is source-derived; returned texture IDs are provenance, not
+    /// project material handles or GPU image assets.
+    pub fn resolve_material_batches(
+        &self,
+        block_id: &NamespacedId,
+        properties: &BTreeMap<String, String>,
+        position: BlockPosition,
+    ) -> Result<Vec<MinecraftSourceResolvedModel>, String> {
+        let applications = self.resolve_applications(block_id, properties, position)?;
+        let mut output = Vec::with_capacity(applications.len());
+        for application in applications {
+            let resolved = self.resolve_model(&application.root_model_closure)?;
+            let material_batches = resolved.emit_material_batches()?;
+            let mut unsupported_constructs = Vec::new();
+            for parent_id in &resolved.parent_chain {
+                if let Some(pin) = self.model_pin(parent_id) {
+                    for item in &pin.unsupported_constructs {
+                        unsupported_constructs.push(item.clone());
+                    }
+                }
+            }
+            output.push(MinecraftSourceResolvedModel {
+                application: application.clone(),
+                parent_chain: resolved.parent_chain,
+                unsupported_constructs,
+                material_batches,
+            });
+        }
+        Ok(output)
+    }
+
     pub fn model_ids(&self) -> impl Iterator<Item = &NamespacedId> {
         self.model_pins.keys()
     }
@@ -1131,6 +1174,45 @@ mod tests {
             ("east".to_owned(), "false".to_owned()),
             ("south".to_owned(), "true".to_owned()),
         ])));
+    }
+
+    #[test]
+    fn source_blockstates_resolve_to_complete_cpu_material_batches() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        if !path.exists() {
+            return;
+        }
+        let library = MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        let oak_planks = NamespacedId::parse("minecraft:oak_planks").unwrap();
+        let planks = library.resolve_material_batches(
+            &oak_planks,
+            &BTreeMap::new(),
+            BlockPosition { x: -12, y: 64, z: 27 },
+        ).unwrap();
+        assert_eq!(planks.len(), 1);
+        assert!(!planks[0].parent_chain.is_empty());
+        assert!(!planks[0].material_batches.is_empty());
+        assert!(planks[0].material_batches.iter().all(|batch| {
+            batch.albedo_texture == NamespacedId::parse("minecraft:block/oak_planks").unwrap()
+        }));
+
+        let fence = NamespacedId::parse("minecraft:oak_fence").unwrap();
+        let fence_state = BTreeMap::from([
+            ("north".to_owned(), "true".to_owned()),
+            ("east".to_owned(), "false".to_owned()),
+            ("south".to_owned(), "false".to_owned()),
+            ("west".to_owned(), "false".to_owned()),
+            ("waterlogged".to_owned(), "false".to_owned()),
+        ]);
+        let fence_models = library.resolve_material_batches(
+            &fence,
+            &fence_state,
+            BlockPosition { x: 11, y: 64, z: -7 },
+        ).unwrap();
+        assert_eq!(fence_models.len(), 2);
+        assert!(fence_models.iter().all(|model| !model.material_batches.is_empty()));
     }
 
     #[test]
