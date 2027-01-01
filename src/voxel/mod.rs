@@ -10,6 +10,7 @@ pub(crate) use block::{minecraft_weighted_choice_index, minecraft_weighted_choic
 mod catalogue;
 mod chunk;
 mod edit_ledger;
+mod fluid_ledger;
 mod id;
 mod interaction;
 mod interface;
@@ -68,6 +69,10 @@ pub use chunk::{
     VOXEL_CHUNK_SCHEMA_VERSION, VoxelAccessError, VoxelChunk, block_chunk_address, section_address,
 };
 pub use edit_ledger::{VoxelEditLedger, VoxelRegionEditSnapshot};
+pub use fluid_ledger::{
+    VoxelFluidCellWrite, VoxelFluidCommitReceipt, VoxelFluidCommittedCellWrite,
+    VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue,
+};
 pub use id::{BlockStateKey, NamespacedId};
 pub use interaction::{
     BlockRay, BlockRayHit, BlockRayUnavailableReason, BlockRaycastError, BlockRaycastResult,

@@ -31,6 +31,9 @@ pub struct FluidWorldEpochToken {
     pub shape_table_revision: u64,
     pub event_feed_sequence: u64,
     pub edit_ledger_revision: u64,
+    /// World-level settled-fluid sidecar cursor captured with the canonical owner epoch.
+    #[serde(default)]
+    pub fluid_ledger_revision: u64,
 }
 
 /// One explicitly declared canonical block state for a fluid amount/source pair.
@@ -177,12 +180,23 @@ pub struct FluidPersistenceCheckpoint {
     pub schema_version: u32,
     pub token: FluidWorldEpochToken,
     pub tick: u64,
+    #[serde(default)]
+    pub donor_cursor: FluidDonorCursor,
     pub cells: Vec<FluidPersistentCell>,
 }
 
 impl FluidPersistenceCheckpoint {
     /// Capture only fluid-bearing cells in canonical absolute-position order.
     pub fn capture(snapshot: &FluidWorldSnapshot) -> Result<Self, String> {
+        Self::capture_with_cursor(snapshot, FluidDonorCursor::default())
+    }
+
+    /// Capture the same canonical sidecar together with the caller-owned round-robin donor
+    /// cursor, so a bounded work frontier can be resumed without restarting at its first cell.
+    pub fn capture_with_cursor(
+        snapshot: &FluidWorldSnapshot,
+        donor_cursor: FluidDonorCursor,
+    ) -> Result<Self, String> {
         let mut ordered = BTreeMap::<PositionKey, FluidPersistentCell>::new();
         let mut seen = BTreeSet::new();
         for sample in &snapshot.cells {
@@ -203,6 +217,7 @@ impl FluidPersistenceCheckpoint {
             schema_version: FLUID_PERSISTENCE_SCHEMA_VERSION,
             token: snapshot.token.clone(),
             tick: snapshot.tick,
+            donor_cursor,
             cells: ordered.into_values().collect(),
         };
         checkpoint.validate_structure()?;
@@ -343,11 +358,16 @@ pub struct FluidCellSnapshot {
     pub surface: FluidCellSurface,
 }
 
-/// Immutable input to one fixed fluid step. Include every loaded cell that may receive fluid.
+/// Immutable input to one fixed fluid step.
+///
+/// `cells` contains all loaded donor and receiver samples in the bounded neighborhood.
+/// `donor_positions` is the explicit active frontier; receiver-only halo samples never become
+/// donors merely because they already contain fluid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FluidWorldSnapshot {
     pub token: FluidWorldEpochToken,
     pub tick: u64,
+    pub donor_positions: Vec<BlockPosition>,
     pub cells: Vec<FluidCellSnapshot>,
 }
 
@@ -402,6 +422,10 @@ pub struct FluidStepPlan {
     pub tick: u64,
     pub block_state_writes: Vec<FluidBlockStateWrite>,
     pub fluid_cell_writes: Vec<FluidCellStateWrite>,
+    /// Exact donor positions selected in deterministic cursor order for this bounded step.
+    pub processed_donor_positions: Vec<BlockPosition>,
+    /// Caller checkpoint state for the next bounded step.
+    pub next_donor_cursor: FluidDonorCursor,
     pub accounting: FluidStepAccounting,
 }
 
@@ -414,20 +438,29 @@ impl FluidStepPlan {
     pub fn validate_current_epoch(&self, current: &FluidWorldEpochToken) -> Result<(), String> {
         if &self.token != current {
             return Err(format!(
-                "stale fluid step {}: captured world '{}' revision {} owner epoch {} ledger {}, current world '{}' revision {} owner epoch {} ledger {}",
+                "stale fluid step {}: captured world '{}' revision {} owner epoch {} edit ledger {} fluid ledger {}, current world '{}' revision {} owner epoch {} edit ledger {} fluid ledger {}",
                 self.tick,
                 self.token.world_id,
                 self.token.world_revision,
                 self.token.owner_epoch_sequence,
                 self.token.edit_ledger_revision,
+                self.token.fluid_ledger_revision,
                 current.world_id,
                 current.world_revision,
                 current.owner_epoch_sequence,
-                current.edit_ledger_revision
+                current.edit_ledger_revision,
+                current.fluid_ledger_revision
             ));
         }
         Ok(())
     }
+}
+
+/// Checkpointable absolute-position round-robin cursor for the bounded donor frontier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidDonorCursor {
+    pub last_processed_position: Option<FluidPersistentPosition>,
 }
 
 #[derive(Clone, Debug)]
@@ -682,14 +715,21 @@ fn cell_volume(cells: &BTreeMap<PositionKey, MutableFluidCell>) -> Result<u64, S
     })
 }
 
-/// Evaluate one bounded block-space fluid tick.
-///
-/// The reducer performs at most one transfer per selected donor: downward first, otherwise one
-/// lowest-fill horizontal neighbor. Sources generate accounted volume; sinks consume only their
-/// declared kind; waterloggable cells retain fluid while changing their explicit canonical state.
+/// Evaluate one bounded block-space fluid tick using a fresh deterministic donor frontier.
 pub fn plan_block_fluid_step(
     snapshot: &FluidWorldSnapshot,
     rules: FluidStepRules,
+) -> Result<FluidStepPlan, String> {
+    plan_block_fluid_step_with_cursor(snapshot, rules, FluidDonorCursor::default())
+}
+
+/// Evaluate one bounded block-space fluid tick from an explicit donor frontier and caller-owned
+/// round-robin cursor. Selection is sorted by absolute XYZ, begins strictly after the previous
+/// cursor (wrapping at the end), and processes no more than the existing donor budget.
+pub fn plan_block_fluid_step_with_cursor(
+    snapshot: &FluidWorldSnapshot,
+    rules: FluidStepRules,
+    cursor: FluidDonorCursor,
 ) -> Result<FluidStepPlan, String> {
     if snapshot.token.world_id.trim().is_empty() || snapshot.token.world_id.trim() != snapshot.token.world_id {
         return Err("fluid step requires a canonical non-empty world ID".to_owned());
@@ -698,6 +738,12 @@ pub fn plan_block_fluid_step(
         return Err(format!(
             "fluid snapshot has {} cells; limit is {MAX_FLUID_CELLS_PER_STEP}",
             snapshot.cells.len()
+        ));
+    }
+    if snapshot.donor_positions.len() > MAX_FLUID_CELLS_PER_STEP {
+        return Err(format!(
+            "fluid donor frontier has {} cells; limit is {MAX_FLUID_CELLS_PER_STEP}",
+            snapshot.donor_positions.len()
         ));
     }
     if rules.max_processed_cells == 0
@@ -726,16 +772,55 @@ pub fn plan_block_fluid_step(
     }
 
     let initial_volume = cell_volume(&cells)?;
-    // Only cells fluid-bearing at snapshot time are donors this tick. Newly filled cells cannot
-    // cascade through additional cells until the next fixed step.
-    let donors = cells.iter().filter_map(|(key, cell)| {
-        let initial = cell.original_fluid?;
-        let budget = if initial.source { max_source_level(cell).unwrap_or(initial.level) } else { initial.level };
-        Some((*key, budget))
-    }).collect::<Vec<_>>();
+    // Resolve only the caller's explicit active frontier. Receiver samples remain available
+    // for transfer/merge but never become donors unless the next scheduler snapshot opts them in.
+    let mut donor_keys = BTreeSet::<PositionKey>::new();
+    for position in &snapshot.donor_positions {
+        let key = position_key(*position);
+        if !donor_keys.insert(key) {
+            return Err(format!("fluid donor frontier repeats absolute cell {position:?}"));
+        }
+        let Some(cell) = cells.get(&key) else {
+            return Err(format!("fluid donor {position:?} is absent from the snapshot"));
+        };
+        if cell.original_fluid.is_none() {
+            return Err(format!("fluid donor {position:?} has no fluid in the captured snapshot"));
+        }
+    }
+
+    let donors = donor_keys.into_iter().collect::<Vec<_>>();
+    let start_index = cursor.last_processed_position.map_or(0, |last| {
+        let last_key = (last.x, last.y, last.z);
+        donors.partition_point(|key| *key <= last_key)
+    });
+    let selected_count = rules.max_processed_cells.min(donors.len());
+    let mut selected_donors = Vec::with_capacity(selected_count);
+    for offset in 0..selected_count {
+        selected_donors.push(donors[(start_index + offset) % donors.len()]);
+    }
+    let mut next_donor_cursor = cursor;
+    let processed_donor_positions = selected_donors
+        .iter()
+        .map(|key| position_from_key(*key))
+        .collect::<Vec<_>>();
+    if let Some(last) = processed_donor_positions.last().copied() {
+        next_donor_cursor.last_processed_position = Some(last.into());
+    }
 
     let mut accounting = MutableAccounting::default();
-    for (source_key, donor_budget) in donors.into_iter().take(rules.max_processed_cells) {
+    for source_key in selected_donors {
+        let donor_budget = cells
+            .get(&source_key)
+            .and_then(|cell| cell.original_fluid)
+            .map(|initial| {
+                if initial.source {
+                    max_source_level(cells.get(&source_key).expect("selected donor exists"))
+                        .unwrap_or(initial.level)
+                } else {
+                    initial.level
+                }
+            })
+            .ok_or_else(|| "selected fluid donor lost its snapshot value".to_owned())?;
         accounting.processed_donors += 1;
         let Some(donor) = cells.get(&source_key).and_then(|cell| cell.fluid) else { continue };
 
@@ -828,6 +913,8 @@ pub fn plan_block_fluid_step(
         tick: snapshot.tick,
         block_state_writes,
         fluid_cell_writes,
+        processed_donor_positions,
+        next_donor_cursor,
         accounting: FluidStepAccounting {
             initial_volume,
             final_volume,
@@ -882,6 +969,7 @@ mod tests {
             shape_table_revision: 5,
             event_feed_sequence: 29,
             edit_ledger_revision: 17,
+            fluid_ledger_revision: 4,
         }
     }
 
@@ -906,7 +994,19 @@ mod tests {
     }
 
     fn snapshot(cells: Vec<FluidCellSnapshot>) -> FluidWorldSnapshot {
-        FluidWorldSnapshot { token: token(), tick: 42, cells }
+        let donor_positions = cells
+            .iter()
+            .filter(|cell| cell.fluid.is_some())
+            .map(|cell| cell.position)
+            .collect();
+        FluidWorldSnapshot { token: token(), tick: 42, donor_positions, cells }
+    }
+
+    fn snapshot_with_donors(
+        cells: Vec<FluidCellSnapshot>,
+        donor_positions: Vec<BlockPosition>,
+    ) -> FluidWorldSnapshot {
+        FluidWorldSnapshot { token: token(), tick: 42, donor_positions, cells }
     }
 
     #[test]
@@ -1317,6 +1417,392 @@ mod tests {
         let mut incomplete = water;
         incomplete.states.pop();
         assert!(incomplete.validate().is_err());
+    }
+
+    #[test]
+    fn receiver_halo_fluid_is_not_promoted_to_a_same_step_donor() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donor = fluid_sample(
+            pos(4, 2, -2),
+            SettledFluidCell { kind: FluidKind::Water, level: 4, source: false },
+            water.clone(),
+        );
+        let receiver = fluid_sample(
+            pos(4, 1, -2),
+            SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+            water.clone(),
+        );
+        let lower = replaceable_sample(pos(4, 0, -2), water);
+        let snapshot = snapshot_with_donors(
+            vec![donor, receiver.clone(), lower],
+            vec![pos(4, 2, -2)],
+        );
+
+        let plan = plan_block_fluid_step(&snapshot, FluidStepRules::default()).unwrap();
+        assert_eq!(plan.accounting.processed_donors, 1);
+        assert_eq!(plan.processed_donor_positions, vec![pos(4, 2, -2)]);
+        assert_eq!(
+            plan.fluid_cell_writes.iter().find(|write| write.position == receiver.position).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 6, source: false })
+        );
+        assert!(!plan.fluid_cell_writes.iter().any(|write| write.position == pos(4, 0, -2)));
+    }
+
+    #[test]
+    fn round_robin_cursor_prevents_sorted_prefix_starvation() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donors = [pos(-4, 5, 0), pos(-2, 5, 0), pos(0, 5, 0)];
+        let mut cells = Vec::new();
+        for donor_position in donors {
+            cells.push(fluid_sample(
+                donor_position,
+                SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+                water.clone(),
+            ));
+            cells.push(replaceable_sample(
+                pos(donor_position.x, donor_position.y - 1, donor_position.z),
+                water.clone(),
+            ));
+        }
+        let snapshot = snapshot_with_donors(cells, donors.to_vec());
+        let rules = FluidStepRules { max_processed_cells: 1, max_horizontal_transfer: 1 };
+        let mut cursor = FluidDonorCursor::default();
+        let mut visited = Vec::new();
+        for _ in 0..4 {
+            let plan = plan_block_fluid_step_with_cursor(&snapshot, rules, cursor).unwrap();
+            assert_eq!(plan.accounting.processed_donors, 1);
+            visited.extend(plan.processed_donor_positions.iter().copied());
+            cursor = plan.next_donor_cursor;
+        }
+        assert_eq!(visited, vec![donors[0], donors[1], donors[2], donors[0]]);
+    }
+
+    #[test]
+    fn persistence_checkpoint_round_trips_the_donor_cursor() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let sample = fluid_sample(
+            pos(-7, 12, 3),
+            SettledFluidCell { kind: FluidKind::Water, level: 5, source: false },
+            water,
+        );
+        let snapshot = snapshot(vec![sample]);
+        let cursor = FluidDonorCursor {
+            last_processed_position: Some(pos(18, -4, 92).into()),
+        };
+        let checkpoint = FluidPersistenceCheckpoint::capture_with_cursor(&snapshot, cursor).unwrap();
+        let serialized = serde_json::to_string(&checkpoint).unwrap();
+        let restored: FluidPersistenceCheckpoint = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored, checkpoint);
+        assert_eq!(restored.donor_cursor, cursor);
+    }
+
+    fn owner_fluid_fixture(
+        unloaded_chunks: std::collections::BTreeSet<[i64; 2]>,
+    ) -> (
+        crate::voxel::VoxelWorldOwner,
+        crate::voxel::VoxelEditLedger,
+        crate::voxel::VoxelFluidLedger,
+        [BlockPosition; 2],
+        [crate::voxel::VoxelFluidCellWrite; 2],
+    ) {
+        use crate::voxel::{
+            BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+            VoxelChunk, VoxelChunkRegion, VoxelEditLedger, VoxelFluidCellWrite,
+            VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelWorldOwner,
+        };
+
+        let mut registry = BlockStateRegistry::new();
+        registry.register(BlockStateDefinition::full_cube("test:water").unwrap()).unwrap();
+        let water = state("test:water");
+        let air = state("minecraft:air");
+        let donor_position = pos(1, 10, 1);
+        let receiver_position = pos(20, 10, 1);
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = Vec::new();
+        for z in 0..8_i64 {
+            for x in 0..8_i64 {
+                let mut chunk = VoxelChunk::new([x, z], bounds).unwrap();
+                if [x, z] == [0, 0] {
+                    chunk.set_block_state_registered(donor_position, water.clone(), &registry).unwrap();
+                }
+                chunks.push(chunk);
+            }
+        }
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = VoxelWorldOwner::new_with_ledgers_revisions(
+            "world-fluid-test",
+            3,
+            region,
+            registry,
+            shape_table,
+            unloaded_chunks,
+            pos(0, 0, 0),
+            0,
+            1,
+        ).unwrap();
+
+        let donor_record = VoxelFluidRecord {
+            block_state: water.clone(),
+            value: VoxelFluidValue {
+                kind: FluidKind::Water,
+                level: 3,
+                source: false,
+            },
+        };
+        let mut fluid_ledger = VoxelFluidLedger::default();
+        fluid_ledger.restore_world_if_absent(
+            "world-fluid-test",
+            1,
+            [(donor_position, donor_record.clone())],
+        ).unwrap();
+
+        let writes = [
+            VoxelFluidCellWrite {
+                position: donor_position,
+                expected_block_state: water.clone(),
+                next_block_state: air.clone(),
+                expected_fluid: Some(donor_record),
+                next_fluid: None,
+            },
+            VoxelFluidCellWrite {
+                position: receiver_position,
+                expected_block_state: air,
+                next_block_state: water.clone(),
+                expected_fluid: None,
+                next_fluid: Some(VoxelFluidRecord {
+                    block_state: water,
+                    value: VoxelFluidValue {
+                        kind: FluidKind::Water,
+                        level: 3,
+                        source: false,
+                    },
+                }),
+            },
+        ];
+        (owner, VoxelEditLedger::default(), fluid_ledger, [donor_position, receiver_position], writes)
+    }
+
+    fn commit_fixture(
+        owner: &crate::voxel::VoxelWorldOwner,
+        edit_ledger: &mut crate::voxel::VoxelEditLedger,
+        fluid_ledger: &mut crate::voxel::VoxelFluidLedger,
+        writes: &[crate::voxel::VoxelFluidCellWrite],
+    ) -> Result<crate::voxel::VoxelFluidCommitReceipt, String> {
+        let epoch = owner.read_epoch()?;
+        owner.commit_fluid_step_with_ledgers(
+            epoch.world_id(),
+            epoch.world_revision(),
+            epoch.owner_epoch_sequence(),
+            epoch.shape_table_revision(),
+            epoch.event_feed_sequence(),
+            epoch.edit_ledger_revision(),
+            epoch.fluid_ledger_revision(),
+            writes,
+            edit_ledger,
+            fluid_ledger,
+        )
+    }
+
+    #[test]
+    fn owner_fluid_commit_atomically_publishes_block_states_both_ledgers_and_event() {
+        use crate::voxel::BlockBehaviorTrigger;
+
+        let (owner, mut edit_ledger, mut fluid_ledger, positions, writes) =
+            owner_fluid_fixture(Default::default());
+        let before = owner.read_epoch().unwrap();
+        let receipt = commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).unwrap();
+
+        assert_eq!(receipt.owner_epoch_sequence, before.owner_epoch_sequence() + 1);
+        assert_eq!(receipt.edit_ledger_revision, 2);
+        assert_eq!(receipt.fluid_ledger_revision, 3);
+        assert_eq!(receipt.writes.len(), 2);
+        assert_eq!(receipt.epoch.region().get_block_state(positions[0]).unwrap(), Some(state("minecraft:air")));
+        assert_eq!(receipt.epoch.region().get_block_state(positions[1]).unwrap(), Some(state("test:water")));
+        assert_eq!(fluid_ledger.get("world-fluid-test", positions[0]), None);
+        assert_eq!(fluid_ledger.get("world-fluid-test", positions[1]), writes[1].next_fluid.as_ref());
+        assert_eq!(edit_ledger.revision_for_world("world-fluid-test"), 2);
+        assert_eq!(fluid_ledger.revision_for_world("world-fluid-test"), 3);
+        let events = receipt.epoch.events_after(before.owner_epoch_sequence()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].edited_cells.len(), 2);
+        assert!(events[0].edited_cells.iter().all(|cell| cell.trigger == Some(BlockBehaviorTrigger::FluidUpdate)));
+        owner.validate_fluid_ledger(&fluid_ledger).unwrap();
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_every_stale_epoch_token() {
+        for stale_field in 0..7 {
+            let (owner, mut edit_ledger, mut fluid_ledger, positions, writes) =
+                owner_fluid_fixture(Default::default());
+            let epoch = owner.read_epoch().unwrap();
+            let mut world_id = epoch.world_id().to_owned();
+            let mut world_revision = epoch.world_revision();
+            let mut owner_sequence = epoch.owner_epoch_sequence();
+            let mut shape_revision = epoch.shape_table_revision();
+            let mut event_sequence = epoch.event_feed_sequence();
+            let mut edit_revision = epoch.edit_ledger_revision();
+            let mut fluid_revision = epoch.fluid_ledger_revision();
+            match stale_field {
+                0 => world_id.push_str("-stale"),
+                1 => world_revision += 1,
+                2 => owner_sequence += 1,
+                3 => shape_revision += 1,
+                4 => event_sequence += 1,
+                5 => edit_revision += 1,
+                6 => fluid_revision += 1,
+                _ => unreachable!(),
+            }
+            assert!(owner.commit_fluid_step_with_ledgers(
+                &world_id,
+                world_revision,
+                owner_sequence,
+                shape_revision,
+                event_sequence,
+                edit_revision,
+                fluid_revision,
+                &writes,
+                &mut edit_ledger,
+                &mut fluid_ledger,
+            ).is_err());
+            assert_eq!(owner.read_epoch().unwrap().owner_epoch_sequence(), epoch.owner_epoch_sequence());
+            assert_eq!(owner.read_epoch().unwrap().region().get_block_state(positions[0]).unwrap(), Some(state("test:water")));
+            assert_eq!(edit_ledger.revision_for_world("world-fluid-test"), 0);
+            assert_eq!(fluid_ledger.revision_for_world("world-fluid-test"), 1);
+        }
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_diverged_ledger_resource_cursors() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, writes) =
+            owner_fluid_fixture(Default::default());
+        edit_ledger.record("world-fluid-test", pos(8, 5, 8), state("minecraft:air")).unwrap();
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+
+        let (owner, mut edit_ledger, _correct_fluid_ledger, _, writes) =
+            owner_fluid_fixture(Default::default());
+        let mut wrong_fluid_ledger = crate::voxel::VoxelFluidLedger::default();
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut wrong_fluid_ledger, &writes).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_expected_block_state_and_fluid_record_mismatches() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[0].expected_block_state = state("minecraft:air");
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[0].expected_fluid = None;
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_bad_next_sidecar_block_state_pin() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[1].next_fluid.as_mut().unwrap().block_state = state("minecraft:stone");
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_duplicate_and_unordered_writes() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, writes) =
+            owner_fluid_fixture(Default::default());
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &[writes[0].clone(), writes[0].clone()]).is_err());
+
+        let (owner, mut edit_ledger, mut fluid_ledger, _, writes) =
+            owner_fluid_fixture(Default::default());
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &[writes[1].clone(), writes[0].clone()]).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_cross_owner_and_unloaded_targets() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[1].position = pos(128, 10, 1);
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+
+        let (owner, mut edit_ledger, mut fluid_ledger, _, writes) =
+            owner_fluid_fixture(std::collections::BTreeSet::from([[1, 0]]));
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[1].position = pos(20, 400, 1);
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &writes).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_commit_rejects_missing_counterparty_and_source_sink_creation() {
+        let (owner, mut edit_ledger, mut fluid_ledger, _, writes) =
+            owner_fluid_fixture(Default::default());
+        let mut debit_only = writes.to_vec();
+        debit_only[0].next_fluid = Some(crate::voxel::VoxelFluidRecord {
+            block_state: state("test:water"),
+            value: crate::voxel::VoxelFluidValue {
+                kind: FluidKind::Water,
+                level: 2,
+                source: false,
+            },
+        });
+        debit_only[0].next_block_state = state("test:water");
+        debit_only.truncate(1);
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &debit_only).is_err());
+
+        let (owner, mut edit_ledger, mut fluid_ledger, _, mut writes) =
+            owner_fluid_fixture(Default::default());
+        writes[0].next_block_state = state("minecraft:air");
+        writes[0].next_fluid = Some(crate::voxel::VoxelFluidRecord {
+            block_state: state("minecraft:air"),
+            value: crate::voxel::VoxelFluidValue {
+                kind: FluidKind::Water,
+                level: 3,
+                source: true,
+            },
+        });
+        assert!(commit_fixture(&owner, &mut edit_ledger, &mut fluid_ledger, &[writes[0].clone()]).is_err());
+    }
+
+    #[test]
+    fn owner_fluid_sidecar_invariant_rejects_a_record_pinned_to_another_state() {
+        use crate::voxel::{
+            BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+            VoxelChunk, VoxelChunkRegion, VoxelFluidLedger, VoxelFluidRecord,
+            VoxelFluidValue, VoxelWorldOwner,
+        };
+        let mut registry = BlockStateRegistry::new();
+        registry.register(BlockStateDefinition::full_cube("test:water").unwrap()).unwrap();
+        let water = state("test:water");
+        let position = pos(1, 10, 1);
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = Vec::new();
+        for z in 0..8_i64 {
+            for x in 0..8_i64 {
+                let mut chunk = VoxelChunk::new([x, z], bounds).unwrap();
+                if [x, z] == [0, 0] {
+                    chunk.set_block_state_registered(position, water.clone(), &registry).unwrap();
+                }
+                chunks.push(chunk);
+            }
+        }
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let owner = VoxelWorldOwner::new_with_ledgers_revisions(
+            "world-fluid-test", 3, region, registry, shape_table, Default::default(),
+            pos(0, 0, 0), 0, 1,
+        ).unwrap();
+        let mut ledger = VoxelFluidLedger::default();
+        ledger.restore_world_if_absent(
+            "world-fluid-test",
+            1,
+            [(position, VoxelFluidRecord {
+                block_state: state("minecraft:air"),
+                value: VoxelFluidValue { kind: FluidKind::Water, level: 3, source: false },
+            })],
+        ).unwrap();
+        assert!(owner.validate_fluid_ledger(&ledger).is_err());
     }
 
     #[test]

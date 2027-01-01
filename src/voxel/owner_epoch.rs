@@ -7,8 +7,9 @@ use super::{
     BlockBehaviorTrigger, BlockBehaviorWrite, BlockCapabilities, BlockPosition, BlockRayHit,
     BlockStateKey, BlockStateRegistry, BlockSupportRule, CollisionShapeTable, VoxelChunk,
     VoxelChunkEventFeed, VoxelChunkLifecycleKind, VoxelChunkRegion, VoxelCollisionSnapshot,
-    VoxelEditLedger, block_chunk_address, resolve_block_placement_state,
-    snapshot::fingerprint_registry,
+    FluidKind, VoxelEditLedger, VoxelFluidCellWrite, VoxelFluidCommitReceipt,
+    VoxelFluidCommittedCellWrite, VoxelFluidLedger, block_chunk_address,
+    resolve_block_placement_state, snapshot::fingerprint_registry,
 };
 
 pub const VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT: usize = 4096;
@@ -41,6 +42,8 @@ pub struct VoxelOwnerEpochEvent {
     /// Present for block-edit commits and owner cursor catch-up; identifies the matching
     /// session-overlay revision represented by this immutable epoch.
     pub edit_ledger_revision: Option<u64>,
+    /// World-scoped settled-fluid ledger revision represented by this immutable epoch.
+    pub fluid_ledger_revision: u64,
     pub edited_position: Option<BlockPosition>,
     pub previous_state: Option<BlockStateKey>,
     pub edited_state: Option<BlockStateKey>,
@@ -77,6 +80,7 @@ pub struct VoxelWorldEpoch {
     absolute_rebase_origin: BlockPosition,
     event_feed_sequence: u64,
     edit_ledger_revision: u64,
+    fluid_ledger_revision: u64,
     event_feed: Arc<VoxelChunkEventFeed>,
     events: Arc<VecDeque<VoxelOwnerEpochEvent>>,
 }
@@ -121,6 +125,11 @@ impl VoxelWorldEpoch {
     /// Latest per-world session-overlay cursor committed with this owner epoch.
     pub fn edit_ledger_revision(&self) -> u64 {
         self.edit_ledger_revision
+    }
+
+    /// Latest world-scoped settled-fluid sidecar cursor committed with this owner epoch.
+    pub fn fluid_ledger_revision(&self) -> u64 {
+        self.fluid_ledger_revision
     }
 
     /// Immutable view of the exact lifecycle feed whose cursor is part of this epoch.
@@ -334,6 +343,33 @@ impl VoxelWorldOwner {
         absolute_rebase_origin: BlockPosition,
         edit_ledger_revision: u64,
     ) -> Result<Self, String> {
+        Self::new_with_ledgers_revisions(
+            world_id,
+            world_revision,
+            region,
+            registry,
+            shape_table,
+            unloaded_chunks,
+            absolute_rebase_origin,
+            edit_ledger_revision,
+            0,
+        )
+    }
+
+    /// Constructs an owner whose immutable epoch is already synchronized with both world-level
+    /// sidecar cursors. Persistence/streaming restoration must validate the restored ledgers
+    /// against this owner before publishing it to runtime consumers.
+    pub fn new_with_ledgers_revisions(
+        world_id: impl Into<String>,
+        world_revision: u64,
+        region: VoxelChunkRegion,
+        registry: BlockStateRegistry,
+        shape_table: CollisionShapeTable,
+        unloaded_chunks: BTreeSet<[i64; 2]>,
+        absolute_rebase_origin: BlockPosition,
+        edit_ledger_revision: u64,
+        fluid_ledger_revision: u64,
+    ) -> Result<Self, String> {
         let epoch = VoxelWorldEpoch {
             owner_epoch_sequence: 0,
             world_id: world_id.into(),
@@ -345,6 +381,7 @@ impl VoxelWorldOwner {
             absolute_rebase_origin,
             event_feed_sequence: 0,
             edit_ledger_revision,
+            fluid_ledger_revision,
             event_feed: Arc::new(VoxelChunkEventFeed::default()),
             events: Arc::new(VecDeque::new()),
         };
@@ -1078,6 +1115,7 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(committed_ledger_revision),
+            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: Some(destination),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -1580,6 +1618,7 @@ impl VoxelWorldOwner {
                 .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
+            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: single_write.map(|write| write.position),
             previous_state: single_write.map(|write| write.previous_state.clone()),
             edited_state: single_write.map(|write| write.state.clone()),
@@ -1606,6 +1645,420 @@ impl VoxelWorldOwner {
             edit_ledger_revision,
             writes: committed_writes,
         })
+    }
+
+
+    /// Commits one complete, ordered settled-fluid batch to this owner only.
+    ///
+    /// The owner write lock covers token validation, canonical block-state writes, the edit
+    /// overlay, the world fluid sidecar, lifecycle notices and immutable epoch publication.
+    /// Cross-owner positions are rejected; no donor debit can publish without an included,
+    /// loaded same-owner credit because the entire batch must conserve volume per fluid kind.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_fluid_step_with_ledgers(
+        &self,
+        expected_world_id: &str,
+        expected_world_revision: u64,
+        expected_owner_epoch_sequence: u64,
+        expected_shape_table_revision: u64,
+        expected_event_feed_sequence: u64,
+        expected_edit_ledger_revision: u64,
+        expected_fluid_ledger_revision: u64,
+        writes: &[VoxelFluidCellWrite],
+        edit_ledger: &mut VoxelEditLedger,
+        fluid_ledger: &mut VoxelFluidLedger,
+    ) -> Result<VoxelFluidCommitReceipt, String> {
+        if expected_world_id.trim().is_empty() || expected_world_id.trim() != expected_world_id {
+            return Err("fluid commits require a canonical non-empty world identity".to_owned());
+        }
+        if writes.is_empty() {
+            return Err("fluid commit contains no proposed cell writes".to_owned());
+        }
+
+        let mut guard = self
+            .current
+            .write()
+            .map_err(|_| "voxel owner publication lock is poisoned".to_owned())?;
+        if guard.world_id != expected_world_id
+            || guard.world_revision != expected_world_revision
+            || guard.owner_epoch_sequence != expected_owner_epoch_sequence
+            || guard.shape_table.revision() != expected_shape_table_revision
+            || guard.event_feed_sequence != expected_event_feed_sequence
+            || guard.edit_ledger_revision != expected_edit_ledger_revision
+            || guard.fluid_ledger_revision != expected_fluid_ledger_revision
+        {
+            return Err(format!(
+                "stale fluid intent: expected world '{expected_world_id}' revision {expected_world_revision} owner epoch {expected_owner_epoch_sequence} shape {} event {expected_event_feed_sequence} edit {expected_edit_ledger_revision} fluid {expected_fluid_ledger_revision}; current world '{}' revision {} owner epoch {} shape {} event {} edit {} fluid {}",
+                expected_shape_table_revision,
+                guard.world_id,
+                guard.world_revision,
+                guard.owner_epoch_sequence,
+                guard.shape_table.revision(),
+                guard.event_feed_sequence,
+                guard.edit_ledger_revision,
+                guard.fluid_ledger_revision
+            ));
+        }
+        if edit_ledger.revision_for_world(expected_world_id) != expected_edit_ledger_revision {
+            return Err(format!(
+                "voxel owner and edit ledger revisions diverged for world '{expected_world_id}': owner {}, ledger {}",
+                expected_edit_ledger_revision,
+                edit_ledger.revision_for_world(expected_world_id)
+            ));
+        }
+        if fluid_ledger.revision_for_world(expected_world_id) != expected_fluid_ledger_revision {
+            return Err(format!(
+                "voxel owner and fluid ledger revisions diverged for world '{expected_world_id}': owner {}, ledger {}",
+                expected_fluid_ledger_revision,
+                fluid_ledger.revision_for_world(expected_world_id)
+            ));
+        }
+
+        let mut next = (**guard).clone();
+        validate_fluid_ledger_for_epoch(&next, fluid_ledger)?;
+
+        let mut seen_positions = BTreeSet::new();
+        let mut previous_position = None;
+        let mut staged_chunks = BTreeMap::<[i64; 2], VoxelChunk>::new();
+        let mut touched_chunks = BTreeSet::<[i64; 2]>::new();
+        let mut proposals = Vec::with_capacity(writes.len());
+        let mut initial_volume = [0_u64; 3];
+        let mut final_volume = [0_u64; 3];
+        let mut sidecar_changed = false;
+
+        for write in writes {
+            let position_key = [
+                write.position.x,
+                i64::from(write.position.y),
+                write.position.z,
+            ];
+            if !seen_positions.insert(position_key) {
+                return Err(format!(
+                    "fluid intent contains duplicate writes for block {:?}",
+                    write.position
+                ));
+            }
+            if previous_position.is_some_and(|previous| previous >= position_key) {
+                return Err(format!(
+                    "fluid writes must be strictly ordered by absolute XYZ; {:?} is not after {:?}",
+                    write.position,
+                    previous_position.expect("checked above")
+                ));
+            }
+            previous_position = Some(position_key);
+
+            let address = block_chunk_address(write.position.x, write.position.z);
+            let source_chunk_coord = [address.chunk_x, address.chunk_z];
+            if !next.region.contains_source_chunk(source_chunk_coord) {
+                return Err(format!(
+                    "fluid write {:?} is outside this owner region; cross-owner transfer is disabled",
+                    write.position
+                ));
+            }
+            if !next.is_chunk_loaded(source_chunk_coord) {
+                return Err(format!(
+                    "fluid write source chunk {source_chunk_coord:?} is unavailable or unloaded"
+                ));
+            }
+
+            let current_state = next
+                .region
+                .get_block_state(write.position)
+                .map_err(|error| format!("could not read fluid write at {:?}: {error}", write.position))?
+                .ok_or_else(|| format!("fluid write {:?} is outside the loaded dimension", write.position))?;
+            let current_state = next
+                .registry
+                .canonicalize(&current_state)
+                .map_err(|error| format!("current fluid block state is invalid: {error}"))?;
+            let expected_state = next
+                .registry
+                .canonicalize(&write.expected_block_state)
+                .map_err(|error| format!("fluid expected block state is invalid: {error}"))?;
+            if current_state != expected_state {
+                return Err(format!(
+                    "stale fluid block write at {:?}: expected {:?}, found {:?}",
+                    write.position, expected_state, current_state
+                ));
+            }
+
+            let actual_fluid = fluid_ledger.get(expected_world_id, write.position).cloned();
+            if actual_fluid != write.expected_fluid {
+                return Err(format!(
+                    "stale fluid sidecar write at {:?}: expected {:?}, found {:?}",
+                    write.position, write.expected_fluid, actual_fluid
+                ));
+            }
+            if let Some(record) = &write.expected_fluid {
+                record.validate()?;
+                if record.block_state != current_state {
+                    return Err(format!(
+                        "expected fluid sidecar at {:?} is pinned to a different canonical block state",
+                        write.position
+                    ));
+                }
+                let kind = fluid_volume_slot(record.value.kind);
+                initial_volume[kind] = initial_volume[kind]
+                    .checked_add(u64::from(record.value.level))
+                    .ok_or_else(|| "initial fluid volume counter overflowed".to_owned())?;
+            }
+
+            let next_state = next
+                .registry
+                .canonicalize(&write.next_block_state)
+                .map_err(|error| format!("fluid replacement block state is invalid: {error}"))?;
+            if let Some(record) = &write.next_fluid {
+                record.validate()?;
+                let record_state = next
+                    .registry
+                    .canonicalize(&record.block_state)
+                    .map_err(|error| format!("next fluid sidecar block state is invalid: {error}"))?;
+                if record_state != next_state || record.block_state != next_state {
+                    return Err(format!(
+                        "next fluid sidecar at {:?} is not pinned to its exact canonical replacement state",
+                        write.position
+                    ));
+                }
+                if write.expected_fluid.as_ref().is_some_and(|expected| {
+                    expected.value.source != record.value.source
+                }) || (write.expected_fluid.is_none() && record.value.source) {
+                    return Err(format!(
+                        "source creation or source-flag mutation is disabled at {:?}",
+                        write.position
+                    ));
+                }
+                if write.expected_fluid.as_ref().is_some_and(|expected| {
+                    expected.value.source && expected.value != record.value
+                }) {
+                    return Err(format!(
+                        "infinite source fluid cannot be debited or reconfigured at {:?}",
+                        write.position
+                    ));
+                }
+                let kind = fluid_volume_slot(record.value.kind);
+                final_volume[kind] = final_volume[kind]
+                    .checked_add(u64::from(record.value.level))
+                    .ok_or_else(|| "final fluid volume counter overflowed".to_owned())?;
+            }
+
+            if current_state == next_state && write.expected_fluid == write.next_fluid {
+                continue;
+            }
+            sidecar_changed |= write.expected_fluid != write.next_fluid;
+            touched_chunks.insert(source_chunk_coord);
+
+            if current_state != next_state {
+                let chunk = staged_chunks.entry(source_chunk_coord).or_insert_with(|| {
+                    next.region
+                        .source_chunk(source_chunk_coord)
+                        .expect("owned source chunk was validated above")
+                        .clone()
+                });
+                chunk
+                    .set_block_state_registered(write.position, next_state.clone(), &next.registry)
+                    .map_err(|error| {
+                        format!("could not stage fluid block write at {:?}: {error}", write.position)
+                    })?;
+            }
+            proposals.push((
+                write.position,
+                source_chunk_coord,
+                current_state,
+                next_state,
+                write.expected_fluid.clone(),
+                write.next_fluid.clone(),
+            ));
+        }
+
+        if proposals.is_empty() {
+            return Err("fluid commit produced no changed cells".to_owned());
+        }
+        if !sidecar_changed {
+            return Err("fluid commit must change at least one settled-fluid sidecar record".to_owned());
+        }
+        if initial_volume != final_volume {
+            return Err(format!(
+                "same-owner fluid batch must conserve volume per kind (water/lava/custom): before {initial_volume:?}, after {final_volume:?}; source generation and sink consumption are disabled"
+            ));
+        }
+
+        if !staged_chunks.is_empty() {
+            next.region = Arc::new(
+                next.region
+                    .with_replaced_chunks(staged_chunks.into_values(), std::iter::empty())?,
+            );
+        }
+
+        let mut staged_edit_ledger = edit_ledger.clone();
+        let mut staged_fluid_ledger = fluid_ledger.clone();
+        let mut staged_write_revisions = Vec::with_capacity(proposals.len());
+        for (position, source_chunk_coord, previous_state, state, previous_fluid, fluid) in proposals {
+            let write_edit_revision = if previous_state != state {
+                staged_edit_ledger.record(expected_world_id, position, state.clone())?
+            } else {
+                staged_edit_ledger.revision_for_world(expected_world_id)
+            };
+            let write_fluid_revision = if previous_fluid != fluid {
+                staged_fluid_ledger.set_record(expected_world_id, position, fluid.clone())?
+            } else {
+                staged_fluid_ledger.revision_for_world(expected_world_id)
+            };
+            staged_write_revisions.push((
+                position,
+                source_chunk_coord,
+                previous_state,
+                state,
+                previous_fluid,
+                fluid,
+                write_edit_revision,
+                write_fluid_revision,
+            ));
+        }
+
+        let edit_ledger_revision = staged_edit_ledger.revision_for_world(expected_world_id);
+        let fluid_ledger_revision = staged_fluid_ledger.revision_for_world(expected_world_id);
+        let owner_event_sequence = next
+            .owner_epoch_sequence
+            .checked_add(1)
+            .ok_or_else(|| "voxel owner epoch sequence overflowed".to_owned())?;
+        next.owner_epoch_sequence = owner_event_sequence;
+        next.edit_ledger_revision = edit_ledger_revision;
+        next.fluid_ledger_revision = fluid_ledger_revision;
+        Self::validate_epoch(&next)?;
+        validate_fluid_ledger_for_epoch(&next, &staged_fluid_ledger)?;
+
+        let changed_chunk_revisions = touched_chunks
+            .iter()
+            .map(|coord| {
+                let chunk = next
+                    .region
+                    .source_chunk(*coord)
+                    .ok_or_else(|| format!("fluid commit lost owned source chunk {coord:?}"))?;
+                Ok((*coord, chunk.chunk_revision()))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut lifecycle_feed = (*next.event_feed).clone();
+        lifecycle_feed.ensure_additional_sequences_available(changed_chunk_revisions.len())?;
+        let mut chunk_event_sequences = Vec::with_capacity(changed_chunk_revisions.len());
+        for (source_chunk_coord, _) in &changed_chunk_revisions {
+            let chunk = next
+                .region
+                .source_chunk(*source_chunk_coord)
+                .expect("fluid commit chunk remains in the owner region");
+            lifecycle_feed.publish_owner_revised(
+                expected_world_id,
+                expected_world_revision,
+                owner_event_sequence,
+                edit_ledger_revision,
+                chunk,
+            );
+            chunk_event_sequences.push((*source_chunk_coord, lifecycle_feed.latest_sequence()));
+        }
+        next.event_feed_sequence = lifecycle_feed.latest_sequence();
+        next.event_feed = Arc::new(lifecycle_feed);
+
+        let mut committed_writes = Vec::with_capacity(staged_write_revisions.len());
+        for (
+            position,
+            source_chunk_coord,
+            previous_state,
+            state,
+            previous_fluid,
+            fluid,
+            write_edit_revision,
+            write_fluid_revision,
+        ) in staged_write_revisions
+        {
+            committed_writes.push(VoxelFluidCommittedCellWrite {
+                position,
+                previous_block_state: previous_state,
+                block_state: state,
+                previous_fluid,
+                fluid,
+                source_chunk_coord,
+                chunk_revision: *changed_chunk_revisions
+                    .get(&source_chunk_coord)
+                    .expect("every fluid write has one touched source chunk"),
+                edit_ledger_revision: write_edit_revision,
+                fluid_ledger_revision: write_fluid_revision,
+            });
+        }
+
+        let edited_cells = committed_writes
+            .iter()
+            .map(|write| VoxelOwnerEpochEditedCell {
+                position: write.position,
+                previous_state: write.previous_block_state.clone(),
+                state: write.block_state.clone(),
+                source_chunk_coord: write.source_chunk_coord,
+                chunk_revision: write.chunk_revision,
+                edit_ledger_revision: write.edit_ledger_revision,
+                trigger: Some(BlockBehaviorTrigger::FluidUpdate),
+            })
+            .collect::<Vec<_>>();
+        let single_write = (committed_writes.len() == 1).then(|| &committed_writes[0]);
+        let single_chunk = (changed_chunk_revisions.len() == 1)
+            .then(|| changed_chunk_revisions.keys().next().copied())
+            .flatten();
+        let event = VoxelOwnerEpochEvent {
+            sequence: owner_event_sequence,
+            owner_epoch_sequence: owner_event_sequence,
+            kind: VoxelOwnerEpochChangeKind::ChunkPublished,
+            world_id: expected_world_id.to_owned(),
+            world_revision: expected_world_revision,
+            shape_table_revision: next.shape_table.revision(),
+            absolute_rebase_origin: next.absolute_rebase_origin,
+            source_chunk_coord: single_chunk,
+            chunk_revision: single_chunk
+                .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
+            event_feed_sequence: next.event_feed_sequence,
+            edit_ledger_revision: Some(edit_ledger_revision),
+            fluid_ledger_revision,
+            edited_position: single_write.map(|write| write.position),
+            previous_state: single_write.map(|write| write.previous_block_state.clone()),
+            edited_state: single_write.map(|write| write.block_state.clone()),
+            edited_cells,
+        };
+        let mut events = (*next.events).clone();
+        events.push_back(event);
+        while events.len() > VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT {
+            events.pop_front();
+        }
+        next.events = Arc::new(events);
+
+        let epoch = Arc::new(next);
+        *edit_ledger = staged_edit_ledger;
+        *fluid_ledger = staged_fluid_ledger;
+        *guard = Arc::clone(&epoch);
+        let event_feed_sequence = epoch.event_feed_sequence();
+        Ok(VoxelFluidCommitReceipt {
+            epoch,
+            world_id: expected_world_id.to_owned(),
+            world_revision: expected_world_revision,
+            owner_epoch_sequence: owner_event_sequence,
+            edit_ledger_revision,
+            fluid_ledger_revision,
+            event_feed_sequence,
+            chunk_event_sequences,
+            writes: committed_writes,
+        })
+    }
+
+    /// Checks that every sidecar record whose absolute position belongs to this owner region
+    /// pins the exact registered canonical block state in the immutable owner epoch.
+    pub fn validate_fluid_ledger(&self, ledger: &VoxelFluidLedger) -> Result<(), String> {
+        let guard = self
+            .current
+            .read()
+            .map_err(|_| "voxel owner publication lock is poisoned".to_owned())?;
+        if ledger.revision_for_world(&guard.world_id) != guard.fluid_ledger_revision {
+            return Err(format!(
+                "voxel owner and fluid ledger revisions diverged for world '{}': owner {}, ledger {}",
+                guard.world_id,
+                guard.fluid_ledger_revision,
+                ledger.revision_for_world(&guard.world_id)
+            ));
+        }
+        validate_fluid_ledger_for_epoch(&guard, ledger)
     }
 
     /// Serializes the canonical owner mutation and its session-overlay delta as one public
@@ -1687,6 +2140,7 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(ledger_revision),
+            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: Some(position),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -1760,6 +2214,7 @@ impl VoxelWorldOwner {
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: matches!(kind, VoxelOwnerEpochChangeKind::EditLedgerSynchronized)
                 .then_some(next.edit_ledger_revision),
+            fluid_ledger_revision: next.fluid_ledger_revision,
             edited_position: None,
             previous_state: None,
             edited_state: None,
@@ -1792,6 +2247,48 @@ impl VoxelWorldOwner {
         }
         validate_region(&epoch.region, &epoch.registry, &epoch.unloaded_chunks)
     }
+}
+
+fn fluid_volume_slot(kind: FluidKind) -> usize {
+    match kind {
+        FluidKind::Water => 0,
+        FluidKind::Lava => 1,
+        FluidKind::Custom => 2,
+    }
+}
+
+fn validate_fluid_ledger_for_epoch(
+    epoch: &VoxelWorldEpoch,
+    ledger: &VoxelFluidLedger,
+) -> Result<(), String> {
+    for (position, record) in ledger.entries_for_world(&epoch.world_id) {
+        let address = block_chunk_address(position.x, position.z);
+        let coord = [address.chunk_x, address.chunk_z];
+        if !epoch.region.contains_source_chunk(coord) {
+            continue;
+        }
+        record.validate()?;
+        let state = epoch
+            .region
+            .get_block_state(position)
+            .map_err(|error| format!("could not validate fluid record at {position:?}: {error}"))?
+            .ok_or_else(|| format!("fluid record at {position:?} has no in-dimension canonical owner block"))?;
+        let state = epoch
+            .registry
+            .canonicalize(&state)
+            .map_err(|error| format!("canonical owner state at {position:?} is invalid: {error}"))?;
+        let record_state = epoch
+            .registry
+            .canonicalize(&record.block_state)
+            .map_err(|error| format!("fluid record state at {position:?} is not registered: {error}"))?;
+        if record_state != state || record.block_state != state {
+            return Err(format!(
+                "fluid sidecar record at {position:?} is pinned to {:?}, but its canonical owner block is {:?}",
+                record.block_state, state
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn publish_changed_source_chunk_notices(

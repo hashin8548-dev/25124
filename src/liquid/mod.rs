@@ -11,11 +11,12 @@ mod waterfall_seed;
 
 pub use block_fluid::{
     FluidBlockStateMap, FluidBlockStateWrite, FluidCellSnapshot, FluidCellStateWrite,
-    FluidCellSurface, FluidPersistenceCheckpoint, FluidPersistentCell, FluidPersistentPosition,
-    FluidStateMapping, FluidStepAccounting, FluidStepPlan, FluidStepRules, FluidWorldEpochToken,
-    FluidWorldSnapshot, FLUID_PERSISTENCE_SCHEMA_VERSION, MAX_FLUID_CELLS_PER_STEP,
-    MAX_FLUID_DONORS_PER_STEP, MAX_FLUID_PROFILE_STATES, MAX_FLUID_WRITES_PER_STEP,
-    SettledFluidCell, plan_block_fluid_step,
+    FluidCellSurface, FluidDonorCursor, FluidPersistenceCheckpoint, FluidPersistentCell,
+    FluidPersistentPosition, FluidStateMapping, FluidStepAccounting, FluidStepPlan,
+    FluidStepRules, FluidWorldEpochToken, FluidWorldSnapshot, FLUID_PERSISTENCE_SCHEMA_VERSION,
+    MAX_FLUID_CELLS_PER_STEP, MAX_FLUID_DONORS_PER_STEP, MAX_FLUID_PROFILE_STATES,
+    MAX_FLUID_WRITES_PER_STEP, SettledFluidCell, plan_block_fluid_step,
+    plan_block_fluid_step_with_cursor,
 };
 pub use collision::{
     CollisionError, PbfBodyAabb, PbfCollisionWorld, REFERENCE_COLLISION_EPSILON_M,
