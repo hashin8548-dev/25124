@@ -2633,6 +2633,8 @@ mod tests {
                 .expect("parse committed project material configuration");
         let catalogue_source = fs::read_to_string(data_root.join("voxel_block_catalogue.json"))
             .expect("read committed canonical voxel catalogue");
+        let source_catalogue: serde_json::Value = serde_json::from_str(&catalogue_source)
+            .expect("parse raw canonical catalogue before runtime supplement overlays");
         let catalogue = super::super::catalogue::load_block_catalogue(
             &catalogue_source,
             super::super::catalogue::CatalogueLoadContext {
@@ -2728,17 +2730,33 @@ mod tests {
             }
             assert!(resolved_face_count > 0, "{block_id} has no resolved owner-mapped faces");
 
+            // The raw canonical document must remain unmodified. The normal loader
+            // applies the separately pinned candidate supplement to its runtime view,
+            // but unresolved supplemental descriptors must never enter BlockStateRegistry.
+            let source_entry = source_catalogue["entries"]
+                .as_array()
+                .expect("raw canonical catalogue entries")
+                .iter()
+                .find(|entry| entry["block_id"].as_str() == Some(block_id))
+                .expect("raw canonical catalogue identity");
+            assert_eq!(source_entry["status"], "unresolved");
+            assert!(source_entry["material_handle"].is_null());
+            assert!(source_entry["definition"].is_null());
+
             let canonical = catalogue
                 .ordered_entries
                 .iter()
                 .find(|entry| entry.block_id == block_id)
-                .expect("canonical catalogue identity");
+                .expect("loaded canonical catalogue identity");
             assert_eq!(canonical.status, MappingStatus::Unresolved);
-            assert!(canonical.material_handle.is_none());
-            assert!(canonical.definition.is_none());
+            let canonical_id = NamespacedId::parse(block_id).expect("canonical ID");
             assert_eq!(
-                catalogue.statuses.get(&NamespacedId::parse(block_id).expect("canonical ID")),
+                catalogue.statuses.get(&canonical_id),
                 Some(&MappingStatus::Unresolved)
+            );
+            assert!(
+                catalogue.registry.definition(&canonical_id).is_none(),
+                "{block_id} must remain absent from the production BlockStateRegistry"
             );
         }
 
