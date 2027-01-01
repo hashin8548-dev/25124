@@ -2248,9 +2248,19 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
     assert_eq!(adapter.outside_model_index().len(), 84);
     assert!(coverage.render_blocked_identities >= 84);
 
-    let mut statuses = BTreeMap::<MappingStatus, usize>::new();
+    let mut unresolved = 0usize;
+    let mut incompatible = 0usize;
+    let mut unsupported = 0usize;
+    let mut available = 0usize;
+    let mut local_only = 0usize;
     for entry in &catalogue.ordered_entries {
-        *statuses.entry(entry.status).or_default() += 1;
+        match entry.status {
+            MappingStatus::Unresolved => unresolved += 1,
+            MappingStatus::Incompatible => incompatible += 1,
+            MappingStatus::Unsupported => unsupported += 1,
+            MappingStatus::Available => available += 1,
+            MappingStatus::LocalOnly => local_only += 1,
+        }
         let block_id = NamespacedId::parse(&entry.block_id).unwrap();
         let descriptor = adapter
             .descriptor(&block_id)
@@ -2273,11 +2283,11 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
             assert!(!descriptor.source_render_geometry_ready(), "{}", entry.block_id);
         }
     }
-    assert_eq!(statuses.get(&MappingStatus::Unresolved), Some(&991));
-    assert_eq!(statuses.get(&MappingStatus::Incompatible), Some(&3));
-    assert_eq!(statuses.get(&MappingStatus::Unsupported), Some(&1));
-    assert_eq!(statuses.get(&MappingStatus::Available), None);
-    assert_eq!(statuses.get(&MappingStatus::LocalOnly), None);
+    assert_eq!(unresolved, 991);
+    assert_eq!(incompatible, 3);
+    assert_eq!(unsupported, 1);
+    assert_eq!(available, 0);
+    assert_eq!(local_only, 0);
 }
 
 #[test]
