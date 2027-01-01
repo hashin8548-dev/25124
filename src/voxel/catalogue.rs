@@ -496,38 +496,6 @@ fn load_pinned_block_tags(
     Ok(())
 }
 
-fn apply_source_state_shape_adapters(entry: &mut CatalogueEntry) -> Result<(), String> {
-    let Some(source) = entry.source_behavior.as_ref() else {
-        return Ok(());
-    };
-    if !source
-        .source_class_capability_families
-        .iter()
-        .any(|family| family == "stateful_slab_geometry")
-    {
-        return Ok(());
-    }
-    let Some(definition) = entry.definition.as_mut() else {
-        // The source family is present in the IR even when no runtime descriptor exists yet.
-        return Ok(());
-    };
-    if !definition.properties.contains_key("type") {
-        return Err(format!(
-            "{} has SlabBlock source classification but its runtime definition has no 'type' property",
-            entry.block_id
-        ));
-    }
-    let generated = BlockStateShapeVariant::minecraft_slab("type")?;
-    if definition.capabilities.state_shape_variants.is_empty() {
-        definition.capabilities.state_shape_variants = generated;
-    } else if definition.capabilities.state_shape_variants != generated {
-        return Err(format!(
-            "{} supplied state-shape variants conflict with the source-derived SlabBlock adapter",
-            entry.block_id
-        ));
-    }
-    Ok(())
-}
 
 pub fn load_block_catalogue(
     source: &str,
@@ -584,7 +552,6 @@ pub fn load_block_catalogue(
     let mut statuses = BTreeMap::new();
     let mut entries = Vec::with_capacity(document.entries.len());
     for mut entry in document.entries {
-        apply_source_state_shape_adapters(&mut entry)?;
         let block_id = NamespacedId::parse(&entry.block_id)?;
         entry.block_id = block_id.to_string();
         if !identity_inventory.contains(&entry.block_id) {
@@ -2231,108 +2198,63 @@ mod tests {
     }
 
     #[test]
-    fn source_slab_family_installs_state_dependent_geometry_on_runtime_descriptors() {
-        let mut definition = BlockStateDefinition::full_cube("minecraft:test_slab").unwrap();
-        definition.properties.insert(
-            "type".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["bottom".to_owned(), "top".to_owned(), "double".to_owned()],
-                Some("bottom".to_owned()),
-            ).unwrap(),
-        );
-        let mut entry = CatalogueEntry {
-            block_id: "minecraft:test_slab".to_owned(),
-            status: MappingStatus::Unresolved,
-            reason: "fixture".to_owned(),
-            canonical_source: "pinned_minecraft_1_19_2_block_index".to_owned(),
-            canonical_evidence: "fixture".to_owned(),
-            material_handle: None,
-            collision_shape_id: None,
-            definition: Some(definition),
-            canonical_state: None,
-            source_pack_override: None,
-            source_pack_state: None,
-            source_behavior: Some(SourceBehaviorEvidence {
-                classification: SourceBehaviorClassification::Dynamic,
-                handler_families: vec!["neighbor_updates".to_owned(), "placement_and_support".to_owned()],
-                source_class_capability_families: vec!["stateful_slab_geometry".to_owned()],
-                source_interface_capability_families: vec!["fluid_fillable".to_owned(), "fluid_drainable".to_owned()],
-                lifecycle_method_names: vec!["getPlacementState".to_owned()],
-                lifecycle_method_count: 1,
-                unresolved_method_candidate_count: 0,
-                source_class_name: Some("net.minecraft.block.SlabBlock".to_owned()),
-                review_status: "fixture".to_owned(),
-                evidence_path: "fixture".to_owned(),
-                evidence_sha256: "0".repeat(64),
-            }),
-            target_semantics: None,
-            behavior_definition: None,
+    fn source_family_metadata_does_not_inject_unverified_state_geometry() {
+        let (materials, assets) = project_context();
+        let isolated_data = IsolatedCatalogueDataRoot::new();
+        let context = CatalogueLoadContext {
+            project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            data_root: isolated_data.path().to_path_buf(),
+            project_materials: &materials,
+            assets_root: &assets,
         };
 
-        apply_source_state_shape_adapters(&mut entry).unwrap();
-        let definition = entry.definition.unwrap();
-        assert_eq!(definition.capabilities.state_shape_variants.len(), 3);
-        assert_eq!(
-            definition.capabilities.state_shape_variants[0].when,
-            BTreeMap::from([("type".to_owned(), "bottom".to_owned())])
+        let mut value: serde_json::Value = serde_json::from_str(&valid_document()).unwrap();
+        value["entries"][0]["definition"]["properties"]["type"] = serde_json::json!({
+            "allowed_values": ["bottom", "top", "double"],
+            "default_value": "bottom"
+        });
+        value["entries"][0]["canonical_state"]["state_id_range"] = serde_json::json!([2, 4]);
+        value["entries"][0]["canonical_state"]["properties"]["type"] = serde_json::json!({
+            "type": "enum",
+            "allowed_values": ["bottom", "top", "double"],
+            "default_value": "bottom",
+            "state_id_value_order": ["bottom", "top", "double"],
+            "property_index": 0
+        });
+        value["entries"][0]["canonical_state"]["default_properties"]["type"] =
+            serde_json::json!("bottom");
+        value["entries"][0]["source_behavior"]["source_class_capability_families"] =
+            serde_json::json!(["stateful_slab_geometry"]);
+        value["entries"][0]["canonical_evidence"] = serde_json::json!(
+            value["entries"][0]["canonical_evidence"]
+                .as_str()
+                .unwrap()
+                .replace(
+                    "target_behavior_classification=static; target_behavior_source=",
+                    "target_behavior_classification=static; target_behavior_families=stateful_slab_geometry; target_behavior_source="
+                )
+                .replace("canonical_property_count=0", "canonical_property_count=1")
         );
-        assert_eq!(
-            definition.capabilities.state_shape_variants[1].when,
-            BTreeMap::from([("type".to_owned(), "top".to_owned())])
-        );
-        assert_eq!(
-            definition.capabilities.state_shape_variants[2].when,
-            BTreeMap::from([("type".to_owned(), "double".to_owned())])
-        );
-        assert!(definition.capabilities.state_shape_variants.iter().all(|variant| {
-            variant.when.len() == 1 && variant.when.contains_key("type")
-        }));
-    }
 
-    #[test]
-    fn source_slab_family_rejects_conflicting_preconfigured_geometry() {
-        let mut definition = BlockStateDefinition::full_cube("minecraft:test_slab").unwrap();
-        definition.properties.insert(
-            "type".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["bottom".to_owned(), "top".to_owned(), "double".to_owned()],
-                Some("bottom".to_owned()),
-            ).unwrap(),
+        let loaded = load_block_catalogue(&value.to_string(), context).unwrap();
+        let entry = loaded.ordered_entries.iter()
+            .find(|entry| entry.block_id == "minecraft:granite")
+            .unwrap();
+        assert_eq!(entry.status, MappingStatus::LocalOnly);
+        assert_eq!(
+            entry.source_behavior.as_ref().unwrap().source_class_capability_families,
+            vec!["stateful_slab_geometry".to_owned()]
         );
-        definition.capabilities.state_shape_variants =
-            BlockStateShapeVariant::minecraft_slab("type").unwrap();
-        definition.capabilities.state_shape_variants[0].collision = CollisionShape::None;
-        let mut entry = CatalogueEntry {
-            block_id: "minecraft:test_slab".to_owned(),
-            status: MappingStatus::Unresolved,
-            reason: "fixture".to_owned(),
-            canonical_source: "pinned_minecraft_1_19_2_block_index".to_owned(),
-            canonical_evidence: "fixture".to_owned(),
-            material_handle: None,
-            collision_shape_id: None,
-            definition: Some(definition),
-            canonical_state: None,
-            source_pack_override: None,
-            source_pack_state: None,
-            source_behavior: Some(SourceBehaviorEvidence {
-                classification: SourceBehaviorClassification::Dynamic,
-                handler_families: vec![],
-                source_class_capability_families: vec!["stateful_slab_geometry".to_owned()],
-                source_interface_capability_families: vec![],
-                lifecycle_method_names: vec![],
-                lifecycle_method_count: 0,
-                unresolved_method_candidate_count: 0,
-                source_class_name: Some("net.minecraft.block.SlabBlock".to_owned()),
-                review_status: "fixture".to_owned(),
-                evidence_path: "fixture".to_owned(),
-                evidence_sha256: "0".repeat(64),
-            }),
-            target_semantics: None,
-            behavior_definition: None,
-        };
-        assert!(apply_source_state_shape_adapters(&mut entry)
-            .unwrap_err()
-            .contains("conflict"));
+        let definition = entry.definition.as_ref().unwrap();
+        assert!(definition.properties.contains_key("type"));
+        assert!(
+            definition.capabilities.state_shape_variants.is_empty(),
+            "class-family metadata must not invent collision/selection/occlusion/support variants"
+        );
+        assert!(
+            loaded.registry.definition(&NamespacedId::parse("minecraft:granite").unwrap()).is_none(),
+            "local-only fixture must stay outside the canonical runtime registry"
+        );
     }
 
     fn project_context() -> (BlockCatalog, PathBuf) {
