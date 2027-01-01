@@ -6,6 +6,7 @@
 mod behavior;
 mod behavior_scheduler;
 mod block;
+pub(crate) use block::{minecraft_weighted_choice_index, minecraft_weighted_choice_random_after};
 mod catalogue;
 mod chunk;
 mod edit_ledger;
