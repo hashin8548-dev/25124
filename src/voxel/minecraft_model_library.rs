@@ -158,6 +158,8 @@ pub struct MinecraftSourceBlockstate {
     pub block_id: NamespacedId,
     pub resource_path: String,
     pub sha256: String,
+    /// Complete allowed value domains from the canonical Minecraft block identity.
+    pub state_domains: BTreeMap<String, BTreeSet<String>>,
     /// Canonical default property values from the compiled identity record.
     /// None means the source record could not be safely interpreted.
     pub default_properties: Option<BTreeMap<String, String>>,
@@ -596,6 +598,7 @@ impl MinecraftBlockModelLibrary {
                 block_id: block_id.clone(),
                 resource_path,
                 sha256,
+                state_domains: domains,
                 default_properties,
                 default_state_blockers,
                 closure_complete: closure_status == "complete",
@@ -1326,6 +1329,70 @@ mod tests {
         }
         assert_eq!(resolved_blocks, MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
         assert!(resolved_applications >= resolved_blocks);
+    }
+
+    fn enumerate_state_combinations(
+        domains: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Vec<BTreeMap<String, String>> {
+        let mut states = vec![BTreeMap::new()];
+        for (property, allowed_values) in domains {
+            assert!(!allowed_values.is_empty(), "state property '{property}' has no values");
+            let mut expanded = Vec::with_capacity(states.len().saturating_mul(allowed_values.len()));
+            for state in states {
+                for value in allowed_values {
+                    let mut next = state.clone();
+                    next.insert(property.clone(), value.clone());
+                    expanded.push(next);
+                }
+            }
+            states = expanded;
+        }
+        states
+    }
+
+    #[test]
+    fn minecraft_model_library_resolves_all_20438_declared_state_combinations() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        if !path.exists() {
+            return;
+        }
+        let library = MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        assert_eq!(library.blockstate_count(), MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
+
+        let mut total_states = 0usize;
+        let mut largest_block_domain = 0usize;
+        let mut states_with_models = 0usize;
+        let mut states_without_models = Vec::new();
+        for (block_index, block_id) in library.blockstate_ids().enumerate() {
+            let blockstate = library.blockstate(block_id).expect("indexed blockstate");
+            let states = enumerate_state_combinations(&blockstate.state_domains);
+            largest_block_domain = largest_block_domain.max(states.len());
+            for (state_index, properties) in states.iter().enumerate() {
+                let applications = library.resolve_applications(
+                    block_id,
+                    properties,
+                    BlockPosition {
+                        x: block_index as i64 * 131 + state_index as i64,
+                        y: 64,
+                        z: state_index as i64 * -17,
+                    },
+                ).unwrap_or_else(|error| {
+                    panic!("{block_id} state {properties:?} failed source selector resolution: {error}")
+                });
+                if applications.is_empty() {
+                    states_without_models.push((block_id.clone(), properties.clone()));
+                } else {
+                    states_with_models += 1;
+                }
+            }
+            total_states += states.len();
+        }
+
+        assert_eq!(total_states, 20_438, "pinned 1.19.2 state-domain coverage changed");
+        assert_eq!(largest_block_domain, 1_296, "largest pinned state domain changed");
+        assert_eq!(states_with_models + states_without_models.len(), total_states);
     }
 
     #[test]
