@@ -65,7 +65,9 @@ function fixture() {
       } : null,
       canonical_state: isVanilla ? {
         properties: index === 194 ? {
-          axis: { default: "y", allowed_values: ["x", "y", "z"] },
+          axis: { default_value: "y", allowed_values: ["x", "y", "z"] },
+        } : index === 195 ? {
+          type: { default_value: "bottom", allowed_values: ["bottom", "top", "double"] },
         } : {},
       } : null,
       source_behavior: {
@@ -217,6 +219,20 @@ test("compiler groups the same source class and family into one reusable cohort"
   assert.equal(slab.adapter_plan.adapters[0].template, "stateful_slab_geometry");
   assert.equal(slab.adapter_plan.adapters[0].contract, false);
   assert.notEqual(axis.implementation_cohort_id, slab.implementation_cohort_id);
+});
+
+test("slab cohorts compile exact bottom, top and double state geometry from source domains", () => {
+  const manifest = compile();
+  const slab = manifest.blocks.find((block) => block.block_id === "minecraft:block_195");
+  assert.equal(slab.state_shape_plan.length, 1);
+  const plan = slab.state_shape_plan[0];
+  assert.equal(plan.runtime_template, "BlockStateShapeVariant::minecraft_slab");
+  assert.deepEqual(plan.selector_values, ["bottom", "double", "top"]);
+  assert.deepEqual(plan.ignored_state_properties, ["waterlogged"]);
+  assert.deepEqual(plan.variants.map((variant) => variant.when.type), ["bottom", "top", "double"]);
+  assert.deepEqual(plan.variants[0].collision.boxes[0], { min: [0, 0, 0], max: [1, 0.5, 1] });
+  assert.deepEqual(plan.variants[1].collision.boxes[0], { min: [0, 0.5, 0], max: [1, 1, 1] });
+  assert.equal(plan.variants[2].collision.kind, "full_cube");
 });
 
 test("candidate overlays add source descriptors and project map roles without changing canonical status", () => {
