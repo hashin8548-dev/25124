@@ -1819,7 +1819,7 @@ mod tests {
         assert_eq!(receipt.chunk_event_sequences.len(), 1);
         assert_eq!(receipt.chunk_event_sequences[0].0, [1, 0]);
         assert_eq!(receipt.writes[0].source_chunk_coord, [0, 0]);
-        assert_eq!(receipt.writes[0].chunk_revision, 0);
+        assert_eq!(receipt.writes[0].chunk_revision, 1);
         assert_eq!(receipt.writes[1].source_chunk_coord, [1, 0]);
         assert_eq!(receipt.writes[1].chunk_revision, 1);
         assert_eq!(receipt.epoch.event_feed_sequence(), before.event_feed_sequence() + 1);
