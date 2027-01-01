@@ -8,7 +8,7 @@ use super::{
     VoxelEditCommitResult, block_chunk_address, section_address,
 };
 
-pub const VOXEL_COLLISION_INTERFACE_VERSION: u32 = 2;
+pub const VOXEL_COLLISION_INTERFACE_VERSION: u32 = 3;
 const MAX_RETAINED_CHUNK_NOTICES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,8 +141,8 @@ impl<'a> VoxelChunkReadView<'a> {
             source_chunk_coord,
             section_y,
             dimension_bounds: self.chunk.dimension_bounds,
-            collision_shape: capabilities.collision.clone(),
-            selection_shape: capabilities.selection.clone(),
+            collision_shape: capabilities.collision_for_state(&state).clone(),
+            selection_shape: capabilities.selection_for_state(&state).clone(),
             capabilities,
             state,
         })
