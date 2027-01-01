@@ -158,6 +158,11 @@ pub struct MinecraftSourceBlockstate {
     pub block_id: NamespacedId,
     pub resource_path: String,
     pub sha256: String,
+    /// Canonical default property values from the compiled identity record.
+    /// None means the source record could not be safely interpreted.
+    pub default_properties: Option<BTreeMap<String, String>>,
+    /// Fail-closed diagnostics for an unavailable canonical default property map.
+    pub default_state_blockers: Vec<String>,
     pub closure_complete: bool,
     pub applications: Vec<MinecraftSourceBlockModelApplication>,
     pub blockers: Vec<String>,
@@ -445,7 +450,13 @@ impl MinecraftBlockModelLibrary {
         for (index, raw) in rows.iter().enumerate() {
             let block = require_object(raw, &format!("implementation blocks[{index}]"))?;
             let block_id = parse_canonical_id(field(block, "block_id")?, "canonical block ID")?;
-            let domains = parse_state_domains(block_id.clone(), block.get("state_properties"))?;
+            let state_properties = block.get("state_properties");
+            let domains = parse_state_domains(block_id.clone(), state_properties)?;
+            let (default_properties, default_state_blockers) =
+                match parse_state_defaults(block_id.clone(), state_properties, &domains) {
+                    Ok(properties) => (Some(properties), Vec::new()),
+                    Err(error) => (None, vec![error]),
+                };
             let source = block.get("model_source").unwrap_or(&Value::Null);
             if source.is_null() {
                 continue;
@@ -585,6 +596,8 @@ impl MinecraftBlockModelLibrary {
                 block_id: block_id.clone(),
                 resource_path,
                 sha256,
+                default_properties,
+                default_state_blockers,
                 closure_complete: closure_status == "complete",
                 applications,
                 blockers,
@@ -803,6 +816,28 @@ impl MinecraftBlockModelLibrary {
         Ok(output)
     }
 
+    /// Resolve the pinned model applications for a block's canonical default state.
+    ///
+    /// The default properties are read from the same compiler manifest that pins the
+    /// blockstate/model closure. This is a source-model utility only: returned model and
+    /// texture data do not imply a project material binding or runtime admission.
+    pub fn resolve_default_state_material_batches(
+        &self,
+        block_id: &NamespacedId,
+        position: BlockPosition,
+    ) -> Result<Vec<MinecraftSourceResolvedModel>, String> {
+        let blockstate = self.blockstates.get(block_id).ok_or_else(|| {
+            format!("block '{block_id}' has no pinned Minecraft 1.19.2 blockstate")
+        })?;
+        let properties = blockstate.default_properties.as_ref().ok_or_else(|| {
+            format!(
+                "block '{block_id}' has no verified canonical default state: {}",
+                blockstate.default_state_blockers.join("; ")
+            )
+        })?;
+        self.resolve_material_batches(block_id, properties, position)
+    }
+
     pub fn model_ids(&self) -> impl Iterator<Item = &NamespacedId> {
         self.model_pins.keys()
     }
@@ -862,6 +897,37 @@ fn parse_state_domains(
         }
     }
     Ok(domains)
+}
+
+/// Parse canonical default values and ensure every value belongs to the declared state domain.
+fn parse_state_defaults(
+    block_id: NamespacedId,
+    raw: Option<&Value>,
+    domains: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<BTreeMap<String, String>, String> {
+    let values = raw.ok_or_else(|| format!("'{block_id}' is missing canonical state properties"))?;
+    let values = require_array(values, &format!("'{block_id}' state_properties"))?;
+    let mut defaults = BTreeMap::new();
+    for (index, raw_property) in values.iter().enumerate() {
+        let property = require_object(raw_property, &format!("'{block_id}' state_properties[{index}]"))?;
+        let name = require_string(field(property, "name")?, "state property name")?.to_owned();
+        let default_value = require_string(
+            field(property, "default_value")?,
+            &format!("'{block_id}' state property '{name}' default_value"),
+        )?.to_owned();
+        let allowed = domains.get(&name).ok_or_else(|| {
+            format!("'{block_id}' default state references undeclared property '{name}'")
+        })?;
+        if !allowed.contains(&default_value) {
+            return Err(format!(
+                "'{block_id}' default state value '{default_value}' is outside the declared domain for '{name}'"
+            ));
+        }
+        if defaults.insert(name.clone(), default_value).is_some() {
+            return Err(format!("'{block_id}' repeats default state property '{name}'"));
+        }
+    }
+    Ok(defaults)
 }
 
 fn parse_pipe_values(source: &str, block_id: &NamespacedId) -> Result<BTreeSet<String>, String> {
@@ -1218,6 +1284,48 @@ mod tests {
         ).unwrap();
         assert_eq!(fence_models.len(), 2);
         assert!(fence_models.iter().all(|model| !model.material_batches.is_empty()));
+    }
+
+    #[test]
+    fn generated_model_library_resolves_default_state_for_all_911_pinned_vanilla_blockstates() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        if !path.exists() {
+            return;
+        }
+        let library = MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        assert_eq!(library.blockstate_count(), MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
+
+        let mut resolved_blocks = 0usize;
+        let mut resolved_applications = 0usize;
+        for (index, block_id) in library.blockstate_ids().enumerate() {
+            let blockstate = library.blockstate(block_id).expect("indexed blockstate");
+            assert!(
+                blockstate.default_state_blockers.is_empty(),
+                "{block_id} default-state blockers: {:?}",
+                blockstate.default_state_blockers
+            );
+            let defaults = blockstate.default_properties.as_ref().expect("canonical default state");
+            assert_eq!(defaults.len(), blockstate.default_properties.as_ref().unwrap().len());
+
+            let resolved = library.resolve_default_state_material_batches(
+                block_id,
+                BlockPosition {
+                    x: index as i64 - 455,
+                    y: 64,
+                    z: 455 - index as i64,
+                },
+            ).unwrap_or_else(|error| panic!("{block_id} default-state model resolution failed: {error}"));
+            assert!(
+                !resolved.is_empty(),
+                "{block_id} canonical default state selected no source model applications"
+            );
+            resolved_applications += resolved.len();
+            resolved_blocks += 1;
+        }
+        assert_eq!(resolved_blocks, MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
+        assert!(resolved_applications >= resolved_blocks);
     }
 
     #[test]
