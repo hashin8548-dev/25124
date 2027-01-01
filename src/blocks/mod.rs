@@ -1057,24 +1057,6 @@ pub(crate) fn complete_texture_loads(
 
     // Generic placeability fallbacks use a dedicated diagnostic material. It is not borrowed
     // from any source block and cannot be mistaken for an admitted Minecraft texture.
-    const UNRESOLVED_VOXEL_BLOCK_MATERIAL: &str = "__unresolved_voxel_block";
-    if !output.materials.contains_key(UNRESOLVED_VOXEL_BLOCK_MATERIAL) {
-        // Generic placeability fallbacks deliberately reuse the project's existing Dirt
-        // StandardMaterial handle. This guarantees the same owner-authored PBR pipeline and
-        // avoids substituting arbitrary vanilla/source textures for blocks without mappings.
-        if let Some(dirt_material) = output.materials.get("dirt").cloned() {
-            output.materials.insert(
-                UNRESOLVED_VOXEL_BLOCK_MATERIAL.to_owned(),
-                dirt_material,
-            );
-        } else {
-            output.failures.insert(
-                UNRESOLVED_VOXEL_BLOCK_MATERIAL.to_owned(),
-                "the existing Dirt PBR material is required for generic voxel placement fallbacks".to_owned(),
-            );
-        }
-    }
-
     // Release source companion handles after their channel data has been converted. The
     // StandardMaterial keeps only the derived GPU inputs; retaining the originals wastes CPU RAM.
     pending.sources.clear();

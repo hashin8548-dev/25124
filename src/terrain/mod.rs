@@ -3691,7 +3691,9 @@ fn resolve_voxel_material_key(
     config: &RuntimeConfig,
 ) -> Result<String, String> {
     if maps.albedo.as_deref() == Some("builtin://unresolved-voxel-block") {
-        return Ok("__unresolved_voxel_block".to_owned());
+        // Generic placement geometry uses the exact existing project-owned Dirt PBR key.
+        // No synthetic material entry or arbitrary source-texture substitution is required.
+        return Ok("dirt".to_owned());
     }
     if state.block_id.namespace() != "minecraft" {
         return Err(format!(
