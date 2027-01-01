@@ -50,7 +50,7 @@ pub struct MinecraftSourceTexturePin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MinecraftSourceModelPredicate {
     Always,
-    All(BTreeMap<String, String>),
+    All(BTreeMap<String, BTreeSet<String>>),
     Any(Vec<Self>),
 }
 
@@ -60,7 +60,7 @@ impl MinecraftSourceModelPredicate {
             Self::Always => true,
             Self::All(required) => required
                 .iter()
-                .all(|(name, value)| properties.get(name) == Some(value)),
+                .all(|(name, values)| properties.get(name).is_some_and(|value| values.contains(value))),
             Self::Any(alternatives) => alternatives
                 .iter()
                 .any(|alternative| alternative.matches(properties)),
@@ -75,15 +75,16 @@ impl MinecraftSourceModelPredicate {
         match self {
             Self::Always => Ok(()),
             Self::All(required) => {
-                for (name, value) in required {
+                for (name, values) in required {
                     let allowed = domains.get(name).ok_or_else(|| {
                         format!(
                             "source blockstate '{block_id}' selector references undeclared property '{name}'"
                         )
                     })?;
-                    if !allowed.contains(value) {
+                    if values.is_empty() || !values.iter().all(|value| allowed.contains(value)) {
                         return Err(format!(
-                            "source blockstate '{block_id}' selector uses unsupported {name}='{value}'"
+                            "source blockstate '{block_id}' selector uses unsupported {name} value set [{}]",
+                            values.iter().cloned().collect::<Vec<_>>().join("|")
                         ));
                     }
                 }
@@ -107,7 +108,7 @@ impl MinecraftSourceModelPredicate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MinecraftSourceBlockstateSelector {
     Variant {
-        when: BTreeMap<String, String>,
+        when: BTreeMap<String, BTreeSet<String>>,
     },
     Multipart {
         part_index: usize,
@@ -706,10 +707,22 @@ fn parse_state_domains(
     Ok(domains)
 }
 
+fn parse_pipe_values(source: &str, block_id: &NamespacedId) -> Result<BTreeSet<String>, String> {
+    let items = source.split('|').map(str::to_owned).collect::<Vec<_>>();
+    let values = items.iter().cloned().collect::<BTreeSet<_>>();
+    if values.is_empty() || values.iter().any(|value| value.is_empty()) {
+        return Err(format!("blockstate '{block_id}' has an empty pipe-separated selector value"));
+    }
+    if values.len() != items.len() {
+        return Err(format!("blockstate '{block_id}' repeats a pipe-separated selector value"));
+    }
+    Ok(values)
+}
+
 fn parse_variant_selector(
     source: &str,
     block_id: &NamespacedId,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let mut selector = BTreeMap::new();
     if source.is_empty() {
         return Ok(selector);
@@ -718,7 +731,8 @@ fn parse_variant_selector(
         let (name, value) = clause.split_once('=').ok_or_else(|| {
             format!("blockstate '{block_id}' has malformed variant selector '{source}'")
         })?;
-        if name.is_empty() || value.is_empty() || selector.insert(name.to_owned(), value.to_owned()).is_some() {
+        let values = parse_pipe_values(value, block_id)?;
+        if name.is_empty() || selector.insert(name.to_owned(), values).is_some() {
             return Err(format!("blockstate '{block_id}' has an empty or duplicate variant selector property"));
         }
     }
@@ -748,7 +762,8 @@ fn parse_predicate(source: &Value, block_id: &NamespacedId) -> Result<MinecraftS
         let value = value.as_str().ok_or_else(|| {
             format!("blockstate '{block_id}' multipart predicate '{name}' must be a string")
         })?;
-        if name.is_empty() || value.is_empty() || when.insert(name.clone(), value.to_owned()).is_some() {
+        let values = parse_pipe_values(value, block_id)?;
+        if name.is_empty() || when.insert(name.clone(), values).is_some() {
             return Err(format!("blockstate '{block_id}' multipart predicate has empty or duplicate conditions"));
         }
     }
@@ -760,16 +775,17 @@ fn parse_predicate(source: &Value, block_id: &NamespacedId) -> Result<MinecraftS
 
 fn validate_selector_domains(
     block_id: &NamespacedId,
-    selector: &BTreeMap<String, String>,
+    selector: &BTreeMap<String, BTreeSet<String>>,
     domains: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), String> {
-    for (name, value) in selector {
+    for (name, values) in selector {
         let allowed = domains.get(name).ok_or_else(|| {
             format!("blockstate '{block_id}' selector references undeclared property '{name}'")
         })?;
-        if !allowed.contains(value) {
+        if values.is_empty() || !values.iter().all(|value| allowed.contains(value)) {
             return Err(format!(
-                "blockstate '{block_id}' selector uses unsupported {name}='{value}'"
+                "blockstate '{block_id}' selector uses unsupported {name} value set [{}]",
+                values.iter().cloned().collect::<Vec<_>>().join("|")
             ));
         }
     }
@@ -781,7 +797,7 @@ fn predicate_key(predicate: &MinecraftSourceModelPredicate) -> String {
         MinecraftSourceModelPredicate::Always => "always".to_owned(),
         MinecraftSourceModelPredicate::All(required) => required
             .iter()
-            .map(|(name, value)| format!("{name}={value}"))
+            .map(|(name, values)| format!("{name}={}", values.iter().cloned().collect::<Vec<_>>().join("|")))
             .collect::<Vec<_>>()
             .join(","),
         MinecraftSourceModelPredicate::Any(alternatives) => format!(
@@ -795,7 +811,10 @@ fn selector_group_key(selector: &MinecraftSourceBlockstateSelector) -> String {
     match selector {
         MinecraftSourceBlockstateSelector::Variant { when } => format!(
             "variant:{}",
-            when.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(",")
+            when.iter()
+                .map(|(name, values)| format!("{name}={}", values.iter().cloned().collect::<Vec<_>>().join("|")))
+                .collect::<Vec<_>>()
+                .join(",")
         ),
         MinecraftSourceBlockstateSelector::Multipart { part_index, when } => {
             format!("multipart:{part_index}:{}", predicate_key(when))
