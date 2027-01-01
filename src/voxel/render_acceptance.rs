@@ -212,7 +212,81 @@ pub struct VoxelRenderAcceptanceExpectation {
 /// This does not run a renderer or verify a GPU receipt. It binds the test producer/consumer
 /// to the current candidate descriptor, pinned Minecraft model graph, configured material,
 /// compiled material outputs, and exact offscreen test source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CandidateRenderProfileKind {
+    Granite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CandidateRenderProfile {
+    candidate_block_id: &'static str,
+    kind: CandidateRenderProfileKind,
+}
+
+/// Explicit allowlist of candidates whose source-model closure and renderer contract have
+/// been audited independently. A material manifest or family resemblance is not a profile.
+const AUDITED_CANDIDATE_RENDER_PROFILES: &[CandidateRenderProfile] = &[CandidateRenderProfile {
+    candidate_block_id: "minecraft:granite",
+    kind: CandidateRenderProfileKind::Granite,
+}];
+
+/// Recompute one candidate's current render-acceptance expectation from live project inputs.
+///
+/// The profile registry is the authority for which identities have a complete, byte-pinned
+/// model/material/renderer contract. Unknown candidates fail closed; no profile is inferred
+/// from a material name, block family, model parent, or prior receipt.
+pub fn candidate_render_acceptance_expectation(
+    project_root: &std::path::Path,
+    assets_root: &std::path::Path,
+    catalogue_source: &[u8],
+    candidate_block_id: &str,
+) -> Result<VoxelRenderAcceptanceExpectation, String> {
+    let parsed_id = super::NamespacedId::parse(candidate_block_id)?;
+    if parsed_id.to_string() != candidate_block_id {
+        return Err(format!(
+            "candidate render expectation ID '{candidate_block_id}' is not canonical"
+        ));
+    }
+
+    let mut matching_profiles = AUDITED_CANDIDATE_RENDER_PROFILES
+        .iter()
+        .filter(|profile| profile.candidate_block_id == candidate_block_id);
+    let profile = matching_profiles.next().ok_or_else(|| {
+        format!(
+            "no audited source-model/renderer profile is registered for candidate '{candidate_block_id}'"
+        )
+    })?;
+    if matching_profiles.next().is_some() {
+        return Err(format!(
+            "audited candidate render profile registry contains duplicate identity '{candidate_block_id}'"
+        ));
+    }
+
+    match profile.kind {
+        CandidateRenderProfileKind::Granite => {
+            granite_profile_render_acceptance_expectation(project_root, assets_root, catalogue_source)
+        }
+    }
+}
+
+/// Compatibility entry point retained for existing Granite receipt producers/consumers.
+///
+/// This function intentionally delegates to the candidate-keyed API so there is only one
+/// public expectation-selection path.
 pub fn granite_render_acceptance_expectation(
+    project_root: &std::path::Path,
+    assets_root: &std::path::Path,
+    catalogue_source: &[u8],
+) -> Result<VoxelRenderAcceptanceExpectation, String> {
+    candidate_render_acceptance_expectation(
+        project_root,
+        assets_root,
+        catalogue_source,
+        "minecraft:granite",
+    )
+}
+
+fn granite_profile_render_acceptance_expectation(
     project_root: &std::path::Path,
     assets_root: &std::path::Path,
     catalogue_source: &[u8],
@@ -296,11 +370,17 @@ pub fn granite_render_acceptance_expectation(
                 .to_owned(),
         );
     }
-    if granite_entry
+    let definition = granite_entry
         .get("definition")
-        .is_none_or(serde_json::Value::is_null)
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "Granite candidate has no runtime block-state definition object".to_owned())?;
+    if definition.get("block_id").and_then(serde_json::Value::as_str)
+        != Some("minecraft:granite")
     {
-        return Err("Granite candidate has no runtime block-state definition".to_owned());
+        return Err(
+            "Granite candidate definition identity does not match catalogue row 'minecraft:granite'"
+                .to_owned(),
+        );
     }
     if granite_entry
         .get("canonical_source")
@@ -1674,7 +1754,7 @@ mod tests {
             "entries": [{
                 "block_id": "minecraft:granite",
                 "canonical_source": "pinned_minecraft_1_19_2_block_index",
-                "definition": {"capabilities": {}},
+                "definition": {"block_id": "minecraft:granite", "capabilities": {}},
                 "canonical_state": {
                     "numeric_id": 1,
                     "default_state_id": 1,
@@ -2240,6 +2320,124 @@ mod tests {
             .contains("fingerprints or renderer contract are stale")
         );
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_expectation_granite_matches_the_legacy_compatibility_api() {
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let generic = candidate_render_acceptance_expectation(
+            &root,
+            &assets_root,
+            &catalogue_source,
+            "minecraft:granite",
+        )
+        .expect("the audited Granite profile must resolve through the generic API");
+        let legacy = granite_render_acceptance_expectation(&root, &assets_root, &catalogue_source)
+            .expect("the Granite compatibility API must delegate successfully");
+        assert_eq!(generic, legacy);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_expectation_rejects_unprofiled_coarse_dirt_and_noncanonical_ids() {
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let coarse_dirt = candidate_render_acceptance_expectation(
+            &root,
+            &assets_root,
+            &catalogue_source,
+            "minecraft:coarse_dirt",
+        )
+        .unwrap_err();
+        assert!(coarse_dirt.contains("no audited source-model/renderer profile"));
+        assert!(
+            candidate_render_acceptance_expectation(
+                &root,
+                &assets_root,
+                &catalogue_source,
+                "Minecraft:Granite",
+            )
+            .unwrap_err()
+            .contains("not canonical")
+        );
+        assert!(candidate_render_acceptance_expectation(
+            &root,
+            &assets_root,
+            &catalogue_source,
+            "minecraft:../granite",
+        )
+        .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_expectation_rejects_definition_identity_mismatch_and_missing_material() {
+        use std::fs;
+
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let mut wrong_definition: serde_json::Value =
+            serde_json::from_slice(&catalogue_source).unwrap();
+        wrong_definition["entries"][0]["definition"]["block_id"] =
+            serde_json::json!("minecraft:dirt");
+        let wrong_definition = serde_json::to_vec(&wrong_definition).unwrap();
+        fs::write(root.join("data/voxel_block_catalogue.json"), &wrong_definition).unwrap();
+        assert!(
+            candidate_render_acceptance_expectation(
+                &root,
+                &assets_root,
+                &wrong_definition,
+                "minecraft:granite",
+            )
+            .unwrap_err()
+            .contains("definition identity does not match")
+        );
+
+        let mut missing_material: serde_json::Value =
+            serde_json::from_slice(&catalogue_source).unwrap();
+        missing_material["entries"][0]["material_handle"] = serde_json::Value::Null;
+        let missing_material = serde_json::to_vec(&missing_material).unwrap();
+        fs::write(root.join("data/voxel_block_catalogue.json"), &missing_material).unwrap();
+        assert!(
+            candidate_render_acceptance_expectation(
+                &root,
+                &assets_root,
+                &missing_material,
+                "minecraft:granite",
+            )
+            .unwrap_err()
+            .contains("project granite material handle")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_expectation_rejects_duplicate_profiled_candidate_rows() {
+        use std::fs;
+
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let mut duplicate_catalogue: serde_json::Value =
+            serde_json::from_slice(&catalogue_source).unwrap();
+        let duplicate_entry = duplicate_catalogue["entries"][0].clone();
+        duplicate_catalogue["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate_entry);
+        let duplicate_catalogue = serde_json::to_vec(&duplicate_catalogue).unwrap();
+        fs::write(
+            root.join("data/voxel_block_catalogue.json"),
+            &duplicate_catalogue,
+        )
+        .unwrap();
+        assert!(
+            candidate_render_acceptance_expectation(
+                &root,
+                &assets_root,
+                &duplicate_catalogue,
+                "minecraft:granite",
+            )
+            .unwrap_err()
+            .contains("duplicate minecraft:granite")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

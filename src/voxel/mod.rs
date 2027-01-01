@@ -132,6 +132,7 @@ pub use render_acceptance::{
     VOXEL_RENDER_ACCEPTANCE_EVIDENCE_INDEX_SCHEMA_VERSION,
     VOXEL_RENDER_ACCEPTANCE_EVIDENCE_RECORD_SCHEMA_VERSION,
     VOXEL_RENDER_ACCEPTANCE_RECEIPT_SCHEMA_VERSION, VoxelRenderAcceptanceAdapter,
+    candidate_render_acceptance_expectation,
     VoxelRenderAcceptanceEvidenceIndex, VoxelRenderAcceptanceEvidenceIndexEntry,
     VoxelRenderAcceptanceEvidenceReadback, VoxelRenderAcceptanceEvidenceRecord,
     VoxelRenderAcceptanceEvidenceStatus, VoxelRenderAcceptanceExpectation,
