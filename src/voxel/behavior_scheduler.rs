@@ -1211,6 +1211,46 @@ mod tests {
         .unwrap()
     }
 
+    fn leaf_state(distance: u8, persistent: bool) -> BlockStateKey {
+        BlockStateKey::new(
+            NamespacedId::parse("test:leaves").unwrap(),
+            [
+                ("distance".to_owned(), distance.to_string()),
+                ("persistent".to_owned(), persistent.to_string()),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn leaf_runtime_registry() -> super::super::BlockStateRegistry {
+        let mut registry = super::super::BlockStateRegistry::new();
+        let mut definition =
+            super::super::BlockStateDefinition::full_cube("test:leaves").unwrap();
+        definition.properties.insert(
+            "distance".to_owned(),
+            super::super::StatePropertyDefinition::enumeration(
+                (1..=7).map(|value| value.to_string()),
+                Some("7".to_owned()),
+            )
+            .unwrap(),
+        );
+        definition.properties.insert(
+            "persistent".to_owned(),
+            super::super::StatePropertyDefinition::enumeration(
+                ["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        definition.capabilities.behavior = BlockBehaviorHandler::LeafDistanceDecay {
+            distance_property: "distance".to_owned(),
+            persistent_property: "persistent".to_owned(),
+            maximum_distance: 7,
+        };
+        registry.register(definition).unwrap();
+        registry
+    }
+
     fn snapshot_owner_with_edit_ledger_revision(
         owner: super::super::VoxelWorldOwner,
         edit_ledger_revision: u64,
@@ -1338,6 +1378,164 @@ mod tests {
             ),)
             .is_err()
         );
+    }
+
+    #[test]
+    fn evaluate_due_batch_commits_leaf_neighbor_updates_atomically() {
+        let at = position(1, 3, 1);
+        let initial = leaf_state(7, false);
+        let owner = snapshot_owner(
+            "world",
+            1,
+            [0, 0],
+            DimensionBounds::new(-64, 320).unwrap(),
+            leaf_runtime_registry(),
+            BTreeSet::new(),
+            Some((at, initial.clone())),
+        );
+        let scope = owner_scope("world", [0, 0]);
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler
+            .schedule_at(
+                scope.clone(),
+                2,
+                at,
+                initial,
+                BlockBehaviorTrigger::NeighborUpdate,
+            )
+            .unwrap();
+        let mut ledger = VoxelEditLedger::default();
+
+        let committed = scheduler
+            .evaluate_due_batch(
+                &scope,
+                2,
+                8,
+                &owner,
+                &mut ledger,
+                |event, _epoch| {
+                    let mut input = BlockBehaviorInput::new(
+                        event.trigger,
+                        event.position,
+                        event.expected_state.clone(),
+                    );
+                    input.leaf_neighbor_distances = vec![Some(1)];
+                    Ok(input)
+                },
+            )
+            .unwrap()
+            .expect("leaf distance change must commit");
+
+        assert_eq!(committed.writes.len(), 1);
+        assert_eq!(committed.writes[0].position, at);
+        assert_eq!(committed.writes[0].state.property("distance"), Some("2"));
+        let epoch = owner.read_epoch().unwrap();
+        assert_eq!(epoch.owner_epoch_sequence(), 1);
+        assert_eq!(epoch.edit_ledger_revision(), 1);
+        assert_eq!(
+            epoch.region().get_block_state(at).unwrap().unwrap().property("distance"),
+            Some("2")
+        );
+        assert_eq!(ledger.revision_for_world("world"), 1);
+        assert_eq!(scheduler.pending_count(), 0);
+    }
+
+    #[test]
+    fn evaluate_due_batch_acknowledges_state_stale_events_without_owner_revision() {
+        let at = position(1, 3, 1);
+        let actual = leaf_state(6, false);
+        let stale_expected = leaf_state(7, false);
+        let owner = snapshot_owner(
+            "world",
+            1,
+            [0, 0],
+            DimensionBounds::new(-64, 320).unwrap(),
+            leaf_runtime_registry(),
+            BTreeSet::new(),
+            Some((at, actual)),
+        );
+        let scope = owner_scope("world", [0, 0]);
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler
+            .schedule_at(
+                scope.clone(),
+                2,
+                at,
+                stale_expected,
+                BlockBehaviorTrigger::NeighborUpdate,
+            )
+            .unwrap();
+        let mut ledger = VoxelEditLedger::default();
+        let before = owner.read_epoch().unwrap();
+
+        let result = scheduler
+            .evaluate_due_batch(
+                &scope,
+                2,
+                8,
+                &owner,
+                &mut ledger,
+                |_, _| panic!("stale state events must not invoke the input resolver"),
+            )
+            .unwrap();
+
+        assert!(result.is_none());
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(after.edit_ledger_revision(), before.edit_ledger_revision());
+        assert_eq!(ledger.revision_for_world("world"), 0);
+        assert_eq!(scheduler.pending_count(), 0);
+    }
+
+    #[test]
+    fn evaluate_due_batch_keeps_events_when_input_does_not_match_state_pin() {
+        let at = position(1, 3, 1);
+        let initial = leaf_state(7, false);
+        let owner = snapshot_owner(
+            "world",
+            1,
+            [0, 0],
+            DimensionBounds::new(-64, 320).unwrap(),
+            leaf_runtime_registry(),
+            BTreeSet::new(),
+            Some((at, initial.clone())),
+        );
+        let scope = owner_scope("world", [0, 0]);
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler
+            .schedule_at(
+                scope.clone(),
+                2,
+                at,
+                initial.clone(),
+                BlockBehaviorTrigger::NeighborUpdate,
+            )
+            .unwrap();
+        let mut ledger = VoxelEditLedger::default();
+
+        let error = scheduler
+            .evaluate_due_batch(
+                &scope,
+                2,
+                8,
+                &owner,
+                &mut ledger,
+                |event, _epoch| {
+                    let mut input = BlockBehaviorInput::new(
+                        event.trigger,
+                        event.position,
+                        leaf_state(6, false),
+                    );
+                    input.leaf_neighbor_distances = vec![Some(1)];
+                    Ok(input)
+                },
+            )
+            .unwrap_err();
+
+        assert!(error.contains("does not preserve its pinned position"));
+        assert_eq!(scheduler.pending_count(), 1);
+        assert_eq!(owner.read_epoch().unwrap().owner_epoch_sequence(), 0);
+        assert_eq!(ledger.revision_for_world("world"), 0);
     }
 
     #[test]
