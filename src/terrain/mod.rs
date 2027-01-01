@@ -4747,10 +4747,12 @@ struct VoxelRegionRebuildSystemParams<'w, 's> {
     events: ResMut<'w, VoxelChunkEventFeed>,
     commands: Commands<'w, 's>,
     meshes: ResMut<'w, Assets<Mesh>>,
-    performance_timer: crate::performance::SystemTimer<'w, 's>,
 }
 
-fn rebuild_voxel_region_snapshots(params: VoxelRegionRebuildSystemParams) {
+fn rebuild_voxel_region_snapshots(
+    params: VoxelRegionRebuildSystemParams,
+    mut performance_timer: crate::performance::SystemTimer<'_, '_>,
+) {
     let VoxelRegionRebuildSystemParams {
         mode,
         config,
@@ -4768,7 +4770,6 @@ fn rebuild_voxel_region_snapshots(params: VoxelRegionRebuildSystemParams) {
         mut events,
         mut commands,
         mut meshes,
-        mut performance_timer,
     } = params;
 
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
