@@ -87,3 +87,13 @@ test("implemented interfaces include class and superclass interfaces plus transi
     ["child_iface", "cycle_iface", "parent_iface", "shared_iface"],
   );
 });
+
+test("a different JVM descriptor never resolves by raw method name alone", () => {
+  const result = resolveVanillaMethodMapping([
+    { owner: "parent", rawName: "a", descriptor: "(J)V", named: "randomTick" },
+  ], "child", method, ["parent"], []);
+  assert.equal(result.named_name, null);
+  assert.equal(result.mapping_source, null);
+  assert.equal(result.resolution, "unmapped_method");
+  assert.equal(result.candidates, 0);
+});

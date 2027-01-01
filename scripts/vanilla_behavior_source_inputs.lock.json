@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "minecraft_version": "1.19.2",
+  "reference_root": "target/voxel-catalogue-reference",
+  "expected_behavior_matrix": {
+    "path": "target/voxel-catalogue-reference/minecraft-1.19.2-block-behavior-matrix.json",
+    "sha256": "bdfc30d6d0c01a3f4def6aed5f79c7a2f7cc78ec98ce4d29243839f4d2e43496",
+    "registry_record_count": 933
+  },
+  "inputs": {
+    "class_audit": {
+      "path": "target/voxel-catalogue-reference/vanilla-block-classes-full.json",
+      "kind": "generated-from-pinned-client-jar",
+      "sha256": "7d7119e4172ce4c41513185326d06845f38c1dfd69160b7f34b241661c6f95dd",
+      "client_jar_url": "https://piston-data.mojang.com/v1/objects/055b30d860ead928cba3849ba920c88b6950b654/client.jar",
+      "client_jar_sha1": "055b30d860ead928cba3849ba920c88b6950b654",
+      "client_jar_sha256": "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db",
+      "class_count": 6859,
+      "provenance": "C94 generated candidate; artifact 18425217478 from exact WIP 243e9552a4d48a4409d12f07002e0b4e64bd8489"
+    },
+    "class_extraction_manifest": {
+      "path": "target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json",
+      "kind": "generated-seed-manifest",
+      "sha256": "e60058865fa5ffa2d62e94c658b238ea254e352ad7cab1f64a4eb13063b72762",
+      "provenance": "C94 manifest; entries are intentionally empty. This is not a completed superclass/interface class-byte extraction report."
+    },
+    "yarn_tiny": {
+      "path": "target/voxel-catalogue-reference/yarn-1.19.2-build28-tiny.gz",
+      "kind": "official-fabric-maven-tiny-v1",
+      "version": "1.19.2+build.28",
+      "url": "https://maven.fabricmc.net/net/fabricmc/yarn/1.19.2%2Bbuild.28/yarn-1.19.2%2Bbuild.28-tiny.gz",
+      "checksum_url": "https://maven.fabricmc.net/net/fabricmc/yarn/1.19.2%2Bbuild.28/yarn-1.19.2%2Bbuild.28-tiny.gz.sha256",
+      "allowed_host": "maven.fabricmc.net",
+      "max_bytes": 2097152,
+      "sha256": null,
+      "digest_status": "pending_exact_digest_capture",
+      "published_at": "2022-10-19T08:58:00Z",
+      "published_size": "846K",
+      "mapping_contract": "FabricMC Yarn build task publishes a gzip-compressed Tiny mapping with official, intermediary and named namespaces. The audit consumes the Tiny CLASS/METHOD/FIELD records.",
+      "license": "CC0-1.0",
+      "provenance_note": "The exact official artifact and its SHA-256 sidecar are publicly listed. The sidecar body was not captured in this run, so its digest is deliberately null. --allow-upstream-sidecar can recover and verify the bytes against the Maven sidecar, but that result remains unpinned until the observed digest is copied into this lock and strict acquisition is rerun."
+    },
+    "prismarine_blocks": {
+      "path": "target/voxel-catalogue-reference/minecraft-data-1.19.2-blocks.json",
+      "kind": "immutable-upstream-git-file",
+      "version": "Minecraft PC 1.19.2",
+      "url": "https://raw.githubusercontent.com/PrismarineJS/minecraft-data/895d57aa998b20b6a991faae10188f0a00966ecf/data/pc/1.19.2/blocks.json",
+      "allowed_host": "raw.githubusercontent.com",
+      "max_bytes": 1048576,
+      "sha256": "f2fb6606b46f192c0eabcada6ed227250507e13fc2a4713f82e8f9a3f060324f",
+      "git_commit": "895d57aa998b20b6a991faae10188f0a00966ecf",
+      "git_commit_date": "2022-11-29T01:28:17Z",
+      "git_commit_message": "Add 1.19.2 data (#653)",
+      "git_blob_sha1": "26c376ebf3595f8ea6548838d534b50289df78be",
+      "byte_size": 655460,
+      "block_records": 933,
+      "unique_numeric_ids": 933,
+      "numeric_id_range": [0, 932],
+      "provenance_note": "The exact JSON was fetched at the immutable upstream commit; Git blob SHA, byte size and independently computed SHA-256 agree. PrismarineJS describes blocks.json as generated protocol/registry data. It supports identity and registry metadata reconciliation, not gameplay semantics or vanilla implementation behavior."
+    },
+    "block_system_source_reconciliation": {
+      "path": "target/voxel-catalogue-reference/block-system-source-reconciliation.json",
+      "kind": "owner-controlled-project-source-reconciliation",
+      "sha256": null,
+      "digest_status": "blocked_owner_recovery",
+      "provenance_note": "The exact path is absent from the complete tracked WIP tree at 243e9552a4d48a4409d12f07002e0b4e64bd8489 and is under the ignored target/ directory. No exact owner-controlled bytes or original digest were recovered. The file must be restored from the original owner-controlled source/audit workspace, then its digest pinned. Never synthesize this reconciliation from public registry data."
+    }
+  }
+}

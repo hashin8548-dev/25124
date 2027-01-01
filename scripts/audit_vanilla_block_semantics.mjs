@@ -3,9 +3,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { collectImplementedInterfaceOwners, resolveVanillaMethodMapping } from "./vanilla_method_mapping.mjs";
+import { writeOrCheckStableJson } from "./vanilla_behavior_matrix_output.mjs";
+import { readVanillaBehaviorSourceLock, verifyPinnedSourceInputFiles } from "./vanilla_behavior_source_inputs.mjs";
 
-const [repoArg, outputArg] = process.argv.slice(2);
-if (!repoArg || !outputArg) throw new Error("usage: node audit_vanilla_block_semantics.mjs <repo-root> <output.json>");
+const argv = process.argv.slice(2);
+const checkOutput = argv.includes("--check");
+const positional = argv.filter((arg) => arg !== "--check");
+const [repoArg, outputArg] = positional;
+if (positional.length !== 2 || !repoArg || !outputArg) {
+  throw new Error("usage: node audit_vanilla_block_semantics.mjs <repo-root> <output.json> [--check]");
+}
 const repo = path.resolve(repoArg);
 const root = path.join(repo, "target", "voxel-catalogue-reference");
 const classesPath = path.join(root, "vanilla-block-classes-full.json");
@@ -16,6 +23,25 @@ const reconciliationPath = path.join(root, "block-system-source-reconciliation.j
 const outputPath = path.resolve(outputArg);
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
 const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+const sourceInputLock = readVanillaBehaviorSourceLock();
+verifyPinnedSourceInputFiles({
+  projectRoot: repo,
+  lock: sourceInputLock,
+  inputKeys: [
+    "class_audit",
+    "class_extraction_manifest",
+    "yarn_tiny",
+    "prismarine_blocks",
+    "block_system_source_reconciliation",
+  ],
+  expectedPaths: {
+    class_audit: path.relative(repo, classesPath),
+    class_extraction_manifest: path.relative(repo, manifestPath),
+    yarn_tiny: path.relative(repo, yarnPath),
+    prismarine_blocks: path.relative(repo, prismarinePath),
+    block_system_source_reconciliation: path.relative(repo, reconciliationPath),
+  },
+});
 const classAudit = readJson(classesPath);
 const extractionManifest = readJson(manifestPath);
 const prismarineBlocks = readJson(prismarinePath);
@@ -347,8 +373,14 @@ const output = {
     "No runtime light propagation, growth, falling, player interaction, edit persistence, or gameplay acceptance is implied by this source audit.",
   ],
 };
-fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-const tempPath = outputPath + ".tmp";
-fs.writeFileSync(tempPath, JSON.stringify(output, null, 2) + "\n", "utf8");
-fs.renameSync(tempPath, outputPath);
-process.stdout.write(JSON.stringify({ path: outputPath, summary }, null, 2) + "\n");
+const writeResult = writeOrCheckStableJson(outputPath, output, { check: checkOutput });
+const outputSha256 = crypto.createHash("sha256")
+  .update(JSON.stringify(output, null, 2) + "\n", "utf8")
+  .digest("hex");
+process.stdout.write(JSON.stringify({
+  path: outputPath,
+  output_sha256: outputSha256,
+  check: checkOutput,
+  bytes: writeResult.bytes,
+  summary,
+}, null, 2) + "\n");
