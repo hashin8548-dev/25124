@@ -31,6 +31,8 @@ use crate::{
         SourceBlockStateVariant, SourceBlockstateGeometryAdapter, StatePropertyDefinition,
         VoxelChunk, VoxelChunkRegion, VoxelWorldOwner, load_block_catalogue,
         load_placeable_block_catalogue, minecraft_model_material_key,
+        MINECRAFT_1_19_2_BLOCKSTATE_COUNT, MINECRAFT_1_19_2_MODEL_COUNT,
+        MINECRAFT_1_19_2_TEXTURE_COUNT,
     },
 };
 
@@ -2216,3 +2218,96 @@ fn minecraft_model_unresolved_source_lane_reuses_dirt_and_preserves_all_source_q
     };
     assert_eq!(vertices.len(), 48, "12 source quads must remain unculled by neighbor hints");
 }
+
+fn pinned_source_model_fixture() -> (LoadedBlockCatalogue, MinecraftBlockModelLibrary) {
+    let config = runtime_config();
+    let catalogue = load_canonical_catalogue(&config);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let library = MinecraftBlockModelLibrary::load_implementation_manifest(
+        &root.join("target/voxel-catalogue-reference/voxel_block_implementation_manifest.json"),
+    )
+    .expect("the CI workflow must generate the exact pinned Minecraft 1.19.2 model manifest");
+    (catalogue, library)
+}
+
+#[test]
+fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_partition() {
+    let (catalogue, library) = pinned_source_model_fixture();
+    assert_eq!(library.blockstate_count(), MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
+    assert_eq!(library.model_count(), MINECRAFT_1_19_2_MODEL_COUNT);
+    assert_eq!(library.texture_count(), MINECRAFT_1_19_2_TEXTURE_COUNT);
+
+    let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
+        .expect("every canonical catalogue identity must receive an explicit source disposition");
+    let coverage = adapter.coverage();
+    assert_eq!(coverage.described_identities, 995);
+    assert_eq!(coverage.indexed_identities, 911);
+    assert_eq!(coverage.outside_model_index, 84);
+    assert_eq!(coverage.indexed_identities + coverage.outside_model_index, 995);
+    assert_eq!(adapter.descriptors().count(), 995);
+    assert_eq!(adapter.outside_model_index().len(), 84);
+    assert!(coverage.render_blocked_identities >= 84);
+
+    let mut statuses = BTreeMap::<MappingStatus, usize>::new();
+    for entry in &catalogue.ordered_entries {
+        *statuses.entry(entry.status).or_default() += 1;
+        let block_id = NamespacedId::parse(&entry.block_id).unwrap();
+        let descriptor = adapter
+            .descriptor(&block_id)
+            .expect("all canonical identities must have one descriptor");
+        assert_eq!(descriptor.mapping_status, entry.status, "{}", entry.block_id);
+        assert_eq!(descriptor.canonical_source, entry.canonical_source, "{}", entry.block_id);
+        if descriptor.model_indexed {
+            assert!(descriptor.blockstate_sha256.as_ref().is_some_and(|sha| sha.len() == 64));
+            assert!(descriptor.resource_path.as_deref().is_some_and(|path| {
+                path.starts_with("assets/") && path.ends_with(".json")
+            }));
+        } else {
+            assert!(!descriptor.closure_complete, "{}", entry.block_id);
+            assert!(descriptor.blockstate_sha256.is_none(), "{}", entry.block_id);
+            assert!(descriptor.resource_path.is_none(), "{}", entry.block_id);
+            assert!(!descriptor.blockers.is_empty(), "{}", entry.block_id);
+            assert!(!descriptor.render_blockers.is_empty(), "{}", entry.block_id);
+        }
+        if !descriptor.render_blockers.is_empty() {
+            assert!(!descriptor.source_render_geometry_ready(), "{}", entry.block_id);
+        }
+    }
+    assert_eq!(statuses.get(&MappingStatus::Unresolved), Some(&991));
+    assert_eq!(statuses.get(&MappingStatus::Incompatible), Some(&3));
+    assert_eq!(statuses.get(&MappingStatus::Unsupported), Some(&1));
+    assert_eq!(statuses.get(&MappingStatus::Available), None);
+    assert_eq!(statuses.get(&MappingStatus::LocalOnly), None);
+}
+
+#[test]
+fn minecraft_source_geometry_resolves_the_render_ready_unresolved_default_state_cohort() {
+    let (catalogue, library) = pinned_source_model_fixture();
+    let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
+        .expect("canonical source-geometry descriptors must reconcile");
+    let position = BlockPosition { x: 7, y: 64, z: 11 };
+    let mut resolved_ids = 0usize;
+    let mut total_quads = 0usize;
+
+    for (block_id, descriptor) in adapter.descriptors() {
+        if descriptor.mapping_status != MappingStatus::Unresolved
+            || !descriptor.source_render_geometry_ready()
+        {
+            continue;
+        }
+        let state = BlockStateKey::simple(&block_id.to_string()).unwrap();
+        let resolved = adapter
+            .resolve_source_geometry(&state, position, &library)
+            .unwrap_or_else(|error| panic!("{block_id} default-state geometry failed: {error}"));
+        total_quads += resolved
+            .iter()
+            .flat_map(|model| &model.material_batches)
+            .map(|batch| batch.quads.len())
+            .sum::<usize>();
+        resolved_ids += 1;
+    }
+
+    assert!(resolved_ids > 0, "no unresolved canonical identity has render-supported source geometry");
+    assert!(total_quads > 0, "render-ready source geometry emitted no quads");
+}
+
