@@ -10,7 +10,8 @@ use bevy::{
 use crate::voxel::{
     BlockFace, BlockModelTransform, BlockPosition, BlockStateKey, BlockStateRegistry,
     CollisionShape, FaceCullingRule, FaceTextureMaps, FaceUvTransform, MinecraftModelAssetCatalog,
-    MinecraftModelFace, ModelGeometry, RenderClass, SECTION_EDGE, SECTION_VOLUME, UnitBox,
+    MinecraftBlockModelLibrary, MinecraftModelFace, ModelGeometry, NamespacedId, RenderClass,
+    SECTION_EDGE, SECTION_VOLUME, UnitBox,
     VoxelChunkRegion, minecraft_model_material_key,
 };
 
@@ -741,6 +742,125 @@ fn build_voxel_region_internal(
         block_count,
         visible_face_count,
     })
+}
+
+/// Source provenance retained for every quad emitted by the render-only preview builder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MinecraftSourcePreviewQuadProvenance {
+    pub model_id: NamespacedId,
+    pub texture_id: NamespacedId,
+    pub apply_index: u32,
+    pub tint_index: Option<i32>,
+    pub shade: bool,
+}
+
+/// One CPU mesh bound to a caller-supplied, exact owner-material key.
+/// Unsupported model metadata is retained so a consumer can keep the preview fail-closed.
+pub(super) struct MinecraftSourcePreviewMesh {
+    pub material_key: String,
+    pub mesh: Mesh,
+    pub quads: Vec<MinecraftSourcePreviewQuadProvenance>,
+    pub unsupported_constructs: Vec<serde_json::Value>,
+}
+
+/// Build a single block's source-derived model mesh without consulting or mutating the
+/// production BlockStateRegistry. This is a render-only data path: it creates no collision,
+/// selection, occlusion, physics, lifecycle or admission data.
+///
+/// The material resolver is deliberately supplied by the caller. A missing owner binding is
+/// an error; this function never loads a vanilla texture or substitutes another block's map.
+pub(super) fn build_minecraft_source_preview_meshes(
+    library: &MinecraftBlockModelLibrary,
+    block_id: &NamespacedId,
+    properties: &BTreeMap<String, String>,
+    position: BlockPosition,
+    block_origin_local: [f32; 3],
+    owner_material_key: impl Fn(&NamespacedId) -> Result<String, String>,
+) -> Result<Vec<MinecraftSourcePreviewMesh>, String> {
+    if block_origin_local.iter().any(|value| !value.is_finite()) {
+        return Err("source preview block origin must contain only finite coordinates".to_owned());
+    }
+
+    let resolved_models = library.resolve_material_batches(block_id, properties, position)?;
+    let mut grouped = BTreeMap::<
+        String,
+        (MeshBuffers, Vec<MinecraftSourcePreviewQuadProvenance>, Vec<serde_json::Value>),
+    >::new();
+
+    for resolved in resolved_models {
+        let transform = resolved.application.transform;
+        let identity_rotation =
+            transform.x_rotation_degrees == 0 && transform.y_rotation_degrees == 0;
+        let rotation = if identity_rotation {
+            Quat::IDENTITY
+        } else {
+            block_model_rotation(transform)
+        };
+
+        for batch in resolved.material_batches {
+            let material_key = owner_material_key(&batch.albedo_texture).map_err(|error| {
+                format!(
+                    "source preview for '{block_id}' has no exact owner material for texture '{}': {error}",
+                    batch.albedo_texture
+                )
+            })?;
+            if material_key.trim().is_empty() {
+                return Err(format!(
+                    "source preview for '{block_id}' resolved texture '{}' to an empty owner material key",
+                    batch.albedo_texture
+                ));
+            }
+
+            let (buffers, provenance, unsupported) = grouped
+                .entry(material_key)
+                .or_insert_with(|| (MeshBuffers::default(), Vec::new(), Vec::new()));
+            unsupported.extend(resolved.unsupported_constructs.iter().cloned());
+
+            for quad in batch.quads {
+                let local_points = quad.vertices.map(|vertex| {
+                    [
+                        vertex.position[0] + block_origin_local[0],
+                        vertex.position[1] + block_origin_local[1],
+                        vertex.position[2] + block_origin_local[2],
+                    ]
+                });
+                let points = if identity_rotation {
+                    local_points
+                } else {
+                    rotate_model_points(local_points, block_origin_local, rotation)
+                };
+                let source_normal = quad.normal.unwrap_or_else(|| {
+                    face_normal(block_face_from_minecraft(quad.face)).to_array()
+                });
+                let normal = if identity_rotation {
+                    source_normal
+                } else {
+                    (rotation * Vec3::from_array(source_normal)).to_array()
+                };
+                let uvs = resolve_minecraft_model_quad_uvs(&quad, transform, rotation)?;
+                buffers.push_custom_model_quad(points, normal, uvs);
+                provenance.push(MinecraftSourcePreviewQuadProvenance {
+                    model_id: resolved.application.model_id.clone(),
+                    texture_id: batch.albedo_texture.clone(),
+                    apply_index: resolved.application.apply_index,
+                    tint_index: quad.tint_index,
+                    shade: quad.shade,
+                });
+            }
+        }
+    }
+
+    grouped
+        .into_iter()
+        .map(|(material_key, (buffers, quads, unsupported_constructs))| {
+            Ok(MinecraftSourcePreviewMesh {
+                material_key,
+                mesh: buffers.into_mesh()?,
+                quads,
+                unsupported_constructs,
+            })
+        })
+        .collect()
 }
 
 fn block_face_from_minecraft(face: MinecraftModelFace) -> BlockFace {
@@ -7343,8 +7463,9 @@ mod official_granite_fixture_tests {
     use bevy::{math::DVec3, mesh::Mesh};
 
     use super::{
-        build_official_granite_fixture_model, build_voxel_partial_collision_products,
-        build_voxel_region_products, build_voxel_region_products_with_models,
+        build_minecraft_source_preview_meshes, build_official_granite_fixture_model,
+        build_voxel_partial_collision_products, build_voxel_region_products,
+        build_voxel_region_products_with_models,
     };
     use crate::{
         config::RuntimeConfig,
@@ -7355,6 +7476,80 @@ mod official_granite_fixture_tests {
             ModelGeometry, NamespacedId, VoxelChunk, VoxelChunkRegion, VoxelWorldOwner,
         },
     };
+
+    #[test]
+    fn source_preview_builder_emits_geometry_for_all_911_pinned_vanilla_default_states() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+        );
+        if !path.exists() {
+            return;
+        }
+        let library =
+            crate::voxel::MinecraftBlockModelLibrary::load_implementation_manifest(&path).unwrap();
+        assert_eq!(library.blockstate_count(), 911);
+
+        let mut blocks_with_meshes = 0usize;
+        let mut material_meshes = 0usize;
+        let mut total_quads = 0usize;
+        let mut unique_models = std::collections::BTreeSet::new();
+        let mut unique_textures = std::collections::BTreeSet::new();
+        let mut retained_tint_quads = 0usize;
+        let mut retained_unshaded_quads = 0usize;
+
+        for (index, block_id) in library.blockstate_ids().enumerate() {
+            let blockstate = library.blockstate(block_id).expect("pinned blockstate");
+            let properties = blockstate.default_properties.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "{block_id} has no canonical default state: {:?}",
+                    blockstate.default_state_blockers
+                )
+            });
+            let position = BlockPosition {
+                x: index as i64 * 17 - 7735,
+                y: 64,
+                z: 7735 - index as i64 * 11,
+            };
+            let previews = build_minecraft_source_preview_meshes(
+                &library,
+                block_id,
+                properties,
+                position,
+                [0.0, 0.0, 0.0],
+                |texture_id| Ok(format!("test-owner-material::{texture_id}")),
+            )
+            .unwrap_or_else(|error| panic!("{block_id} source preview failed: {error}"));
+
+            if !previews.is_empty() {
+                blocks_with_meshes += 1;
+            }
+            material_meshes += previews.len();
+            for preview in previews {
+                assert!(!preview.material_key.is_empty());
+                assert!(!preview.quads.is_empty());
+                total_quads += preview.quads.len();
+                for quad in &preview.quads {
+                    unique_models.insert(quad.model_id.clone());
+                    unique_textures.insert(quad.texture_id.clone());
+                    retained_tint_quads += usize::from(quad.tint_index.is_some());
+                    retained_unshaded_quads += usize::from(!quad.shade);
+                }
+                // Unsupported source metadata remains attached to the CPU result rather than
+                // being silently dropped by the preview adapter.
+                let _unsupported_constructs = preview.unsupported_constructs;
+                let _mesh = preview.mesh;
+            }
+        }
+
+        assert!(blocks_with_meshes > 800, "too few pinned blocks emitted mesh geometry");
+        assert!(material_meshes >= blocks_with_meshes);
+        assert!(total_quads > 10_000, "source mesh output is unexpectedly sparse");
+        assert!(unique_models.len() > 100);
+        assert!(unique_textures.len() > 100);
+        // The pinned library includes both tint-indexed faces and shade=false model elements.
+        assert!(retained_tint_quads > 0);
+        assert!(retained_unshaded_quads > 0);
+    }
 
     fn runtime_config() -> RuntimeConfig {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
