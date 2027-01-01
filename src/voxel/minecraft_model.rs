@@ -584,6 +584,29 @@ impl MinecraftResourcePackStack {
 }
 
 impl MinecraftModelSet {
+    /// Construct a model set from a validated collection of parsed source documents.
+    ///
+    /// The caller owns source provenance and closure validation; this type revalidates each
+    /// parsed model and rejects duplicate canonical resource identifiers.
+    pub fn from_documents(
+        documents: impl IntoIterator<Item = (NamespacedId, MinecraftBlockModel)>,
+    ) -> Result<Self, String> {
+        let mut models = BTreeMap::new();
+        for (id, model) in documents {
+            if id.canonicalized()? != id {
+                return Err(format!("Minecraft model identifier '{id}' is not canonical"));
+            }
+            model.validate().map_err(|error| format!("Minecraft model '{id}': {error}"))?;
+            if models.insert(id.clone(), model).is_some() {
+                return Err(format!("Minecraft model library repeats '{id}'"));
+            }
+        }
+        if models.is_empty() {
+            return Err("Minecraft model library cannot be empty".to_owned());
+        }
+        Ok(Self { models })
+    }
+
     /// Load a model and its complete parent chain through a caller-owned resource source.
     ///
     /// The callback defines namespace/resource-pack precedence and returns the exact JSON
