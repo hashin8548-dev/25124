@@ -350,9 +350,14 @@ fn surface_fill(cell: &MutableFluidCell, kind: FluidKind) -> u8 {
             mapping_for_kind(fluids, kind).map_or(0, |mapping| mapping.max_level)
         }
         FluidCellSurface::Fluid { mapping } => {
-            let Some(fluid) = cell.fluid else { return 0 };
-            if mapping.kind != kind || fluid.kind != kind || fluid.source { return 0; }
-            mapping.max_level.saturating_sub(fluid.level)
+            if mapping.kind != kind { return 0; }
+            match cell.fluid {
+                Some(fluid) if fluid.kind == kind && !fluid.source => {
+                    mapping.max_level.saturating_sub(fluid.level)
+                }
+                None => mapping.max_level,
+                _ => 0,
+            }
         }
         FluidCellSurface::Waterloggable { accepted_kind, capacity, .. } => {
             if *accepted_kind != kind { return 0; }
@@ -419,20 +424,21 @@ fn try_transfer(
     let mut generated = false;
     let mut consumed = false;
 
-    match &target_after.surface {
+    match target_after.surface.clone() {
         FluidCellSurface::Sink { .. } => consumed = true,
         FluidCellSurface::Replaceable { fluids } => {
-            let mapping = mapping_for_kind(fluids, donor.kind)
+            let mapping = mapping_for_kind(&fluids, donor.kind)
+                .cloned()
                 .ok_or_else(|| "fluid destination lost its explicit kind profile".to_owned())?;
             let next = SettledFluidCell { kind: donor.kind, level: accepted, source: false };
             target_after.block_state = mapping.state_for(&next)
                 .ok_or_else(|| "fluid destination profile omits the accepted level".to_owned())?.clone();
             target_after.fluid = Some(next);
+            target_after.surface = FluidCellSurface::Fluid { mapping };
         }
         FluidCellSurface::Fluid { mapping } => {
-            let existing = target_after.fluid
-                .ok_or_else(|| "fluid destination has no settled-fluid state".to_owned())?;
-            let level = existing.level.checked_add(accepted)
+            let existing_level = target_after.fluid.map_or(0, |fluid| fluid.level);
+            let level = existing_level.checked_add(accepted)
                 .ok_or_else(|| "fluid destination level overflowed".to_owned())?;
             let next = SettledFluidCell { kind: donor.kind, level, source: false };
             target_after.block_state = mapping.state_for(&next)
@@ -443,7 +449,7 @@ fn try_transfer(
             let existing_level = target_after.fluid.map_or(0, |fluid| fluid.level);
             let level = existing_level.checked_add(accepted)
                 .ok_or_else(|| "waterlogged fluid level overflowed".to_owned())?;
-            target_after.block_state = wet_state.clone();
+            target_after.block_state = wet_state;
             target_after.fluid = Some(SettledFluidCell { kind: donor.kind, level, source: false });
         }
         FluidCellSurface::Solid => return Err("fluid reducer attempted to enter a solid cell".to_owned()),
@@ -857,6 +863,96 @@ mod tests {
             1
         );
         assert_eq!(plan.accounting.initial_volume, plan.accounting.final_volume);
+    }
+
+    #[test]
+    fn multiple_donors_merge_into_a_newly_filled_cell_without_cascading() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let left = fluid_sample(
+            pos(-1, 10, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: false },
+            water.clone(),
+        );
+        let right = fluid_sample(
+            pos(1, 10, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: false },
+            water.clone(),
+        );
+        let left_floor = FluidCellSnapshot {
+            position: pos(-1, 9, 0),
+            block_state: state("minecraft:stone"),
+            fluid: None,
+            surface: FluidCellSurface::Solid,
+        };
+        let right_floor = FluidCellSnapshot {
+            position: pos(1, 9, 0),
+            block_state: state("minecraft:stone"),
+            fluid: None,
+            surface: FluidCellSurface::Solid,
+        };
+        let center = replaceable_sample(pos(0, 10, 0), water);
+        let plan = plan_block_fluid_step(
+            &snapshot(vec![right, center, left_floor, left, right_floor]),
+            FluidStepRules::default(),
+        ).unwrap();
+
+        let center_write = plan.fluid_cell_writes.iter()
+            .find(|write| write.position == pos(0, 10, 0)).unwrap();
+        assert_eq!(
+            center_write.next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 2, source: false })
+        );
+        assert_eq!(plan.accounting.initial_volume, 16);
+        assert_eq!(plan.accounting.final_volume, 16);
+        assert_eq!(plan.accounting.transferred_volume, 2);
+    }
+
+    #[test]
+    fn drained_fluid_cell_can_be_refilled_later_in_the_same_ordered_step() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let first_donor = fluid_sample(
+            pos(-1, 10, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 1, source: false },
+            water.clone(),
+        );
+        let drain = FluidCellSnapshot {
+            position: pos(-1, 9, 0),
+            block_state: state("minecraft:drain"),
+            fluid: None,
+            surface: FluidCellSurface::Sink { accepted_kind: FluidKind::Water },
+        };
+        let second_donor = fluid_sample(
+            pos(0, 10, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: false },
+            water,
+        );
+        let floor = FluidCellSnapshot {
+            position: pos(0, 9, 0),
+            block_state: state("minecraft:stone"),
+            fluid: None,
+            surface: FluidCellSurface::Solid,
+        };
+
+        let plan = plan_block_fluid_step(
+            &snapshot(vec![second_donor, drain, floor, first_donor]),
+            FluidStepRules::default(),
+        ).unwrap();
+
+        assert_eq!(plan.accounting.initial_volume, 9);
+        assert_eq!(plan.accounting.sink_consumed, 1);
+        assert_eq!(plan.accounting.final_volume, 8);
+        assert_eq!(
+            plan.fluid_cell_writes.iter()
+                .find(|write| write.position == pos(-1, 10, 0)).unwrap().next,
+            Some(SettledFluidCell { kind: FluidKind::Water, level: 1, source: false })
+        );
+        assert_eq!(
+            plan.block_state_writes.iter()
+                .find(|write| write.position == pos(-1, 10, 0)).unwrap().next_state,
+            profile(FluidKind::Water, "minecraft:water", state("minecraft:air"))
+                .state_for(&SettledFluidCell { kind: FluidKind::Water, level: 1, source: false })
+                .unwrap().clone()
+        );
     }
 
     #[test]
