@@ -1752,6 +1752,12 @@ mod tests {
             [("type".to_owned(), "double".to_owned())],
         ).unwrap()).unwrap();
         let definition = registry.definition(&bottom.block_id).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let bottom_shape_id = shape_table.shape_id_for_state(&bottom, &registry).unwrap().unwrap();
+        let top_shape_id = shape_table.shape_id_for_state(&top, &registry).unwrap().unwrap();
+        let double_shape_id = shape_table.shape_id_for_state(&double, &registry).unwrap().unwrap();
+        assert_ne!(bottom_shape_id, top_shape_id);
+        assert_eq!(double_shape_id, shape_table.shape_id_for_block(&bottom.block_id).unwrap());
 
         let CollisionShape::Boxes { boxes } = definition.capabilities.collision_for_state(&bottom) else {
             panic!("bottom slab must use a half-height collision box");
