@@ -13,9 +13,10 @@ use std::{
 use bevy::prelude::Resource;
 
 use super::{
-    BlockBehaviorRegistry, BlockBehaviorTrigger, BlockBehaviorWrite, BlockPosition, BlockStateKey,
-    DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION, VoxelBehaviorCommitResult, VoxelEditLedger,
-    VoxelOwnerEpochEvent, VoxelWorldEpoch, VoxelWorldOwner, block_chunk_address,
+    BlockBehaviorInput, BlockBehaviorRegistry, BlockBehaviorTrigger, BlockBehaviorWrite,
+    BlockPosition, BlockStateKey, DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION,
+    VoxelBehaviorCommitResult, VoxelEditLedger, VoxelOwnerEpochEvent, VoxelWorldEpoch,
+    VoxelWorldOwner, block_chunk_address, evaluate_block_behavior,
 };
 
 pub const MAX_PENDING_BLOCK_BEHAVIOR_EVENTS: usize = 65_536;
@@ -836,6 +837,124 @@ impl BlockBehaviorScheduler {
         )?;
         self.remove_validated(events);
         Ok(Some(result))
+    }
+
+    /// Evaluate one due owner batch from a single immutable owner epoch and commit all
+    /// resulting writes through the owner+ledger transaction. The caller supplies only the
+    /// source-backed neighborhood/light/RNG samples that are not stored in the block state.
+    ///
+    /// Stale state-pinned events are acknowledged without writes. An unavailable sample,
+    /// invalid input, unsupported trigger or failed owner commit leaves the whole batch queued.
+    pub fn evaluate_due_batch<F>(
+        &mut self,
+        owner_scope: &BlockBehaviorOwnerScope,
+        current_tick: u64,
+        budget: usize,
+        owner: &VoxelWorldOwner,
+        ledger: &mut VoxelEditLedger,
+        mut build_input: F,
+    ) -> Result<Option<VoxelBehaviorCommitResult>, String>
+    where
+        F: FnMut(
+            &BlockBehaviorScheduledEvent,
+            &VoxelWorldEpoch,
+        ) -> Result<BlockBehaviorInput, String>,
+    {
+        let events = self.due_batch(owner_scope, current_tick, budget)?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+
+        let epoch = owner.read_epoch()?;
+        validate_owner_scope_epoch(owner_scope, &epoch)?;
+        let mut writes = Vec::new();
+
+        for event in &events {
+            let address = block_chunk_address(event.position.x, event.position.z);
+            let source_chunk = [address.chunk_x, address.chunk_z];
+            if !epoch.is_chunk_loaded(source_chunk) {
+                return Err(format!(
+                    "behavior event {} position {:?} is outside the loaded owner snapshot",
+                    event.sequence, event.position
+                ));
+            }
+            let sampled = epoch
+                .region()
+                .get_block_state(event.position)
+                .map_err(|error| {
+                    format!(
+                        "could not sample behavior event {} at {:?}: {error}",
+                        event.sequence, event.position
+                    )
+                })?
+                .unwrap_or_else(BlockStateKey::air);
+            let actual = epoch
+                .registry()
+                .canonicalize(&sampled)
+                .map_err(|error| {
+                    format!(
+                        "behavior event {} found an invalid current state: {error}",
+                        event.sequence
+                    )
+                })?;
+            let expected = epoch
+                .registry()
+                .canonicalize(&event.expected_state)
+                .map_err(|error| {
+                    format!(
+                        "behavior event {} carries an invalid expected state: {error}",
+                        event.sequence
+                    )
+                })?;
+
+            // The event is obsolete when a later canonical edit replaced its state. It is
+            // safe to acknowledge only after every remaining event has evaluated successfully.
+            if actual != expected {
+                continue;
+            }
+
+            let definition = epoch
+                .registry()
+                .definition(&actual.block_id)
+                .expect("registry canonicalization guarantees a block definition");
+            if !definition.capabilities.behavior.supports_trigger(event.trigger) {
+                return Err(format!(
+                    "block {} does not support scheduled behavior trigger {:?}",
+                    actual.block_id, event.trigger
+                ));
+            }
+
+            let input = build_input(event, &epoch)?;
+            if input.position != event.position
+                || input.state != actual
+                || input.trigger != event.trigger
+            {
+                return Err(format!(
+                    "behavior input for event {} does not preserve its pinned position, canonical state and trigger",
+                    event.sequence
+                ));
+            }
+            let proposed = evaluate_block_behavior(&definition.capabilities.behavior, &input)?;
+            if proposed.iter().any(|write| write.trigger != event.trigger) {
+                return Err(format!(
+                    "behavior evaluator for {} emitted a write with a different trigger",
+                    actual.block_id
+                ));
+            }
+            writes.extend(proposed);
+        }
+
+        self.commit_evaluated_batch(
+            owner_scope,
+            current_tick,
+            &events,
+            &writes,
+            owner,
+            epoch.world_id(),
+            epoch.world_revision(),
+            epoch.owner_epoch_sequence(),
+            ledger,
+        )
     }
 
     pub fn pending_count(&self) -> usize {
