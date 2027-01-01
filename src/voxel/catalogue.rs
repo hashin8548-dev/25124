@@ -681,12 +681,8 @@ pub fn load_block_catalogue(
                 registry.register(definition)?;
             }
             MappingStatus::LocalOnly => {
-                if entry.definition.is_none() || entry.material_handle.is_none() {
-                    return Err(format!(
-                        "local_only mapping {} must retain its definition and material provenance",
-                        block_id
-                    ));
-                }
+                // A non-runtime source candidate can still receive a separate placement-only
+                // fallback below; source status and source render/behavior acceptance are unchanged.
             }
             MappingStatus::Unresolved
             | MappingStatus::Incompatible
@@ -701,7 +697,45 @@ pub fn load_block_catalogue(
                 }
             }
         }
+
+        // Keep source status and source behavior admission independent from basic block placement.
+        // Preserve a fully described source definition only when it already has an admissible
+        // handler and an owner-authored material. Everything else receives an explicit generic
+        // placement fallback; this does not change its catalogue status or behavior disposition.
+        let air_id = NamespacedId::parse("minecraft:air")?;
+        if block_id != air_id && registry.definition(&block_id).is_none() {
+            let source_definition = entry.definition.as_ref().filter(|definition| {
+                definition.capabilities.interactions.placeable
+                    && entry.material_handle.is_some()
+                    && behavior_registry.registerable_definition(&block_id).is_some()
+            });
+            if let Some(definition) = source_definition {
+                registry.register(definition.clone())?;
+            } else {
+                let mut fallback = BlockStateDefinition::full_cube(&entry.block_id)?;
+                fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+                fallback.capabilities.model.default_texture = Some(FaceTextureMaps {
+                    albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+                    ..FaceTextureMaps::default()
+                });
+                registry.register_placeable_unclassified(fallback)?;
+            }
+        }
         entries.push(entry);
+    }
+
+    let air_id = NamespacedId::parse("minecraft:air")?;
+    let expected_placeable = entries.iter().filter(|entry| entry.block_id != air_id.to_string()).count();
+    let registered_placeable = entries.iter().filter(|entry| {
+        entry.block_id != air_id.to_string()
+            && NamespacedId::parse(&entry.block_id).ok()
+                .and_then(|id| registry.definition(&id))
+                .is_some_and(|definition| definition.capabilities.interactions.placeable)
+    }).count();
+    if registered_placeable != expected_placeable {
+        return Err(format!(
+            "voxel placement admission covers {registered_placeable}/{expected_placeable} non-air catalogue identities"
+        ));
     }
 
     let present_ids: BTreeSet<_> = statuses.keys().map(ToString::to_string).collect();

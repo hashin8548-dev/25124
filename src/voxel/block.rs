@@ -1148,6 +1148,41 @@ impl BlockStateRegistry {
                 definition.block_id
             ));
         }
+        self.insert_unique_definition(definition)
+    }
+
+    /// Registers a safe generic placement definition without admitting source lifecycle behavior.
+    ///
+    /// This is deliberately separate from register(): unresolved, incompatible, and unsupported
+    /// source behaviors remain blocked in BlockBehaviorRegistry. The fallback contributes only
+    /// canonical state identity, visible cube geometry, collision/selection, and placement.
+    pub fn register_placeable_unclassified(
+        &mut self,
+        definition: BlockStateDefinition,
+    ) -> Result<(), String> {
+        definition.validate()?;
+        if !matches!(
+            &definition.capabilities.behavior,
+            BlockBehaviorHandler::Unclassified
+        ) {
+            return Err(format!(
+                "placement fallback for '{}' must use the unclassified behavior handler",
+                definition.block_id
+            ));
+        }
+        if !definition.capabilities.interactions.placeable {
+            return Err(format!(
+                "placement fallback for '{}' must be placeable",
+                definition.block_id
+            ));
+        }
+        self.insert_unique_definition(definition)
+    }
+
+    fn insert_unique_definition(
+        &mut self,
+        definition: BlockStateDefinition,
+    ) -> Result<(), String> {
         let id = definition.block_id.clone();
         if self.definitions.contains_key(&id) {
             return Err(format!(

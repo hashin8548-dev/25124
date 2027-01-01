@@ -1505,48 +1505,75 @@ struct VoxelHotbarHudText;
 struct VoxelHotbar {
     slots: Vec<BlockStateKey>,
     selected_slot: usize,
+    page: usize,
 }
 
 impl VoxelHotbar {
     fn populate_from_catalogue(&mut self, catalogue: &crate::voxel::LoadedBlockCatalogue) {
         self.slots = build_voxel_hotbar_slots(&catalogue.ordered_entries, &catalogue.registry);
         self.selected_slot = 0;
+        self.page = 0;
+    }
+
+    fn page_count(&self) -> usize {
+        self.slots.len().div_ceil(VOXEL_HOTBAR_SLOT_COUNT)
+    }
+
+    fn visible_slots(&self) -> &[BlockStateKey] {
+        let start = self.page.saturating_mul(VOXEL_HOTBAR_SLOT_COUNT);
+        let end = start.saturating_add(VOXEL_HOTBAR_SLOT_COUNT).min(self.slots.len());
+        self.slots.get(start..end).unwrap_or(&[])
     }
 
     fn selected_state(&self) -> Option<&BlockStateKey> {
-        self.slots.get(self.selected_slot)
+        self.visible_slots().get(self.selected_slot)
     }
 
     fn select_slot(&mut self, slot: usize) -> bool {
-        if slot >= self.slots.len() {
+        if slot >= self.visible_slots().len() {
             return false;
         }
         self.selected_slot = slot;
         true
     }
+
+    fn next_page(&mut self) -> bool {
+        let last_page = self.page_count().saturating_sub(1);
+        if self.page >= last_page {
+            return false;
+        }
+        self.page += 1;
+        self.selected_slot = 0;
+        true
+    }
+
+    fn previous_page(&mut self) -> bool {
+        if self.page == 0 {
+            return false;
+        }
+        self.page -= 1;
+        self.selected_slot = 0;
+        true
+    }
 }
 
-/// Builds deterministic creative slots from catalogue order, excluding semantic or visual
-/// entries that the current canonical terrain renderer cannot safely install.
+/// Builds the complete deterministic creative catalogue. Rendering style and source behavior
+/// do not gate basic placement; every non-air identity has a registered placeable definition.
 fn build_voxel_hotbar_slots(
     entries: &[crate::voxel::CatalogueEntry],
     registry: &BlockStateRegistry,
 ) -> Vec<BlockStateKey> {
     entries
         .iter()
-        .filter(|entry| entry.status == crate::voxel::MappingStatus::Available)
         .filter_map(|entry| {
             let raw_state = BlockStateKey::simple(&entry.block_id).ok()?;
+            if raw_state.is_air() {
+                return None;
+            }
             let state = registry.canonicalize(&raw_state).ok()?;
             let definition = registry.definition(&state.block_id)?;
-            let capabilities = &definition.capabilities;
-            (!state.is_air()
-                && capabilities.interactions.placeable
-                && capabilities.render_class == crate::voxel::RenderClass::Opaque
-                && capabilities.model.geometry.is_rendered())
-            .then_some(state)
+            definition.capabilities.interactions.placeable.then_some(state)
         })
-        .take(VOXEL_HOTBAR_SLOT_COUNT)
         .collect()
 }
 
@@ -1597,10 +1624,10 @@ fn sync_voxel_hotbar_hud(
     };
 
     let slots = if hotbar.slots.is_empty() {
-        "No placeable opaque catalogue blocks".to_owned()
+        "No placeable catalogue blocks".to_owned()
     } else {
         hotbar
-            .slots
+            .visible_slots()
             .iter()
             .enumerate()
             .map(|(slot, state)| {
@@ -1613,6 +1640,16 @@ fn sync_voxel_hotbar_hud(
             .collect::<Vec<_>>()
             .join("   ")
     };
+    let page = if hotbar.page_count() == 0 {
+        "No pages".to_owned()
+    } else {
+        format!(
+            "Page {}/{} · {} placeable blocks",
+            hotbar.page + 1,
+            hotbar.page_count(),
+            hotbar.slots.len()
+        )
+    };
     let selected_item = inventory.selected_stack().map_or_else(
         || "Empty hand".to_owned(),
         |stack| format!("{} ×{}", stack.item_id.path(), stack.count),
@@ -1622,7 +1659,7 @@ fn sync_voxel_hotbar_hud(
     } else {
         "Hold LMB to mine".to_owned()
     };
-    let content = format!("1–9 select  |  {selected_item}  |  {mining}  |  RMB place\n{slots}");
+    let content = format!("1–9 select · PageUp/PageDown browse · {page}  |  {selected_item}  |  {mining}  |  RMB place\n{slots}");
     if last_content.as_ref() == Some(&content) {
         return;
     }
@@ -2722,15 +2759,10 @@ fn load_voxel_block_catalogue(
             }
             hotbar.populate_from_catalogue(&catalogue);
             info!(
-                "[VOXEL HOTBAR] populated {} transient creative slots from available placeable opaque catalogue entries: {}",
+                "[VOXEL HOTBAR] populated {} placeable non-air catalogue identities across {} pages; page 1 contains {} entries",
                 hotbar.slots.len(),
-                hotbar
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .map(|(index, state)| format!("{}={}", index + 1, state.block_id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                hotbar.page_count(),
+                hotbar.visible_slots().len(),
             );
             runtime.catalogue = Some(catalogue);
         }
@@ -3635,6 +3667,9 @@ fn resolve_voxel_material_key(
     maps: &FaceTextureMaps,
     config: &RuntimeConfig,
 ) -> Result<String, String> {
+    if maps.albedo.as_deref() == Some("builtin://unresolved-voxel-block") {
+        return Ok("__unresolved_voxel_block".to_owned());
+    }
     if state.block_id.namespace() != "minecraft" {
         return Err(format!(
             "voxel material resolver has no verified catalogue namespace for {}",
@@ -5583,6 +5618,13 @@ fn handle_voxel_interaction_input(params: VoxelInteractionInputSystemParams) {
     if *mode.get() != AppMode::Simulation || menu.visible || console.open {
         mining_session.reset();
         return;
+    }
+
+    if keys.just_pressed(KeyCode::PageDown) && hotbar.next_page() {
+        info!("[VOXEL HOTBAR] selected page {}/{}", hotbar.page + 1, hotbar.page_count());
+    }
+    if keys.just_pressed(KeyCode::PageUp) && hotbar.previous_page() {
+        info!("[VOXEL HOTBAR] selected page {}/{}", hotbar.page + 1, hotbar.page_count());
     }
 
     const SLOT_KEYS: [KeyCode; VOXEL_HOTBAR_SLOT_COUNT] = [
@@ -8199,7 +8241,7 @@ mod voxel_hotbar_tests {
     }
 
     #[test]
-    fn hotbar_respects_catalogue_order_and_nine_slot_bound() {
+    fn hotbar_paginates_every_placeable_identity_without_status_or_render_filters() {
         let mut registry = BlockStateRegistry::new();
         let mut entries = Vec::new();
         for index in 0..(VOXEL_HOTBAR_SLOT_COUNT + 3) {
@@ -8207,17 +8249,32 @@ mod voxel_hotbar_tests {
             registry
                 .register(BlockStateDefinition::full_cube(&block_id).unwrap())
                 .unwrap();
-            entries.push(catalogue_entry(&block_id, MappingStatus::Available));
+            let status = match index % 4 {
+                0 => MappingStatus::Available,
+                1 => MappingStatus::Unresolved,
+                2 => MappingStatus::Incompatible,
+                _ => MappingStatus::Unsupported,
+            };
+            entries.push(catalogue_entry(&block_id, status));
         }
 
-        let slots = build_voxel_hotbar_slots(&entries, &registry);
+        let mut hotbar = VoxelHotbar {
+            slots: build_voxel_hotbar_slots(&entries, &registry),
+            selected_slot: 0,
+            page: 0,
+        };
 
-        assert_eq!(slots.len(), VOXEL_HOTBAR_SLOT_COUNT);
-        assert_eq!(slots[0].block_id.to_string(), "test:block_00");
-        assert_eq!(
-            slots[VOXEL_HOTBAR_SLOT_COUNT - 1].block_id.to_string(),
-            "test:block_08"
-        );
+        assert_eq!(hotbar.slots.len(), VOXEL_HOTBAR_SLOT_COUNT + 3);
+        assert_eq!(hotbar.visible_slots().len(), VOXEL_HOTBAR_SLOT_COUNT);
+        assert_eq!(hotbar.visible_slots()[0].block_id.to_string(), "test:block_00");
+        assert!(hotbar.next_page());
+        assert_eq!(hotbar.visible_slots().len(), 3);
+        assert_eq!(hotbar.selected_state().unwrap().block_id.to_string(), "test:block_09");
+        assert!(hotbar.select_slot(2));
+        assert_eq!(hotbar.selected_state().unwrap().block_id.to_string(), "test:block_11");
+        assert!(!hotbar.next_page());
+        assert!(hotbar.previous_page());
+        assert_eq!(hotbar.selected_state().unwrap().block_id.to_string(), "test:block_00");
     }
 
     #[test]
@@ -8228,6 +8285,7 @@ mod voxel_hotbar_tests {
                 crate::voxel::BlockStateKey::simple("test:dirt").unwrap(),
             ],
             selected_slot: 0,
+            page: 0,
         };
 
         assert!(hotbar.select_slot(1));

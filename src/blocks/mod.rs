@@ -1055,6 +1055,18 @@ pub(crate) fn complete_texture_loads(
         }
     }
 
+    // Generic placeability fallbacks use a dedicated diagnostic material. It is not borrowed
+    // from any source block and cannot be mistaken for an admitted Minecraft texture.
+    const UNRESOLVED_VOXEL_BLOCK_MATERIAL: &str = "__unresolved_voxel_block";
+    if !output.materials.contains_key(UNRESOLVED_VOXEL_BLOCK_MATERIAL) {
+        let material = standard_materials.add(StandardMaterial {
+            base_color: Color::srgb(0.9, 0.0, 0.9),
+            perceptual_roughness: 1.0,
+            ..default()
+        });
+        output.materials.insert(UNRESOLVED_VOXEL_BLOCK_MATERIAL.to_owned(), material);
+    }
+
     // Release source companion handles after their channel data has been converted. The
     // StandardMaterial keeps only the derived GPU inputs; retaining the originals wastes CPU RAM.
     pending.sources.clear();
