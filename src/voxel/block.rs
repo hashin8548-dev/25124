@@ -677,10 +677,47 @@ pub struct BlockStateShapeVariant {
     pub collision: CollisionShape,
     pub selection: SelectionShape,
     pub occlusion: FaceOcclusion,
-    /// Selects per-state collision/render/support geometry such as slab half or double.
-    #[serde(default)]
-    pub state_shape_variants: Vec<BlockStateShapeVariant>,
     pub support_faces: BlockSupportFaces,
+}
+
+impl BlockStateShapeVariant {
+    /// Source-compatible geometry variants for Minecraft's SlabBlock state domain.
+    /// The selector deliberately ignores waterlogged, which does not change slab shape.
+    pub fn minecraft_slab(type_property: &str) -> Result<Vec<Self>, String> {
+        if type_property.is_empty()
+            || type_property.bytes().any(|byte| {
+                !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            })
+        {
+            return Err("slab type property must be a canonical state-property name".to_owned());
+        }
+        let half = |min_y: f32, max_y: f32, face: BlockFace, selector: &str| {
+            let shape = CollisionShape::Boxes {
+                boxes: vec![UnitBox {
+                    min: [0.0, min_y, 0.0],
+                    max: [1.0, max_y, 1.0],
+                }],
+            };
+            Self {
+                when: BTreeMap::from([(type_property.to_owned(), selector.to_owned())]),
+                collision: shape,
+                selection: SelectionShape::SameAsCollision,
+                occlusion: FaceOcclusion { full_faces: BTreeSet::from([face]) },
+                support_faces: BlockSupportFaces { full_faces: BTreeSet::from([face]) },
+            }
+        };
+        Ok(vec![
+            half(0.0, 0.5, BlockFace::Down, "bottom"),
+            half(0.5, 1.0, BlockFace::Up, "top"),
+            Self {
+                when: BTreeMap::from([(type_property.to_owned(), "double".to_owned())]),
+                collision: CollisionShape::FullCube,
+                selection: SelectionShape::SameAsCollision,
+                occlusion: FaceOcclusion::full_cube(),
+                support_faces: BlockSupportFaces::full_cube(),
+            },
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -693,6 +730,9 @@ pub struct BlockCapabilities {
     pub collision: CollisionShape,
     pub selection: SelectionShape,
     pub occlusion: FaceOcclusion,
+    /// Selects per-state collision/render/support geometry such as slab half or double.
+    #[serde(default)]
+    pub state_shape_variants: Vec<BlockStateShapeVariant>,
     /// Source support surfaces. This is deliberately independent of collision and occlusion.
     #[serde(default)]
     pub support_faces: BlockSupportFaces,
