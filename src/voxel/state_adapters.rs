@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    BlockBehaviorCommitResult, BlockRayHit, BlockStateRegistry, NamespacedId, VoxelEditLedger,
+    VoxelBehaviorCommitResult, BlockRayHit, BlockStateRegistry, NamespacedId, VoxelEditLedger,
     VoxelWorldOwner,
 };
 
@@ -63,7 +63,7 @@ impl BooleanStateInteractionAdapter {
         target: &BlockRayHit,
         property: &str,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<BlockBehaviorCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         self.ensure_property(target, property)?;
         owner.toggle_target_boolean_property_with_ledger(target, property, ledger)
     }
@@ -75,7 +75,7 @@ impl BooleanStateInteractionAdapter {
         property: &str,
         value: bool,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<BlockBehaviorCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         self.ensure_property(target, property)?;
         owner.set_target_property_with_ledger(
             target,
@@ -155,7 +155,7 @@ impl WaterloggedBlockAdapter {
         owner: &VoxelWorldOwner,
         target: &BlockRayHit,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<BlockBehaviorCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         self.set_waterlogged(owner, target, true, ledger)
     }
 
@@ -164,7 +164,7 @@ impl WaterloggedBlockAdapter {
         owner: &VoxelWorldOwner,
         target: &BlockRayHit,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<BlockBehaviorCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         self.set_waterlogged(owner, target, false, ledger)
     }
 
@@ -174,7 +174,7 @@ impl WaterloggedBlockAdapter {
         target: &BlockRayHit,
         value: bool,
         ledger: &mut VoxelEditLedger,
-    ) -> Result<BlockBehaviorCommitResult, String> {
+    ) -> Result<VoxelBehaviorCommitResult, String> {
         if !self.supports(&target.state.block_id) {
             return Err(format!(
                 "waterlogged adapter does not index {}",
