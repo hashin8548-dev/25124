@@ -236,18 +236,23 @@ test("compiler groups the same source class and family into one reusable cohort"
   assert.notEqual(axis.implementation_cohort_id, slab.implementation_cohort_id);
 });
 
-test("slab cohorts compile exact bottom, top and double state geometry from source domains", () => {
+test("slab families remain descriptive until source-pinned geometry evidence is available", () => {
   const manifest = compile();
-  const slab = manifest.blocks.find((block) => block.block_id === "minecraft:block_195");
-  assert.equal(slab.state_shape_plan.length, 1);
-  const plan = slab.state_shape_plan[0];
-  assert.equal(plan.runtime_template, "BlockStateShapeVariant::minecraft_slab");
-  assert.deepEqual(plan.selector_values, ["bottom", "double", "top"]);
-  assert.deepEqual(plan.ignored_state_properties, ["waterlogged"]);
-  assert.deepEqual(plan.variants.map((variant) => variant.when.type), ["bottom", "top", "double"]);
-  assert.deepEqual(plan.variants[0].collision.boxes[0], { min: [0, 0, 0], max: [1, 0.5, 1] });
-  assert.deepEqual(plan.variants[1].collision.boxes[0], { min: [0, 0.5, 0], max: [1, 1, 1] });
-  assert.equal(plan.variants[2].collision.kind, "full_cube");
+  const slabs = manifest.blocks.filter((block) =>
+    block.adapter_plan.family_ids.includes("stateful_slab_geometry")
+  );
+  assert.equal(slabs.length, 1);
+  const slab = slabs[0];
+  assert.deepEqual(slab.state_shape_plan, []);
+  assert.deepEqual(
+    slab.state_shape_blockers,
+    ["state-specific geometry requires a verified pinned source behavior/shape artifact; class-family metadata is descriptive only"],
+  );
+  assert.ok(slab.blockers.includes("state shape: state-specific geometry requires a verified pinned source behavior/shape artifact; class-family metadata is descriptive only"));
+  const adapter = slab.adapter_plan.adapters.find((item) => item.family_id === "stateful_slab_geometry");
+  assert.equal(adapter.rust_handler, null);
+  assert.equal(adapter.contract, false);
+  assert.equal(adapter.integration, "verified_source_shape_evidence_and_owner_adapter");
 });
 
 test("candidate overlays add source descriptors and project map roles without changing canonical status", () => {
@@ -279,10 +284,11 @@ test("missing collision, selection and physical data remain explicit blockers", 
   assert.ok(row.blockers.includes("physical profile is missing"));
 });
 
-test("all source family templates have stable Rust-contract metadata", () => {
+test("slab family is not marked as a verified runtime contract", () => {
   assert.equal(ADAPTER_TEMPLATES.axis_oriented_placement[2], true);
-  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[2], true);
-  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[1], "state_shape_variants");
+  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[2], false);
+  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[1], null);
+  assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[3], "verified_source_shape_evidence_and_owner_adapter");
   assert.equal(ADAPTER_TEMPLATES.stateful_stair_geometry[2], false);
 });
 
