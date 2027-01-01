@@ -776,13 +776,29 @@ fn validate_selector_domains(
     Ok(())
 }
 
+fn predicate_key(predicate: &MinecraftSourceModelPredicate) -> String {
+    match predicate {
+        MinecraftSourceModelPredicate::Always => "always".to_owned(),
+        MinecraftSourceModelPredicate::All(required) => required
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(","),
+        MinecraftSourceModelPredicate::Any(alternatives) => format!(
+            "OR({})",
+            alternatives.iter().map(predicate_key).collect::<Vec<_>>().join("|")
+        ),
+    }
+}
+
 fn selector_group_key(selector: &MinecraftSourceBlockstateSelector) -> String {
     match selector {
-        MinecraftSourceBlockstateSelector::Variant { when } => {
-            format!("variant:{}", serde_json::to_string(when).unwrap_or_default())
-        }
+        MinecraftSourceBlockstateSelector::Variant { when } => format!(
+            "variant:{}",
+            when.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(",")
+        ),
         MinecraftSourceBlockstateSelector::Multipart { part_index, when } => {
-            format!("multipart:{part_index}:{}", serde_json::to_string(when).unwrap_or_default())
+            format!("multipart:{part_index}:{}", predicate_key(when))
         }
     }
 }
@@ -809,7 +825,7 @@ fn require_array<'a>(value: &'a Value, label: &str) -> Result<&'a Vec<Value>, St
 fn field<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a Value, String> {
     object.get(name).ok_or_else(|| format!("required field '{name}' is missing"))
 }
-fn require_string(value: &Value, label: &str) -> Result<&str, String> {
+fn require_string<'a>(value: &'a Value, label: &str) -> Result<&'a str, String> {
     value.as_str().filter(|value| !value.is_empty())
         .ok_or_else(|| format!("{label} must be a non-empty string"))
 }
