@@ -7,7 +7,8 @@ use super::{
     BlockBehaviorTrigger, BlockBehaviorWrite, BlockCapabilities, BlockPosition, BlockRayHit,
     BlockStateKey, BlockStateRegistry, BlockSupportRule, CollisionShapeTable, VoxelChunk,
     VoxelChunkEventFeed, VoxelChunkLifecycleKind, VoxelChunkRegion, VoxelCollisionSnapshot,
-    VoxelEditLedger, block_chunk_address, snapshot::fingerprint_registry,
+    VoxelEditLedger, block_chunk_address, resolve_block_placement_state,
+    snapshot::fingerprint_registry,
 };
 
 pub const VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT: usize = 4096;
@@ -554,6 +555,11 @@ impl VoxelWorldOwner {
                 ));
             }
 
+            let placement_face = target.face.ok_or_else(|| {
+                "voxel target has no unambiguous placement face".to_owned()
+            })?;
+            let state = resolve_block_placement_state(&state, placement_face, &next.registry)?;
+
             let previous_state = next
                 .region
                 .get_block_state(destination)
@@ -751,6 +757,11 @@ impl VoxelWorldOwner {
                 source_epoch.edit_ledger_revision, destination_epoch.edit_ledger_revision
             ));
         }
+
+        let placement_face = target.face.ok_or_else(|| {
+            "voxel target has no unambiguous placement face".to_owned()
+        })?;
+        let state = resolve_block_placement_state(&state, placement_face, &destination_epoch.registry)?;
 
         let previous_state = destination_epoch
             .region
@@ -2061,20 +2072,12 @@ mod tests {
         assert_eq!(destination, BlockPosition { x: 128, y: 0, z: 0 });
 
         let selected_state = BlockStateKey::simple("test:pillar").unwrap();
-        let resolved = crate::voxel::resolve_block_placement_state(
-            &selected_state,
-            target.face.unwrap(),
-            destination_before.registry(),
-        )
-        .unwrap();
-        assert_eq!(resolved.property("axis"), Some("x"));
-
         let mut ledger = VoxelEditLedger::default();
         let committed = VoxelWorldOwner::place_target_across_owners_with_ledger(
             &source_owner,
             &destination_owner,
             &target,
-            resolved,
+            selected_state,
             &mut ledger,
             |position, _| position == destination,
         )
