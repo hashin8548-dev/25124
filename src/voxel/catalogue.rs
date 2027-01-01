@@ -728,15 +728,21 @@ fn load_block_catalogue_with_placement(
         if include_placement_fallbacks {
             let air_id = NamespacedId::parse("minecraft:air")?;
             if block_id != air_id && registry.definition(&block_id).is_none() {
-            let source_definition = entry.definition.as_ref().filter(|definition| {
-                definition.capabilities.interactions.placeable
-                    && matches!(
-                        &definition.capabilities.behavior,
-                        BlockBehaviorHandler::Static
-                    )
-                    && entry.material_handle.is_some()
-                    && behavior_registry.registerable_definition(&block_id).is_some()
-            });
+            // Only explicitly LocalOnly mappings may contribute their source-backed definition
+            // to the playable registry. Unresolved/incompatible/unsupported candidates always
+            // use the generic placement fallback, even if they retain partial source descriptors.
+            let source_definition = (entry.status == MappingStatus::LocalOnly)
+                .then_some(entry.definition.as_ref())
+                .flatten()
+                .filter(|definition| {
+                    definition.capabilities.interactions.placeable
+                        && matches!(
+                            &definition.capabilities.behavior,
+                            BlockBehaviorHandler::Static
+                        )
+                        && entry.material_handle.is_some()
+                        && behavior_registry.registerable_definition(&block_id).is_some()
+                });
             if let Some(definition) = source_definition {
                 registry.register(definition.clone())?;
             } else {
@@ -4034,6 +4040,29 @@ mod tests {
                 "{} must be placeable regardless of source mapping status",
                 entry.block_id
             );
+            if !matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly) {
+                assert!(
+                    matches!(
+                        &definition.capabilities.behavior,
+                        BlockBehaviorHandler::Unclassified
+                    ),
+                    "{} must remain behavior-unclassified until source admission",
+                    entry.block_id
+                );
+                assert_eq!(
+                    definition.capabilities.model.geometry,
+                    ModelGeometry::FullCube,
+                    "{} must use generic placement geometry until source admission",
+                    entry.block_id
+                );
+                assert_eq!(
+                    definition.capabilities.model.default_texture.as_ref()
+                        .and_then(|maps| maps.albedo.as_deref()),
+                    Some("builtin://unresolved-voxel-block"),
+                    "{} must use the Dirt-backed generic material sentinel until source admission",
+                    entry.block_id
+                );
+            }
         }
         let granite = NamespacedId::parse("minecraft:granite").unwrap();
         assert!(loaded.registry.definition(&granite).is_some_and(|definition| {
