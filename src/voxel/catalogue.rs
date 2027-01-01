@@ -501,6 +501,26 @@ pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
 ) -> Result<LoadedBlockCatalogue, String> {
+    load_block_catalogue_with_placement(source, context, false)
+}
+
+/// Loads the same canonical source catalogue with an additional placement-only runtime registry.
+///
+/// Source status, provenance, behavior dispositions, and behavior registration remain unchanged.
+/// The extra registry definitions are used only by the playable world so every non-air identity
+/// can be placed while source review and preview-only consumers retain the strict canonical loader.
+pub fn load_placeable_block_catalogue(
+    source: &str,
+    context: CatalogueLoadContext<'_>,
+) -> Result<LoadedBlockCatalogue, String> {
+    load_block_catalogue_with_placement(source, context, true)
+}
+
+fn load_block_catalogue_with_placement(
+    source: &str,
+    context: CatalogueLoadContext<'_>,
+    include_placement_fallbacks: bool,
+) -> Result<LoadedBlockCatalogue, String> {
     let mut document: CatalogueDocument = serde_json::from_str(source)
         .map_err(|error| format!("block catalogue JSON is invalid: {error}"))?;
 
@@ -681,8 +701,12 @@ pub fn load_block_catalogue(
                 registry.register(definition)?;
             }
             MappingStatus::LocalOnly => {
-                // A non-runtime source candidate can still receive a separate placement-only
-                // fallback below; source status and source render/behavior acceptance are unchanged.
+                if entry.definition.is_none() || entry.material_handle.is_none() {
+                    return Err(format!(
+                        "local_only mapping {} must retain its definition and material provenance",
+                        block_id
+                    ));
+                }
             }
             MappingStatus::Unresolved
             | MappingStatus::Incompatible
@@ -698,12 +722,12 @@ pub fn load_block_catalogue(
             }
         }
 
-        // Keep source status and source behavior admission independent from basic block placement.
-        // Preserve a fully described source definition only when it already has an admissible
-        // handler and an owner-authored material. Everything else receives an explicit generic
-        // placement fallback; this does not change its catalogue status or behavior disposition.
-        let air_id = NamespacedId::parse("minecraft:air")?;
-        if block_id != air_id && registry.definition(&block_id).is_none() {
+        // Placement-only definitions are requested by the playable runtime, never by source
+        // inspection or render-preview consumers. Source status and behavior admission remain
+        // independent from basic placement availability.
+        if include_placement_fallbacks {
+            let air_id = NamespacedId::parse("minecraft:air")?;
+            if block_id != air_id && registry.definition(&block_id).is_none() {
             let source_definition = entry.definition.as_ref().filter(|definition| {
                 definition.capabilities.interactions.placeable
                     && matches!(
@@ -724,22 +748,32 @@ pub fn load_block_catalogue(
                 });
                 registry.register_placeable_unclassified(fallback)?;
             }
+            }
         }
         entries.push(entry);
     }
 
-    let air_id = NamespacedId::parse("minecraft:air")?;
-    let expected_placeable = entries.iter().filter(|entry| entry.block_id != air_id.to_string()).count();
-    let registered_placeable = entries.iter().filter(|entry| {
-        entry.block_id != air_id.to_string()
-            && NamespacedId::parse(&entry.block_id).ok()
-                .and_then(|id| registry.definition(&id))
-                .is_some_and(|definition| definition.capabilities.interactions.placeable)
-    }).count();
-    if registered_placeable != expected_placeable {
-        return Err(format!(
-            "voxel placement admission covers {registered_placeable}/{expected_placeable} non-air catalogue identities"
-        ));
+    if include_placement_fallbacks {
+        let air_id = NamespacedId::parse("minecraft:air")?;
+        let expected_placeable = entries
+            .iter()
+            .filter(|entry| entry.block_id != air_id.to_string())
+            .count();
+        let registered_placeable = entries
+            .iter()
+            .filter(|entry| {
+                entry.block_id != air_id.to_string()
+                    && NamespacedId::parse(&entry.block_id)
+                        .ok()
+                        .and_then(|id| registry.definition(&id))
+                        .is_some_and(|definition| definition.capabilities.interactions.placeable)
+            })
+            .count();
+        if registered_placeable != expected_placeable {
+            return Err(format!(
+                "voxel placement admission covers {registered_placeable}/{expected_placeable} non-air catalogue identities"
+            ));
+        }
     }
 
     let present_ids: BTreeSet<_> = statuses.keys().map(ToString::to_string).collect();
@@ -2274,7 +2308,7 @@ mod tests {
                 .replace("canonical_property_count=0", "canonical_property_count=1")
         );
 
-        let loaded = load_block_catalogue(&value.to_string(), context).unwrap();
+        let loaded = load_placeable_block_catalogue(&value.to_string(), context).unwrap();
         let entry = loaded.ordered_entries.iter()
             .find(|entry| entry.block_id == "minecraft:granite")
             .unwrap();
@@ -3902,7 +3936,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let (materials, assets) = project_context();
         let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
-        let loaded = load_block_catalogue(
+        let loaded = load_placeable_block_catalogue(
             &source,
             CatalogueLoadContext {
                 project_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
@@ -4107,7 +4141,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let (materials, assets) = project_context();
         let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
-        let loaded = load_block_catalogue(
+        let loaded = load_placeable_block_catalogue(
             &source,
             CatalogueLoadContext {
                 project_root: root.clone(),
@@ -4274,7 +4308,7 @@ mod tests {
             assets_root: &assets,
         };
         let loaded = load_block_catalogue(&valid_document(), context.clone()).unwrap();
-        assert_eq!(loaded.registry.definitions().count(), 2); // Air plus placement-enabled Granite.
+        assert_eq!(loaded.registry.definitions().count(), 1); // Canonical loader retains only Air for LocalOnly Granite.
         assert_eq!(loaded.behavior_registry.definitions().count(), 1);
         assert!(
             loaded
@@ -4818,7 +4852,7 @@ mod tests {
             "defaults_status":"decoded"
         });
         value["entries"].as_array_mut().unwrap().insert(0, second);
-        let loaded = load_block_catalogue(&value.to_string(), context.clone()).unwrap();
+        let loaded = load_placeable_block_catalogue(&value.to_string(), context.clone()).unwrap();
         let ids = loaded
             .ordered_entries
             .iter()

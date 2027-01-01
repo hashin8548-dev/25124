@@ -2707,7 +2707,7 @@ fn load_voxel_block_catalogue(
         project_materials: &config.blocks,
         assets_root: &config.paths.assets_dir,
     };
-    match crate::voxel::load_block_catalogue(&source, context) {
+    match crate::voxel::load_placeable_block_catalogue(&source, context) {
         Ok(catalogue) => {
             let mut counts = [0_usize; 5];
             for entry in &catalogue.ordered_entries {
