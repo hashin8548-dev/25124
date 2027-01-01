@@ -171,6 +171,36 @@ function buildVanillaBehavior(record, entry) {
   const handlers = [];
   let support = { kind: "none" };
   const states = entry.canonical_state?.properties ?? {};
+  const axisValues = uniqueSorted(states.axis?.allowed_values ?? []);
+  const lifecycleMethods = uniqueSorted(
+    record.behavior.lifecycle_method_overrides.map((method) => method.named_method_name),
+  );
+  const sourceInterfaces = record.behavior.source_interface_capability_families ?? [];
+  const sourceHandlers = record.behavior.handler_families ?? [];
+  const axisPlacementIsComplete = families.length === 1
+    && families[0] === "axis_oriented_placement"
+    && JSON.stringify(axisValues) === JSON.stringify(["x", "y", "z"])
+    && sourceInterfaces.length === 0
+    && sourceHandlers.every((family) => family === "placement_and_support")
+    && sourceHandlers.includes("placement_and_support")
+    && JSON.stringify(lifecycleMethods) === JSON.stringify(["getPlacementState"])
+    && record.behavior.unmapped_method_candidates.length === 0;
+  if (axisPlacementIsComplete) {
+    return {
+      behavior: {
+        kind: "axis_oriented_placement",
+        axis_property: "axis",
+        allowed_axes: axisValues,
+      },
+      support: { kind: "none" },
+      persistence: {
+        persist_pending_ticks: false,
+        behavior_payload_version: null,
+        random_tick_policy: "none",
+        scheduled_tick_policy: { kind: "none" },
+      },
+    };
+  }
 
   if (families.includes("axis_oriented_placement")) {
     const axes = states.axis?.allowed_values ?? [];
