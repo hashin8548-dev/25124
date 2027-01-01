@@ -11,7 +11,7 @@ use crate::{
     voxel::{
         BehaviorDisposition, BlockBehaviorDefinition, BlockBehaviorHandler, BlockBehaviorRegistry,
         BlockLightProperties, BlockMiningProperties, BlockStateDefinition, BlockStateRegistry,
-        BlockStateShapeVariant, BlockSupportRule, CollisionShape, CollisionShapeTable,
+        BlockSupportRule, CollisionShape, CollisionShapeTable,
         FaceTextureMaps, ModelGeometry,
         NamespacedId, RenderClass, StatePropertyDefinition,
     },
