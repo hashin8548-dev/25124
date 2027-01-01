@@ -1040,6 +1040,18 @@ mod tests {
         assert!(fence_applications.iter().any(|app| {
             app.model_id == NamespacedId::parse("minecraft:block/oak_fence_side").unwrap()
         }));
+        let resolved_fence = library.resolve_applications(
+            &fence,
+            &fence_state,
+            BlockPosition { x: 11, y: 64, z: -7 },
+        ).unwrap();
+        assert_eq!(resolved_fence.len(), 2);
+        assert!(resolved_fence.iter().any(|app| {
+            app.model_id == NamespacedId::parse("minecraft:block/oak_fence_post").unwrap()
+        }));
+        assert!(resolved_fence.iter().any(|app| {
+            app.model_id == NamespacedId::parse("minecraft:block/oak_fence_side").unwrap()
+        }));
 
         let scaffolding = NamespacedId::parse("minecraft:block/scaffolding_unstable").unwrap();
         let scaffolding_pin = library.model_pin(&scaffolding).unwrap();
