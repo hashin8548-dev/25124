@@ -2435,13 +2435,13 @@ fn resolve_model_owner_pbr_material_key(
     }
 }
 
-/// Resolve a pinned vanilla model texture to a project-owned PBR material by exact asset path.
-/// This is deliberately global: shared vanilla textures may legitimately be backed by one
-/// owner-authored project material. A path that is absent or maps to multiple owner slots blocks.
-fn resolve_source_preview_owner_pbr_material_key(
+/// Resolve a pinned vanilla model texture to an optional project-owned PBR material by
+/// exact asset path. Shared vanilla textures may legitimately map to one owner material.
+/// Genuine absence is distinct from ambiguity: only absence may use the existing Dirt fallback.
+fn try_resolve_source_preview_owner_pbr_material_key(
     texture_id: &NamespacedId,
     config: &RuntimeConfig,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     if texture_id.namespace() != "minecraft" {
         return Err(format!(
             "source texture '{texture_id}' is outside the pinned Minecraft owner-art namespace"
@@ -2471,15 +2471,27 @@ fn resolve_source_preview_owner_pbr_material_key(
     matches.sort();
     matches.dedup();
     match matches.as_slice() {
-        [owner_key] => Ok(owner_key.clone()),
-        [] => Err(format!(
-            "no configured project PBR albedo has the exact source asset path '{asset_path}'"
-        )),
+        [owner_key] => Ok(Some(owner_key.clone())),
+        [] => Ok(None),
         _ => Err(format!(
             "source asset path '{asset_path}' has ambiguous owner PBR bindings: {}",
             matches.join(", ")
         )),
     }
+}
+
+/// Strict preview resolver: unlike unresolved render-only fallback, preview admission requires
+/// an exact owner PBR binding for every source texture.
+fn resolve_source_preview_owner_pbr_material_key(
+    texture_id: &NamespacedId,
+    config: &RuntimeConfig,
+) -> Result<String, String> {
+    try_resolve_source_preview_owner_pbr_material_key(texture_id, config)?.ok_or_else(|| {
+        format!(
+            "no configured project PBR albedo has the exact source asset path 'textures/{}.png'",
+            texture_id.path()
+        )
+    })
 }
 
 fn custom_model_alpha_contract(
@@ -3766,7 +3778,9 @@ fn resolve_voxel_material_key(
 #[cfg(test)]
 mod voxel_material_resolver_tests {
     use super::{
-        resolve_source_preview_owner_pbr_material_key, resolve_voxel_material_key,
+        resolve_source_preview_owner_pbr_material_key,
+        try_resolve_source_preview_owner_pbr_material_key,
+        resolve_voxel_material_key,
     };
     use crate::{
         config::RuntimeConfig,
@@ -3789,6 +3803,15 @@ mod voxel_material_resolver_tests {
     #[test]
     fn source_preview_material_mapping_uses_exact_project_asset_paths_and_face_slots() {
         let config = project_runtime_config();
+        assert_eq!(
+            try_resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/dirt").unwrap(),
+                &config,
+            )
+            .unwrap(),
+            Some("dirt".to_owned()),
+            "exact configured owner assets reuse the existing Dirt PBR material key"
+        );
         assert_eq!(
             resolve_source_preview_owner_pbr_material_key(
                 &NamespacedId::parse("minecraft:block/dirt").unwrap(),
@@ -3818,6 +3841,15 @@ mod voxel_material_resolver_tests {
     #[test]
     fn source_preview_material_mapping_rejects_missing_non_minecraft_and_ambiguous_paths() {
         let mut config = project_runtime_config();
+        assert_eq!(
+            try_resolve_source_preview_owner_pbr_material_key(
+                &NamespacedId::parse("minecraft:block/not_a_project_texture").unwrap(),
+                &config,
+            )
+            .unwrap(),
+            None,
+            "only a truly unmapped source path may enter the existing Dirt sentinel fallback"
+        );
         assert!(
             resolve_source_preview_owner_pbr_material_key(
                 &NamespacedId::parse("minecraft:block/not_a_project_texture").unwrap(),
@@ -4055,7 +4087,7 @@ fn build_voxel_region_output(
             model_assets,
             &source_models.library,
             &source_models.adapter,
-            |texture_id| resolve_source_preview_owner_pbr_material_key(texture_id, config),
+            |texture_id| try_resolve_source_preview_owner_pbr_material_key(texture_id, config),
             |state, face, maps| resolve_voxel_material_key(state, face, maps, config),
         )?
     } else {
