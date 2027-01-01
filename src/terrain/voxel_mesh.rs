@@ -777,6 +777,22 @@ pub(super) fn build_catalogue_source_block_meshes(
     let descriptor = adapter.descriptor(&state.block_id).ok_or_else(|| {
         format!("'{}' is outside the source model geometry index", state.block_id)
     })?;
+    if !descriptor.closure_complete {
+        return Err(format!(
+            "source geometry for '{}' is blocked: {}",
+            state.block_id,
+            descriptor.blockers.join("; ")
+        ));
+    }
+    let blockstate = library.blockstate(&descriptor.block_id).ok_or_else(|| {
+        format!("pinned source model library lost blockstate '{}'", descriptor.block_id)
+    })?;
+    if blockstate.sha256 != descriptor.blockstate_sha256 {
+        return Err(format!(
+            "source blockstate '{}' changed after geometry adapter construction",
+            descriptor.block_id
+        ));
+    }
     let properties = descriptor.resolve_properties(state)?;
     build_minecraft_source_preview_meshes(
         library,
