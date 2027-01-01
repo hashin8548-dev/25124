@@ -248,6 +248,11 @@ pub fn candidate_render_acceptance_expectation(
         ));
     }
 
+    // Establish the requested candidate's exact descriptor before profile selection. This
+    // keeps shared validation independent of which audited renderer profiles are registered.
+    let candidate_entry =
+        load_candidate_render_descriptor(project_root, catalogue_source, &parsed_id)?;
+
     let mut matching_profiles = AUDITED_CANDIDATE_RENDER_PROFILES
         .iter()
         .filter(|profile| profile.candidate_block_id == candidate_block_id);
@@ -264,9 +269,121 @@ pub fn candidate_render_acceptance_expectation(
 
     match profile.kind {
         CandidateRenderProfileKind::Granite => {
-            granite_profile_render_acceptance_expectation(project_root, assets_root, catalogue_source)
+            granite_profile_render_acceptance_expectation(
+                project_root,
+                assets_root,
+                catalogue_source,
+                &candidate_entry,
+            )
         }
     }
+}
+
+/// Load and validate the exact candidate row shared by every render profile.
+///
+/// This performs no profile inference. It only proves that the live catalogue contains one
+/// canonical row whose typed runtime definition and material descriptor agree with the request.
+fn load_candidate_render_descriptor(
+    project_root: &std::path::Path,
+    catalogue_source: &[u8],
+    candidate_block_id: &super::NamespacedId,
+) -> Result<serde_json::Value, String> {
+    let live_catalogue_path =
+        resolve_safe_relative_artifact(project_root, "data/voxel_block_catalogue.json")?;
+    let live_catalogue_source = std::fs::read(&live_catalogue_path)
+        .map_err(|error| format!("could not read the live voxel block catalogue: {error}"))?;
+    if live_catalogue_source.as_slice() != catalogue_source {
+        return Err(
+            "supplied voxel catalogue bytes differ from data/voxel_block_catalogue.json".to_owned(),
+        );
+    }
+
+    let catalogue: serde_json::Value = serde_json::from_slice(catalogue_source)
+        .map_err(|error| format!("voxel block catalogue is invalid for render acceptance: {error}"))?;
+    if catalogue
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(crate::voxel::VOXEL_BLOCK_CATALOGUE_SCHEMA_VERSION))
+    {
+        return Err(
+            "render acceptance requires the current typed voxel catalogue schema".to_owned(),
+        );
+    }
+    let entries = catalogue
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "voxel block catalogue has no entries array".to_owned())?;
+    let requested_id = candidate_block_id.to_string();
+    let mut matches = entries.iter().filter(|entry| {
+        entry.get("block_id").and_then(serde_json::Value::as_str)
+            == Some(requested_id.as_str())
+    });
+    let entry = matches.next().ok_or_else(|| {
+        format!("voxel block catalogue has no candidate '{requested_id}'")
+    })?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "voxel block catalogue contains duplicate candidate '{requested_id}'"
+        ));
+    }
+
+    for field in [
+        "block_id",
+        "canonical_source",
+        "definition",
+        "canonical_state",
+        "material_handle",
+    ] {
+        if entry.get(field).is_none() {
+            return Err(format!(
+                "candidate '{requested_id}' is missing descriptor field '{field}'"
+            ));
+        }
+    }
+    if entry.get("canonical_source").and_then(serde_json::Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(format!(
+            "candidate '{requested_id}' has no canonical source descriptor"
+        ));
+    }
+    if entry.get("material_handle").and_then(serde_json::Value::as_str)
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(format!(
+            "candidate '{requested_id}' has no project material handle"
+        ));
+    }
+    if entry
+        .get("canonical_state")
+        .and_then(serde_json::Value::as_object)
+        .is_none()
+    {
+        return Err(format!(
+            "candidate '{requested_id}' has no canonical state descriptor"
+        ));
+    }
+    let definition = entry
+        .get("definition")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("candidate '{requested_id}' has no runtime block-state definition"))?;
+    let definition_block_id: super::NamespacedId = serde_json::from_value(
+        definition
+            .get("block_id")
+            .cloned()
+            .ok_or_else(|| format!("candidate '{requested_id}' definition has no block_id"))?,
+    )
+    .map_err(|error| {
+        format!("candidate '{requested_id}' definition block_id is invalid: {error}")
+    })?;
+    if &definition_block_id != candidate_block_id {
+        return Err(format!(
+            "candidate '{requested_id}' definition identity '{}' does not match its catalogue row",
+            definition_block_id
+        ));
+    }
+
+    Ok(entry.clone())
 }
 
 /// Compatibility entry point retained for existing Granite receipt producers/consumers.
@@ -290,6 +407,7 @@ fn granite_profile_render_acceptance_expectation(
     project_root: &std::path::Path,
     assets_root: &std::path::Path,
     catalogue_source: &[u8],
+    granite_entry: &serde_json::Value,
 ) -> Result<VoxelRenderAcceptanceExpectation, String> {
     use std::{
         collections::{BTreeMap, BTreeSet},
@@ -321,37 +439,8 @@ fn granite_profile_render_acceptance_expectation(
             "render acceptance requires the current typed voxel catalogue schema".to_owned(),
         );
     }
-    let entries = catalogue
-        .get("entries")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "voxel block catalogue has no entries array".to_owned())?;
-    let mut granite_entries = entries.iter().filter(|entry| {
-        entry.get("block_id").and_then(serde_json::Value::as_str) == Some("minecraft:granite")
-    });
-    let granite_entry = granite_entries
-        .next()
-        .ok_or_else(|| "voxel block catalogue has no minecraft:granite candidate".to_owned())?;
-    if granite_entries.next().is_some() {
-        return Err(
-            "voxel block catalogue contains duplicate minecraft:granite candidates".to_owned(),
-        );
-    }
-    // The source-pack fields are Option<Value> in CatalogueEntry. Missing JSON
-    // members deserialize to None, so canonicalize omitted and explicit-null values alike
-    // when fingerprinting this vanilla-only Granite candidate.
-    for field in [
-        "block_id",
-        "canonical_source",
-        "definition",
-        "canonical_state",
-        "material_handle",
-    ] {
-        if granite_entry.get(field).is_none() {
-            return Err(format!(
-                "Granite candidate is missing descriptor field '{field}'"
-            ));
-        }
-    }
+    // Candidate identity, uniqueness and descriptor shape were validated by the
+    // shared candidate-first preflight before this profile was selected.
     let canonical_state = granite_entry
         .get("canonical_state")
         .and_then(serde_json::Value::as_object)
@@ -2356,6 +2445,17 @@ mod tests {
         use std::fs;
 
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        let mut catalogue: serde_json::Value =
+            serde_json::from_slice(&catalogue_source).unwrap();
+        let mut coarse_dirt_row = catalogue["entries"][0].clone();
+        coarse_dirt_row["block_id"] = serde_json::json!("minecraft:coarse_dirt");
+        coarse_dirt_row["definition"]["block_id"] =
+            serde_json::json!({"namespace": "minecraft", "path": "coarse_dirt"});
+        coarse_dirt_row["material_handle"] = serde_json::json!("coarse_dirt");
+        catalogue["entries"].as_array_mut().unwrap().push(coarse_dirt_row);
+        let catalogue_source = serde_json::to_vec(&catalogue).unwrap();
+        fs::write(root.join("data/voxel_block_catalogue.json"), &catalogue_source).unwrap();
+
         let coarse_dirt = candidate_render_acceptance_expectation(
             &root,
             &assets_root,
@@ -2381,6 +2481,18 @@ mod tests {
             "minecraft:../granite",
         )
         .is_err());
+
+        let mismatched_bytes = [catalogue_source.as_slice(), b" "].concat();
+        assert!(
+            candidate_render_acceptance_expectation(
+                &root,
+                &assets_root,
+                &mismatched_bytes,
+                "minecraft:granite",
+            )
+            .unwrap_err()
+            .contains("supplied voxel catalogue bytes differ")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2452,6 +2564,41 @@ mod tests {
             .unwrap_err()
             .contains("duplicate minecraft:granite")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_expectation_rejects_non_null_source_pack_override_and_state() {
+        use std::fs;
+
+        let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
+        for (field, value) in [
+            (
+                "source_pack_override",
+                serde_json::json!({"source": "owner-pack", "resource": "test:block/granite"}),
+            ),
+            (
+                "source_pack_state",
+                serde_json::json!({"properties": {"axis": "x"}}),
+            ),
+        ] {
+            let mut catalogue: serde_json::Value =
+                serde_json::from_slice(&catalogue_source).unwrap();
+            catalogue["entries"][0][field] = value;
+            let changed = serde_json::to_vec(&catalogue).unwrap();
+            fs::write(root.join("data/voxel_block_catalogue.json"), &changed).unwrap();
+            assert!(
+                candidate_render_acceptance_expectation(
+                    &root,
+                    &assets_root,
+                    &changed,
+                    "minecraft:granite",
+                )
+                .unwrap_err()
+                .contains("expects the vanilla model"),
+                "non-null {field} must block the Granite-only profile"
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
