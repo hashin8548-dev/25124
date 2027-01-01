@@ -196,6 +196,10 @@ jobs:
 
       - name: Compile all test targets
         run: cargo check --locked --tests --profile ci --jobs 2
+      - name: Test source-gated state-shape variants and catalogue loading
+        run: |
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox state_shape_variants
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox source_family_metadata_does_not_inject_unverified_state_geometry
       - name: Execute RGBA16 compiled texture pipeline regression
         run: cargo test --locked --profile ci --jobs 2 --bin compile_terrain_textures compiled_pbr_path_accepts_rgba16_source_maps_and_emits_complete_cacheable_set
 
