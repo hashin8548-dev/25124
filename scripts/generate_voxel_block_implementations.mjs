@@ -411,6 +411,15 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
+  const isExplicitlyVerified = (value) => typeof value === "string" &&
+    /\\bverified\\b/i.test(value) &&
+    !/\\b(?:not|unresolved|unavailable|missing|pending)\\b/i.test(value);
+  const collisionSelectionVerified = isExplicitlyVerified(
+    effective.target_semantics?.collision_selection_status,
+  );
+  const physicalProfileVerified = isExplicitlyVerified(
+    effective.target_semantics?.physical_properties_status,
+  );
   const blockers = new Set();
   if (entry.status !== "available" && entry.status !== "local_only") blockers.add("canonical status: " + entry.status);
   if (!definition) blockers.add("runtime BlockStateDefinition is missing");
@@ -426,8 +435,17 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   } else if (behavior.wrapper.disposition === "unclassified") blockers.add("behavior is unclassified");
   else if (behavior.wrapper.disposition === "unsupported") blockers.add("behavior is unsupported");
   if (!capabilities?.collision) blockers.add("collision geometry is missing");
+  else if (!collisionSelectionVerified) {
+    blockers.add("collision geometry is present but its exact source collision evidence is unresolved");
+  }
   if (!capabilities?.selection) blockers.add("selection geometry is missing");
+  else if (!collisionSelectionVerified) {
+    blockers.add("selection geometry is present but its exact source selection evidence is unresolved");
+  }
   if (!capabilities?.physical) blockers.add("physical profile is missing");
+  else if (!physicalProfileVerified) {
+    blockers.add("physical profile is present but its source/owner provenance is unresolved");
+  }
   if (behavior.source.classification === "dynamic" && plan.adapters.some((item) => !item.contract)) {
     blockers.add("one or more source families require a Rust runtime adapter");
   }
@@ -443,9 +461,9 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
     model_closure: closure?.closure_status ?? (partition === "minecraft_vanilla" ? "missing" : "not_applicable"),
     descriptor: definition ? "present" : "missing",
     material: material.configured ? "present" : "missing",
-    collision: capabilities?.collision ? "present" : "missing",
-    selection: capabilities?.selection ? "present" : "missing",
-    physical: capabilities?.physical ? "present" : "missing",
+    collision: !capabilities?.collision ? "missing" : collisionSelectionVerified ? "verified" : "unverified",
+    selection: !capabilities?.selection ? "missing" : collisionSelectionVerified ? "verified" : "unverified",
+    physical: !capabilities?.physical ? "missing" : physicalProfileVerified ? "verified" : "unverified",
     runtime_behavior: behavior.wrapper.disposition,
     ready_for_runtime_admission: blockers.size === 0,
   };

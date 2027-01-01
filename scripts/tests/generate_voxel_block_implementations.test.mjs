@@ -263,7 +263,29 @@ test("candidate overlays add source descriptors and project map roles without ch
   assert.equal(row.source_descriptor.present, true);
   assert.equal(row.material_source.configured, true);
   assert.deepEqual(row.material_source.roles_by_face_group[0].roles, ["albedo", "normal", "specular"]);
+  assert.equal(row.readiness.collision, "unverified");
+  assert.equal(row.readiness.selection, "unverified");
+  assert.equal(row.readiness.physical, "unverified");
+  assert.ok(row.blockers.includes("collision geometry is present but its exact source collision evidence is unresolved"));
+  assert.ok(row.blockers.includes("selection geometry is present but its exact source selection evidence is unresolved"));
+  assert.ok(row.blockers.includes("physical profile is present but its source/owner provenance is unresolved"));
   assert.equal(row.readiness.ready_for_runtime_admission, false);
+});
+
+test("only explicit verification evidence advances shape and physical readiness", () => {
+  const f = fixture();
+  f.catalogue.entries[0].target_semantics.collision_selection_status =
+    "full_cube_outline_and_collision_verified_selection_same_as_collision";
+  f.catalogue.entries[0].target_semantics.physical_properties_status =
+    "owner_authored_project_physical_profile_verified";
+  const manifest = compile(f);
+  const row = manifest.blocks.find((block) => block.block_id === "minecraft:block_000");
+  assert.equal(row.readiness.collision, "verified");
+  assert.equal(row.readiness.selection, "verified");
+  assert.equal(row.readiness.physical, "verified");
+  assert.ok(!row.blockers.some((item) => item.includes("exact source collision evidence")));
+  assert.ok(!row.blockers.some((item) => item.includes("exact source selection evidence")));
+  assert.ok(!row.blockers.some((item) => item.includes("source/owner provenance")));
 });
 
 test("static families compile to the shared static adapter and Big Globe stays unresolved", () => {
