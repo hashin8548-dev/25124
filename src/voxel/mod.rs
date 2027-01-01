@@ -113,7 +113,7 @@ pub use minecraft_model_library::{
     MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_FORMAT,
     MINECRAFT_BLOCK_IMPLEMENTATION_MANIFEST_VERSION, MINECRAFT_MODEL_LIBRARY_SCHEMA,
     MinecraftBlockModelLibrary, MinecraftSourceBlockModelApplication,
-    MinecraftSourceBlockstate, MinecraftSourceBlockstateSelector,
+    MinecraftSourceBlockstate, MinecraftSourceBlockstateSelector, MinecraftSourceResolvedModel,
     MinecraftSourceModelPin, MinecraftSourceModelPredicate, MinecraftSourceTexturePin,
 };
 pub use mining::{VoxelMiningSession, VoxelMiningTargetKey};
