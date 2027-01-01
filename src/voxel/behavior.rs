@@ -2676,7 +2676,7 @@ mod tests {
                     if x == 0 && y == 0 && z == 0 {
                         continue;
                     }
-                    let water = x.abs().max(i64::from(y)).max(z.abs()) <= 3;
+                    let water = x.abs().max(i64::from(y).abs()).max(z.abs()) <= 3;
                     add_sponge_sample(&mut dense, BlockPosition { x, y, z }, water);
                 }
             }
