@@ -3008,11 +3008,11 @@ struct TerrainStreamingSystemParams<'w, 's> {
     voxel_store: ResMut<'w, VoxelChunkReadStore>,
     commands: Commands<'w, 's>,
     meshes: ResMut<'w, Assets<Mesh>>,
-    roots: Query<'w, 's, (Entity, &'static TerrainChunkRoot)>,
 }
 
 fn stream_terrain_chunks(
     params: TerrainStreamingSystemParams,
+    roots: Query<(Entity, &TerrainChunkRoot)>,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
     let TerrainStreamingSystemParams {
@@ -3034,7 +3034,6 @@ fn stream_terrain_chunks(
         mut voxel_store,
         mut commands,
         mut meshes,
-        roots,
     } = params;
     let _performance_timer = performance_timer.start("terrain.stream_terrain_chunks");
     if *mode.get() != AppMode::Simulation || state.world_revision_exhausted || !model_assets.ready {
@@ -4729,31 +4728,12 @@ fn sync_voxel_chunk_read_views(
 /// Each task is bounded to one 16×16 source chunk and carries the complete product identity
 /// from one immutable owner/halo snapshot. The stale render may remain as a visual fallback,
 /// but outdated collision is invalidated and target/spawn readiness remain gated on failure.
-#[derive(SystemParam)]
-struct VoxelRegionRebuildSystemParams<'w, 's> {
-    mode: Res<'w, State<AppMode>>,
-    config: Res<'w, RuntimeConfig>,
-    grid: Res<'w, GridSpec>,
-    origin: Res<'w, WorldOrigin>,
-    camera: Query<'w, 's, &'static Transform, With<FreeFlyCamera>>,
-    block_materials: Res<'w, BlockMaterials>,
-    model_assets: Res<'w, MinecraftModelAssetRuntime>,
-    source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
-    owner_runtime: Res<'w, TerrainVoxelOwnerRuntime>,
-    state: ResMut<'w, TerrainStreamingState>,
-    products: ResMut<'w, VoxelChunkProductRegistry>,
-    store: ResMut<'w, VoxelChunkReadStore>,
-    events: ResMut<'w, VoxelChunkEventFeed>,
-    commands: Commands<'w, 's>,
-    meshes: ResMut<'w, Assets<Mesh>>,
-}
-
 fn rebuild_voxel_region_snapshots(
-    params: VoxelRegionRebuildSystemParams,
+    params: TerrainStreamingSystemParams,
     mut roots: Query<(Entity, &mut TerrainChunkRoot)>,
     mut performance_timer: crate::performance::SystemTimer<'_, '_>,
 ) {
-    let VoxelRegionRebuildSystemParams {
+    let TerrainStreamingSystemParams {
         mode,
         config,
         grid,
@@ -4763,12 +4743,13 @@ fn rebuild_voxel_region_snapshots(
         model_assets,
         source_model_assets,
         owner_runtime,
-        mut state,
-        mut products,
-        mut store,
-        mut events,
-        mut commands,
-        mut meshes,
+        state: mut state,
+        product_registry: mut products,
+        voxel_store: mut store,
+        voxel_events: mut events,
+        commands: mut commands,
+        meshes: mut meshes,
+        ..
     } = params;
 
     let _performance_timer = performance_timer.start("terrain.rebuild_voxel_source_chunks");
