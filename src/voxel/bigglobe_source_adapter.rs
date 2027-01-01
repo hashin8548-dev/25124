@@ -58,7 +58,7 @@ impl BigGlobeSourceIdentityDescriptor {
         self.behavior_review_status == "verified"
     }
 
-    pub fn is_runtime_ready(&self) -> bool {
+    pub fn has_no_known_blockers(&self) -> bool {
         self.blockers.is_empty()
     }
 }
@@ -71,7 +71,7 @@ pub struct BigGlobeSourceAdapterCoverage {
     pub missing_blockstate_assets: usize,
     pub complete_state_contracts: usize,
     pub reviewed_behavior_contracts: usize,
-    pub runtime_ready: usize,
+    pub descriptors_without_known_blockers: usize,
 }
 
 /// Source-backed descriptor inventory for the separate Big Globe namespace.
@@ -304,7 +304,7 @@ impl BigGlobeSourceAdapter {
             coverage.complete_state_contracts += descriptor.has_complete_state_contract() as usize;
             coverage.reviewed_behavior_contracts +=
                 descriptor.has_reviewed_behavior_contract() as usize;
-            coverage.runtime_ready += descriptor.is_runtime_ready() as usize;
+            coverage.descriptors_without_known_blockers += descriptor.has_no_known_blockers() as usize;
         }
         coverage
     }

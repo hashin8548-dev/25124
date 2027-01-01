@@ -91,7 +91,7 @@ impl StaticBlockRuntimeDescriptor {
         matches!(&self.model_source, StaticBlockModelSourceStatus::IndexedComplete { .. })
     }
 
-    pub fn is_runtime_ready(&self) -> bool {
+    pub fn has_no_known_blockers(&self) -> bool {
         self.blockers.is_empty()
     }
 }
@@ -106,7 +106,7 @@ pub struct StaticBlockAdapterCoverage {
     pub collision_descriptors: usize,
     pub selection_descriptors: usize,
     pub physical_descriptors: usize,
-    pub runtime_ready: usize,
+    pub descriptors_without_known_blockers: usize,
 }
 
 /// Data-driven adapter for the complete static source-class cohort. It leaves catalogue
@@ -271,7 +271,7 @@ impl StaticBlockAdapter {
             coverage.collision_descriptors += descriptor.collision.is_some() as usize;
             coverage.selection_descriptors += descriptor.selection.is_some() as usize;
             coverage.physical_descriptors += descriptor.physical.is_some() as usize;
-            coverage.runtime_ready += descriptor.is_runtime_ready() as usize;
+            coverage.descriptors_without_known_blockers += descriptor.has_no_known_blockers() as usize;
         }
         coverage
     }

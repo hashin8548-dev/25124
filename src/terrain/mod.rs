@@ -2794,14 +2794,14 @@ fn load_minecraft_source_blockstates(
         Ok(adapter) => {
             let coverage = adapter.coverage();
             info!(
-                "[VOXEL BIG GLOBE SOURCE ADAPTER] identities={}, verified_registry_bindings={}, blockstate_assets={}, missing_assets={}, complete_state_contracts={}, reviewed_behavior_contracts={}, runtime_ready={}; admission_effect=none",
+                "[VOXEL BIG GLOBE SOURCE ADAPTER] identities={}, verified_registry_bindings={}, blockstate_assets={}, missing_assets={}, complete_state_contracts={}, reviewed_behavior_contracts={}, descriptors_without_known_blockers={}; admission_effect=none",
                 coverage.identities,
                 coverage.verified_registry_bindings,
                 coverage.blockstate_asset_pins,
                 coverage.missing_blockstate_assets,
                 coverage.complete_state_contracts,
                 coverage.reviewed_behavior_contracts,
-                coverage.runtime_ready,
+                coverage.descriptors_without_known_blockers,
             );
             runtime.bigglobe_source_adapter = Some(Arc::new(adapter));
         }
@@ -2840,7 +2840,7 @@ fn load_minecraft_source_blockstates(
         Ok(adapter) => {
             let coverage = adapter.coverage();
             info!(
-                "[VOXEL STATIC BLOCK ADAPTER] identities={}, indexed_models={}, complete_models={}, owner_materials={}, collision={}, selection={}, physical={}, runtime_ready={}; admission_effect=none",
+                "[VOXEL STATIC BLOCK ADAPTER] identities={}, indexed_models={}, complete_models={}, owner_materials={}, collision={}, selection={}, physical={}, descriptors_without_known_blockers={}; admission_effect=none",
                 coverage.identities,
                 coverage.indexed_model_sources,
                 coverage.complete_model_sources,
@@ -2848,7 +2848,7 @@ fn load_minecraft_source_blockstates(
                 coverage.collision_descriptors,
                 coverage.selection_descriptors,
                 coverage.physical_descriptors,
-                coverage.runtime_ready,
+                coverage.descriptors_without_known_blockers,
             );
             runtime.static_adapter = Some(Arc::new(adapter));
         }
