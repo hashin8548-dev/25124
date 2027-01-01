@@ -2325,6 +2325,8 @@ mod tests {
 
     #[test]
     fn candidate_expectation_granite_matches_the_legacy_compatibility_api() {
+        use std::fs;
+
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
         let generic = candidate_render_acceptance_expectation(
             &root,
@@ -2341,6 +2343,8 @@ mod tests {
 
     #[test]
     fn candidate_expectation_rejects_unprofiled_coarse_dirt_and_noncanonical_ids() {
+        use std::fs;
+
         let (root, assets_root, catalogue_source) = write_granite_expectation_fixture();
         let coarse_dirt = candidate_render_acceptance_expectation(
             &root,
