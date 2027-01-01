@@ -231,7 +231,8 @@ test("compiler groups the same source class and family into one reusable cohort"
   assert.equal(axis.adapter_plan.adapters[0].rust_handler, "axis_oriented_placement");
   assert.equal(axis.adapter_plan.adapters[0].contract, true);
   assert.equal(slab.adapter_plan.adapters[0].template, "stateful_slab_geometry");
-  assert.equal(slab.adapter_plan.adapters[0].rust_handler, "state_shape_variants");
+  assert.equal(slab.adapter_plan.adapters[0].rust_handler, null);
+  assert.equal(slab.adapter_plan.adapters[0].contract, false);
   assert.equal(slab.adapter_plan.adapters[0].contract, true);
   assert.notEqual(axis.implementation_cohort_id, slab.implementation_cohort_id);
 });
