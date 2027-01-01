@@ -1440,6 +1440,10 @@ struct MinecraftModelAssetRuntime {
 struct MinecraftBlockStateAssetRuntime {
     loaded: bool,
     catalog: Option<Arc<MinecraftBlockStateAssetCatalog>>,
+    /// Source-only 1.19.2 blockstate/model AST library compiled from the pinned client closure.
+    /// This never registers blocks or assigns source textures as project materials.
+    model_library: Option<Arc<crate::voxel::MinecraftBlockModelLibrary>>,
+    model_library_error: Option<String>,
     error: Option<String>,
 }
 
@@ -2631,6 +2635,69 @@ fn load_minecraft_source_blockstates(
         return;
     }
     runtime.loaded = true;
+
+    // The deterministic compiler artifact is generated from the exact pinned client JAR by
+    // the validation/build pipeline. Load it only from the active project root; reject links,
+    // non-regular files and path escapes before parsing the 1,728 model / 829 texture AST.
+    let model_manifest_path = config.paths.project_root.join(
+        "target/voxel-catalogue-reference/voxel_block_implementation_manifest.json",
+    );
+    match std::fs::symlink_metadata(&model_manifest_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            let message = format!(
+                "generated Minecraft block implementation manifest '{}' must be a regular non-symlink file",
+                model_manifest_path.display()
+            );
+            warn!("{message}; full source model library is unavailable");
+            runtime.model_library_error = Some(message);
+        }
+        Ok(_) => {
+            let load_result = (|| {
+                let canonical_root = std::fs::canonicalize(&config.paths.project_root)
+                    .map_err(|error| format!("could not canonicalize project root: {error}"))?;
+                let canonical_manifest = std::fs::canonicalize(&model_manifest_path)
+                    .map_err(|error| format!("could not canonicalize generated manifest: {error}"))?;
+                if !canonical_manifest.starts_with(&canonical_root) {
+                    return Err("generated Minecraft model manifest escapes the active project root".to_owned());
+                }
+                crate::voxel::MinecraftBlockModelLibrary::load_implementation_manifest(
+                    &canonical_manifest,
+                )
+            })();
+            match load_result {
+                Ok(library) => {
+                    info!(
+                        "[VOXEL SOURCE MODEL LIBRARY] loaded source-only templates: models={}, textures={}, vanilla_blockstates={}, closure_sha256={}",
+                        library.model_count(),
+                        library.texture_count(),
+                        library.blockstate_count(),
+                        library.closure_sha256()
+                    );
+                    runtime.model_library = Some(Arc::new(library));
+                }
+                Err(error) => {
+                    let message = format!("pinned Minecraft source model library failed to load: {error}");
+                    warn!("{message}; source model applications remain unavailable");
+                    runtime.model_library_error = Some(message);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            runtime.model_library_error = Some(format!(
+                "generated Minecraft block implementation manifest is not present at '{}'; run the source-driven block compiler to generate it",
+                model_manifest_path.display()
+            ));
+        }
+        Err(error) => {
+            let message = format!(
+                "could not inspect generated Minecraft block implementation manifest '{}': {error}",
+                model_manifest_path.display()
+            );
+            warn!("{message}");
+            runtime.model_library_error = Some(message);
+        }
+    }
+
     let Some(catalogue) = catalogue_runtime.catalogue.as_ref() else {
         let reason = catalogue_runtime
             .error
