@@ -458,7 +458,7 @@ test("factory resolver fails closed for helper cycles, missing helper bytes, mul
   const missing = buildFactoryMethodFixture({ missingOwner: true });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     missing.classEntries, missing.audit, missing.source, { expectedRegistrationCount: 1 },
-  ), /missing class bytes for factory helper example\\.MissingFactory/);
+  ), /missing class bytes for factory helper example\.MissingFactory/);
 
   const multiple = buildFactoryMethodFixture({ mode: "multi-allocation" });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(

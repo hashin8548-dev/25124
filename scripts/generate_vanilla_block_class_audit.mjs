@@ -652,8 +652,14 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
           stack.push(b, a, d, c, b, a);
         } else if (opcode === 0x5f) {
           const a = pop(stack, label), b = pop(stack, label); stack.push(a, b);
-        } else if (opcode >= 0x60 && opcode <= 0x83) {
+        } else if (opcode >= 0x60 && opcode <= 0x73) {
           pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
+        } else if (opcode >= 0x74 && opcode <= 0x77) {
+          pop(stack, label); stack.push({ kind: "unknown" });
+        } else if (opcode >= 0x78 && opcode <= 0x83) {
+          pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
+        } else if (opcode === 0x84) {
+          // iinc mutates an integer local without changing the operand stack.
         } else if (opcode >= 0x85 && opcode <= 0x93) {
           pop(stack, label); stack.push({ kind: "unknown" });
         } else if (opcode >= 0x94 && opcode <= 0x98) {
@@ -788,13 +794,18 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
     target_descriptor: rootCall.descriptor,
   };
   callEdges.push(callerEdge);
-  const returnedAllocations = analyze(rootCall, 1, [callerEdge]);
-  return {
-    returned_allocations: returnedAllocations,
+  const snapshot = () => ({
     helper_methods: [...helperMethods.values()].sort((left, right) => lexical(left.method_key, right.method_key)),
-    call_edges: callEdges,
+    call_edges: [...callEdges],
     limits: { max_depth: maxDepth, max_methods: maxMethods, visited_methods: methodVisitCount },
-  };
+  });
+  try {
+    const returnedAllocations = analyze(rootCall, 1, [callerEdge]);
+    return { returned_allocations: returnedAllocations, ...snapshot() };
+  } catch (error) {
+    if (error && typeof error === "object") error.factory_trace = snapshot();
+    throw error;
+  }
 }
 
 function extractRegistryRegistrations(classAudit, classByName, expectedCount, getRawClass, options = {}) {
@@ -876,6 +887,11 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
         traceLimits.push(trace.limits);
       } catch (error) {
         traceFailure = String(error?.message ?? error);
+        for (const method of error?.factory_trace?.helper_methods ?? []) {
+          traceMethods.set(method.method_key, method);
+        }
+        callEdges.push(...(error?.factory_trace?.call_edges ?? []));
+        if (error?.factory_trace?.limits) traceLimits.push(error.factory_trace.limits);
         break;
       }
     }
