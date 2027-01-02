@@ -209,6 +209,82 @@ test("incomplete closure produces a blocker and does not fabricate a preview",()
 });
 
 
+
+test("emits model dependency, tint and shade diagnostics for unprofiled canonical rows",()=>{
+  const inputs=makeInputs();
+  const profiled=new Set(inputs.archetypes.profiles.map(profile=>profile.block_id));
+  const target=inputs.closure.blocks.find(block=>!profiled.has(block.block_id));
+  assert.ok(target,"the closure fixture must include an indexed non-preview row");
+  const sourceDiagnostics={
+    missing_resources:[{
+      kind:"model",
+      resource_id:"minecraft:block/missing_dependency",
+      resource_path:"assets/minecraft/models/block/missing_dependency.json"
+    }],
+    parent_cycles:[{
+      root_model_id:"minecraft:block/cyclic_dependency",
+      cycle:["minecraft:block/cyclic_dependency","minecraft:block/cyclic_parent","minecraft:block/cyclic_dependency"]
+    }],
+    texture_variable_errors:[{
+      root_model_id:"minecraft:block/unresolved_texture",
+      texture_variable_chain:["#all","#missing"]
+    }],
+    unsupported_constructs:[
+      {
+        construct:"face.tintindex",
+        resource_path:"assets/minecraft/models/block/unsupported.json",
+        element_index:0,
+        face:"up"
+      },
+      {
+        construct:"element.shade_false",
+        resource_path:"assets/minecraft/models/block/unsupported.json",
+        element_index:1
+      }
+    ]
+  };
+  const sourceBlocker={code:"model_dependency_unresolved",detail:"fixture source blocker"};
+  target.closure_status="incomplete";
+  target.blockers=[sourceBlocker];
+  target.diagnostics=sourceDiagnostics;
+  inputs.closure.coverage.closure_status_counts={complete:910,incomplete:1};
+
+  const first=build(inputs),second=build(inputs);
+  const diagnostic=first.diagnostics.rows.find(row=>row.block_id===target.block_id);
+  assert.equal(first.manifest.entries.length,3,"unprofiled source failures must not alter the approved preview allowlist");
+  assert.equal(diagnostic.preview_eligibility,"blocked");
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.code==="owner_visual_approval_missing"));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.code==="model_closure_incomplete"));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.code==="source_closure_blocker"
+    && blocker.source_blocker.code==="model_dependency_unresolved"));
+
+  for(const [category,code] of [
+    ["missing_resources","source_missing_resource"],
+    ["parent_cycles","source_parent_cycle"],
+    ["texture_variable_errors","source_texture_variable_error"],
+    ["unsupported_constructs","source_unsupported_construct"]
+  ]) {
+    assert.ok(diagnostic.blockers.some(blocker=>blocker.code===code),
+      `missing explicit ${category} blocker`);
+  }
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.message.includes("face.tintindex")));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.message.includes("element.shade_false")));
+
+  const expected=Object.entries(sourceDiagnostics).flatMap(([category,items])=>
+    items.map(detail=>({category,detail})));
+  const actual=diagnostic.blockers
+    .filter(blocker=>blocker.source_diagnostic)
+    .map(blocker=>blocker.source_diagnostic);
+  const sort=values=>values.slice().sort((left,right)=>
+    JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  assert.deepEqual(sort(actual),sort(expected));
+  assert.equal(first.diagnostics.rows.length,995);
+  assert.ok(first.diagnostics.rows
+    .filter(row=>row.preview_eligibility==="blocked")
+    .every(row=>row.blockers.length>0),"every blocked canonical row must retain an explicit blocker");
+  assert.equal(serializeJson(first.diagnostics),serializeJson(second.diagnostics));
+});
+
 test("preserves exact dependency, tint-index and shade=false closure blockers",()=>{
   const inputs=makeInputs();
   const target=inputs.closure.blocks.find(x=>x.block_id==="minecraft:sponge");

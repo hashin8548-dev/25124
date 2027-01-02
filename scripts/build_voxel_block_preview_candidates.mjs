@@ -423,7 +423,7 @@ function makeBlockers(items) {
   return items.sort((a, b) => a.code.localeCompare(b.code) || a.message.localeCompare(b.message));
 }
 
-function preserveSourceClosureBlockers(blockers, blockId, block) {
+function preserveSourceClosureDiagnostics(blockers, blockId, block) {
   for (const sourceBlocker of block?.blockers ?? []) {
     const normalized = stableValue(sourceBlocker);
     blockers.push({
@@ -431,6 +431,26 @@ function preserveSourceClosureBlockers(blockers, blockId, block) {
       message: `${blockId} source closure blocker: ${JSON.stringify(normalized)}`,
       source_blocker: normalized
     });
+  }
+
+  const categories = [
+    ["missing_resources", "source_missing_resource"],
+    ["parent_cycles", "source_parent_cycle"],
+    ["texture_variable_errors", "source_texture_variable_error"],
+    ["unsupported_constructs", "source_unsupported_construct"]
+  ];
+  for (const [category, code] of categories) {
+    const diagnostics = block?.diagnostics?.[category];
+    if (!Array.isArray(diagnostics)) continue;
+    for (const detail of diagnostics) {
+      const normalized = stableValue(detail);
+      const sourceDiagnostic = { category, detail: normalized };
+      blockers.push({
+        code,
+        message: `${blockId} source ${category} diagnostic: ${JSON.stringify(normalized)}`,
+        source_diagnostic: sourceDiagnostic
+      });
+    }
   }
 }
 
@@ -480,9 +500,11 @@ export function buildPreviewData({
     }
     if (!block) {
       blockers.push({ code: "closure_out_of_index_scope", message: `canonical source '${canonical.canonical_source}' is outside the pinned Minecraft model closure index` });
-    } else if (block.closure_status !== "complete" || (block.blockers ?? []).length > 0) {
-      blockers.push({ code: "model_closure_incomplete", message: `source closure is ${block.closure_status} with ${(block.blockers ?? []).length} reported blockers` });
-      preserveSourceClosureBlockers(blockers, id, block);
+    } else {
+      if (block.closure_status !== "complete" || (block.blockers ?? []).length > 0) {
+        blockers.push({ code: "model_closure_incomplete", message: `source closure is ${block.closure_status} with ${(block.blockers ?? []).length} reported blockers` });
+      }
+      preserveSourceClosureDiagnostics(blockers, id, block);
     }
     if (!profile) {
       blockers.push({ code: "owner_visual_approval_missing", message: "no current owner visual-source approval profile exists for this identity" });
