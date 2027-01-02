@@ -40,8 +40,8 @@ pub use behavior::{
     BlockBehaviorInput, BlockBehaviorNeighbor, BlockBehaviorRegistry, BlockBehaviorTrigger,
     BlockBehaviorWrite, BlockLightBounds, BlockLightField, BlockLightProperties,
     BlockMiningProperties, BlockPersistenceProperties, BlockRandomTickPolicy,
-    BlockScheduledTickPolicy, BlockSupportRule, GrassSpreadTarget, evaluate_block_behavior,
-    resolve_block_placement_state,
+    BlockPlacementFacing, BlockScheduledTickPolicy, BlockSupportRule, GrassSpreadTarget,
+    evaluate_block_behavior, resolve_block_placement_state, resolve_glazed_terracotta_placement_state,
 };
 pub use behavior_scheduler::{
     BlockBehaviorNeighborhoodSample, BlockBehaviorNeighborhoodSnapshotSet,

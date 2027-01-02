@@ -1235,6 +1235,81 @@ impl BlockStateRegistry {
         self.insert_unique_definition(definition)
     }
 
+    /// Registers the exact GlazedTerracottaBlock placement-only facing fallback.
+    ///
+    /// This API does not admit a behavior handler: the definition must remain
+    /// Unclassified and is passed through the existing strict generic registrar.
+    /// The schema and generic FullCube/material/physics contract are pinned so
+    /// only the verified facing state is added.
+    pub(crate) fn register_placeable_glazed_terracotta_facing_fallback(
+        &mut self,
+        definition: BlockStateDefinition,
+    ) -> Result<(), String> {
+        definition.validate()?;
+        if !super::behavior::is_pinned_glazed_terracotta_identity(&definition.block_id) {
+            return Err(format!(
+                "{} is not in the pinned GlazedTerracottaBlock placement cohort",
+                definition.block_id
+            ));
+        }
+        if !matches!(
+            &definition.capabilities.behavior,
+            BlockBehaviorHandler::Unclassified
+        ) {
+            return Err(format!(
+                "{} glazed terracotta fallback must remain Unclassified",
+                definition.block_id
+            ));
+        }
+        if !definition.capabilities.interactions.placeable {
+            return Err(format!(
+                "{} glazed terracotta fallback must remain placeable",
+                definition.block_id
+            ));
+        }
+        if definition.properties.len() != 1 {
+            return Err(format!(
+                "{} glazed terracotta fallback must contain only facing",
+                definition.block_id
+            ));
+        }
+        let expected_facings = BTreeSet::from([
+            "east".to_owned(),
+            "north".to_owned(),
+            "south".to_owned(),
+            "west".to_owned(),
+        ]);
+        let facing = definition.properties.get("facing").ok_or_else(|| {
+            format!(
+                "{} glazed terracotta fallback is missing facing",
+                definition.block_id
+            )
+        })?;
+        if facing.allowed_values != expected_facings
+            || facing.default_value.as_deref() != Some("north")
+        {
+            return Err(format!(
+                "{} glazed terracotta fallback requires facing north/east/south/west with default north",
+                definition.block_id
+            ));
+        }
+
+        let mut expected_capabilities = BlockCapabilities::full_cube();
+        expected_capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        expected_capabilities.model.default_texture = Some(FaceTextureMaps {
+            albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+            ..FaceTextureMaps::default()
+        });
+        if definition.capabilities != expected_capabilities {
+            return Err(format!(
+                "{} glazed terracotta placement fallback must retain every generic FullCube capability and the unresolved material sentinel",
+                definition.block_id
+            ));
+        }
+
+        self.register_placeable_unclassified(definition)
+    }
+
     fn insert_unique_definition(
         &mut self,
         definition: BlockStateDefinition,

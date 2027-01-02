@@ -559,6 +559,77 @@ fn pinned_pillar_axis_placement_fallback(
     Ok(Some(fallback))
 }
 
+
+/// Builds the exact source-pinned GlazedTerracottaBlock placement-only fallback.
+///
+/// Only unresolved identities from the 16-registration cms cohort are eligible.
+/// The decoded canonical state must contain the exact four facing values, state
+/// ID order, property index, default and four-state range. Missing or drifted
+/// evidence deliberately returns None so the caller installs the generic
+/// empty-property Unclassified FullCube fallback.
+fn pinned_glazed_terracotta_facing_placement_fallback(
+    entry: &CatalogueEntry,
+) -> Result<Option<BlockStateDefinition>, String> {
+    if entry.status != MappingStatus::Unresolved {
+        return Ok(None);
+    }
+    let block_id = NamespacedId::parse(&entry.block_id)?;
+    if !super::behavior::is_pinned_glazed_terracotta_identity(&block_id) {
+        return Ok(None);
+    }
+    let Some(canonical) = entry.canonical_state.as_ref() else {
+        return Ok(None);
+    };
+    if canonical.defaults_status != "decoded"
+        || canonical.properties.len() != 1
+        || canonical.default_properties.len() != 1
+        || canonical.default_properties.get("facing").map(String::as_str) != Some("north")
+        || canonical.state_id_range[1].checked_sub(canonical.state_id_range[0]) != Some(3)
+        || canonical.state_id_range[0] != canonical.default_state_id
+    {
+        return Ok(None);
+    }
+
+    let Some(facing) = canonical.properties.get("facing") else {
+        return Ok(None);
+    };
+    let expected_values = vec![
+        "north".to_owned(),
+        "south".to_owned(),
+        "west".to_owned(),
+        "east".to_owned(),
+    ];
+    if facing.property_type != "enum"
+        || facing.allowed_values != expected_values
+        || facing.default_value.as_deref() != Some("north")
+        || facing.state_id_value_order != expected_values
+        || facing.property_index != 0
+    {
+        return Ok(None);
+    }
+
+    let expected_facings = BTreeSet::from([
+        "east".to_owned(),
+        "north".to_owned(),
+        "south".to_owned(),
+        "west".to_owned(),
+    ]);
+    let mut fallback = BlockStateDefinition::full_cube(&entry.block_id)?;
+    fallback.properties.insert(
+        "facing".to_owned(),
+        StatePropertyDefinition::enumeration(
+            expected_facings,
+            Some("north".to_owned()),
+        )?,
+    );
+    fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+    fallback.capabilities.model.default_texture = Some(FaceTextureMaps {
+        albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+        ..FaceTextureMaps::default()
+    });
+    Ok(Some(fallback))
+}
+
 pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
@@ -812,6 +883,12 @@ fn load_block_catalogue_with_placement(
                 // The original behavior disposition was already registered above and remains
                 // untouched, so ticks and lifecycle events are not admitted by this fallback.
                 registry.register_placeable_pillar_axis_fallback(fallback)?;
+            } else if let Some(fallback) =
+                pinned_glazed_terracotta_facing_placement_fallback(&entry)?
+            {
+                // Keep the original behavior descriptor and mapping status separate. This
+                // fallback adds only the source-proven facing property to the placement registry.
+                registry.register_placeable_glazed_terracotta_facing_fallback(fallback)?;
             } else {
                 let mut fallback = BlockStateDefinition::full_cube(&entry.block_id)?;
                 fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
@@ -4276,6 +4353,415 @@ mod tests {
             &flower_support,
             "placement_and_support"
         ));
+    }
+
+
+    #[test]
+    fn pinned_glazed_terracotta_facing_loader_rejects_malformed_canonical_schema() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (materials, assets) = project_context();
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
+        let mut loaded = load_block_catalogue(
+            &source,
+            CatalogueLoadContext {
+                project_root: root.clone(),
+                data_root: root.join("data"),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap();
+        let entry = loaded
+            .ordered_entries
+            .iter_mut()
+            .find(|entry| entry.block_id == "minecraft:red_glazed_terracotta")
+            .unwrap();
+        let original = entry.canonical_state.clone().unwrap();
+
+        entry.canonical_state.as_mut().unwrap().defaults_status = "partial".to_owned();
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().properties.get_mut("facing").unwrap()
+            .allowed_values.pop();
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().properties.get_mut("facing").unwrap()
+            .default_value = Some("east".to_owned());
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().properties.get_mut("facing").unwrap()
+            .state_id_value_order.swap(0, 1);
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().properties.get_mut("facing").unwrap()
+            .property_index = 1;
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().default_properties
+            .insert("facing".to_owned(), "east".to_owned());
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().state_id_range[1] += 1;
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original.clone());
+
+        entry.canonical_state.as_mut().unwrap().default_state_id += 1;
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+        entry.canonical_state = Some(original);
+
+        entry.status = MappingStatus::LocalOnly;
+        assert!(pinned_glazed_terracotta_facing_placement_fallback(entry)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn glazed_terracotta_restricted_registry_api_rejects_schema_or_capability_drift() {
+        fn valid_definition(block_id: &str) -> BlockStateDefinition {
+            let mut definition = BlockStateDefinition::full_cube(block_id).unwrap();
+            definition.properties.insert(
+                "facing".to_owned(),
+                StatePropertyDefinition::enumeration(
+                    ["north", "east", "south", "west"].map(str::to_owned),
+                    Some("north".to_owned()),
+                )
+                .unwrap(),
+            );
+            definition.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+            definition.capabilities.model.default_texture = Some(FaceTextureMaps {
+                albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+                ..FaceTextureMaps::default()
+            });
+            definition
+        }
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register_placeable_glazed_terracotta_facing_fallback(valid_definition(
+                "minecraft:red_glazed_terracotta",
+            ))
+            .unwrap();
+
+        let mut wrong_identity = valid_definition("test:red_glazed_terracotta");
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_identity)
+            .is_err());
+
+        let mut wrong_domain = valid_definition("minecraft:blue_glazed_terracotta");
+        wrong_domain.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "south", "west"].map(str::to_owned),
+                Some("north".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_domain)
+            .is_err());
+
+        let mut wrong_default = valid_definition("minecraft:yellow_glazed_terracotta");
+        wrong_default.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "east", "south", "west"].map(str::to_owned),
+                Some("east".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_default)
+            .is_err());
+
+        let mut extra_property = valid_definition("minecraft:white_glazed_terracotta");
+        extra_property.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false", "true"].map(str::to_owned),
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(extra_property)
+            .is_err());
+
+        let mut wrong_handler = valid_definition("minecraft:black_glazed_terracotta");
+        wrong_handler.capabilities.behavior = BlockBehaviorHandler::Static;
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_handler)
+            .is_err());
+
+        let mut wrong_geometry = valid_definition("minecraft:gray_glazed_terracotta");
+        wrong_geometry.capabilities.model.geometry = crate::voxel::ModelGeometry::CrossedPlanes;
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_geometry)
+            .is_err());
+
+        let mut wrong_material = valid_definition("minecraft:green_glazed_terracotta");
+        wrong_material.capabilities.model.default_texture = Some(FaceTextureMaps::default());
+        let mut registry = BlockStateRegistry::new();
+        assert!(registry
+            .register_placeable_glazed_terracotta_facing_fallback(wrong_material)
+            .is_err());
+    }
+
+    #[test]
+    fn glazed_terracotta_facing_placement_uses_full_catalogue_and_same_owner_edit_transaction() {
+        const EXPECTED_GLAZED: [&str; 16] = [
+            "minecraft:black_glazed_terracotta",
+            "minecraft:blue_glazed_terracotta",
+            "minecraft:brown_glazed_terracotta",
+            "minecraft:cyan_glazed_terracotta",
+            "minecraft:gray_glazed_terracotta",
+            "minecraft:green_glazed_terracotta",
+            "minecraft:light_blue_glazed_terracotta",
+            "minecraft:light_gray_glazed_terracotta",
+            "minecraft:lime_glazed_terracotta",
+            "minecraft:magenta_glazed_terracotta",
+            "minecraft:orange_glazed_terracotta",
+            "minecraft:pink_glazed_terracotta",
+            "minecraft:purple_glazed_terracotta",
+            "minecraft:red_glazed_terracotta",
+            "minecraft:white_glazed_terracotta",
+            "minecraft:yellow_glazed_terracotta",
+        ];
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (materials, assets) = project_context();
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
+        let loaded = load_placeable_block_catalogue(
+            &source,
+            CatalogueLoadContext {
+                project_root: root.clone(),
+                data_root: root.join("data"),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap();
+
+        let actual_glazed = loaded
+            .ordered_entries
+            .iter()
+            .filter(|entry| {
+                super::behavior::is_pinned_glazed_terracotta_identity(
+                    &NamespacedId::parse(&entry.block_id).unwrap()
+                )
+            })
+            .map(|entry| entry.block_id.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual_glazed, EXPECTED_GLAZED.into_iter().collect::<BTreeSet<_>>());
+        assert_eq!(
+            loaded.ordered_entries.iter().filter(|entry| entry.status == MappingStatus::Unresolved).count(),
+            991
+        );
+        assert_eq!(
+            loaded.ordered_entries.iter().filter(|entry| entry.status == MappingStatus::Incompatible).count(),
+            3
+        );
+        assert_eq!(
+            loaded.ordered_entries.iter().filter(|entry| entry.status == MappingStatus::Unsupported).count(),
+            1
+        );
+        assert_eq!(
+            loaded.ordered_entries.iter().filter(|entry| {
+                matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly)
+            }).count(),
+            0
+        );
+
+        let expected_material = FaceTextureMaps {
+            albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+            ..FaceTextureMaps::default()
+        };
+        for block_id in EXPECTED_GLAZED {
+            let entry = loaded.ordered_entries.iter()
+                .find(|entry| entry.block_id == block_id)
+                .expect("all 16 pinned identities remain in the full catalogue");
+            assert_eq!(entry.status, MappingStatus::Unresolved);
+            assert!(entry.definition.is_none());
+            assert!(entry.material_handle.is_none());
+            assert!(entry.collision_shape_id.is_none());
+            let id = NamespacedId::parse(block_id).unwrap();
+            let definition = loaded.registry.definition(&id).unwrap();
+            assert_eq!(definition.properties.len(), 1);
+            let facing = definition.properties.get("facing").unwrap();
+            assert_eq!(
+                facing.allowed_values,
+                BTreeSet::from([
+                    "east".to_owned(),
+                    "north".to_owned(),
+                    "south".to_owned(),
+                    "west".to_owned()
+                ])
+            );
+            assert_eq!(facing.default_value.as_deref(), Some("north"));
+            assert!(matches!(
+                &definition.capabilities.behavior,
+                BlockBehaviorHandler::Unclassified
+            ));
+            assert!(definition.capabilities.interactions.placeable);
+            assert_eq!(
+                definition.capabilities.model.geometry,
+                crate::voxel::ModelGeometry::FullCube
+            );
+            assert_eq!(
+                definition.capabilities.collision,
+                crate::voxel::CollisionShape::FullCube
+            );
+            assert_eq!(
+                definition.capabilities.selection,
+                crate::voxel::SelectionShape::SameAsCollision
+            );
+            assert_eq!(
+                definition.capabilities.physical,
+                crate::voxel::PhysicalProperties::default()
+            );
+            assert_eq!(
+                definition.capabilities.model.default_texture.as_ref(),
+                Some(&expected_material)
+            );
+            assert!(
+                loaded.behavior_registry.registerable_definition(&id).is_none(),
+                "{block_id} placement-only fallback must not admit a lifecycle behavior definition"
+            );
+        }
+
+        // No non-cohort unresolved row receives the new facing property. The
+        // separate C110 Pillar bridge keeps its existing axis-only path.
+        for entry in loaded.ordered_entries.iter().filter(|entry| entry.status == MappingStatus::Unresolved) {
+            let id = NamespacedId::parse(&entry.block_id).unwrap();
+            if super::behavior::is_pinned_glazed_terracotta_identity(&id)
+                || super::behavior::is_pinned_pillar_identity(&id)
+            {
+                continue;
+            }
+            let definition = loaded.registry.definition(&id).unwrap();
+            assert!(
+                definition.properties.is_empty(),
+                "non-cohort unresolved identity {} must keep its generic empty-property fallback",
+                entry.block_id
+            );
+        }
+
+        let registry = loaded.registry.clone();
+        let shape_table = loaded.shape_table;
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let mut region =
+            crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let target_position = crate::voxel::BlockPosition { x: 8, y: 0, z: 8 };
+        let stone_state = crate::voxel::BlockStateKey::simple("minecraft:stone").unwrap();
+        let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
+        source_chunk
+            .set_block_state_registered(target_position, stone_state.clone(), &registry)
+            .unwrap();
+        region = region.with_replaced_source_chunk(source_chunk).unwrap();
+
+        let world_id = "catalogue-backed-glazed-terracotta-placement";
+        let owner = crate::voxel::VoxelWorldOwner::new(
+            world_id,
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            crate::voxel::BlockPosition { x: 0, y: 0, z: 0 },
+        )
+        .unwrap();
+        let before = owner.read_epoch().unwrap();
+        let source_chunk = before.region().source_chunk([0, 0]).unwrap();
+        let hit = crate::voxel::BlockRayHit {
+            world_id: before.world_id().to_owned(),
+            world_revision: before.world_revision(),
+            owner_epoch_sequence: before.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source_chunk.chunk_revision(),
+            position: target_position,
+            state: stone_state,
+            // The clicked face determines the placement cell only. The source
+            // reducer receives explicit player facing below, not this face.
+            face: Some(crate::voxel::BlockFace::North),
+            distance: 1.0,
+            point: [8.5, 0.5, 8.0],
+            breakable: true,
+            placeable: true,
+        };
+
+        let selected = crate::voxel::BlockStateKey::simple("minecraft:red_glazed_terracotta").unwrap();
+        let resolved = crate::voxel::resolve_glazed_terracotta_placement_state(
+            &selected,
+            crate::voxel::BlockPlacementFacing::East,
+            before.registry(),
+        )
+        .unwrap();
+        assert_eq!(resolved.property("facing"), Some("west"));
+
+        let mut ledger = crate::voxel::VoxelEditLedger::default();
+        let committed = crate::voxel::VoxelWorldOwner::place_target_across_owners_with_ledger(
+            &owner,
+            &owner,
+            &hit,
+            resolved,
+            &mut ledger,
+            |_, _| true,
+        )
+        .unwrap();
+        let destination = hit.placement_position().unwrap();
+        assert_eq!(committed.position, destination);
+        assert_eq!(committed.state.property("facing"), Some("west"));
+        assert_eq!(committed.edit_ledger_revision, 1);
+
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(
+            after.owner_epoch_sequence(),
+            before.owner_epoch_sequence() + 1,
+            "same-owner placement must publish exactly one owner epoch"
+        );
+        assert_eq!(
+            after.world_revision(),
+            before.world_revision() + 1,
+            "same-owner placement must advance the world revision exactly once"
+        );
+        assert_eq!(after.edit_ledger_revision(), 1);
+        assert_eq!(
+            after.region().get_block_state(destination).unwrap().unwrap().property("facing"),
+            Some("west")
+        );
+        assert_eq!(ledger.revision_for_world(world_id), 1);
     }
 
     #[test]
