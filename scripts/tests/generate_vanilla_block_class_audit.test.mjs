@@ -65,6 +65,7 @@ test("class-file parser extracts hierarchy, method descriptors and the Blocks in
   assert.deepEqual(parsed.interfaces,["example.Marker"]);
   const initializer=parsed.methods.find(method=>method.name==="<clinit>");
   assert.equal(initializer.code_length,12);
+  assert.equal(Object.hasOwn(initializer.bytecode_summary,"constant_loads"),false);
   assert.deepEqual(initializer.bytecode_summary.string_loads,[{pc:0,value:"minecraft:stone"}]);
   assert.deepEqual(initializer.bytecode_summary.new_classes,[{pc:2,class_name:"cjt"}]);
   assert.deepEqual(initializer.bytecode_summary.field_accesses,[
@@ -524,6 +525,7 @@ test("includeRaw retains the structured bytecode summary and exact body hash for
   );
   const helper = parsed.methods.find((entry) => entry.name === "a" && entry.descriptor === "(Ldqa;)Lcjt;");
   assert.equal(helper.has_code, true);
+  assert.ok(Array.isArray(helper.bytecode_summary.constant_loads));
   assert.equal(helper.bytecode_summary.new_classes.length, 1);
   assert.deepEqual(helper.bytecode_summary.new_classes[0], { pc: 0, class_name: "example.LeafBlock" });
   assert.deepEqual(helper.bytecode_summary.method_invocations.map((entry) => [entry.pc, entry.opcode, entry.owner, entry.name, entry.descriptor]), [

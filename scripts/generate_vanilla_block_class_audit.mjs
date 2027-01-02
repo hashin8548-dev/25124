@@ -275,8 +275,9 @@ function checkedInstructionEnd(code, pc, label) {
   return end;
 }
 
-export function summarizeBytecode(code, pool, label = "method bytecode") {
+export function summarizeBytecode(code, pool, label = "method bytecode", options = {}) {
   if (!Buffer.isBuffer(code)) code = Buffer.from(code);
+  const includeConstantLoads = options?.includeConstantLoads === true;
   const field_accesses = [];
   const string_loads = [];
   const constant_loads = [];
@@ -293,7 +294,7 @@ export function summarizeBytecode(code, pool, label = "method bytecode") {
       const descriptor = constant.tag === 17
         ? cpNameAndType(pool, constant.second, label + " dynamic constant").descriptor
         : null;
-      constant_loads.push({
+      if (includeConstantLoads) constant_loads.push({
         pc, opcode: opcode.toString(16).padStart(2, "0"),
         constant_pool_index: index, constant_pool_tag: constant.tag, descriptor,
       });
@@ -328,7 +329,9 @@ export function summarizeBytecode(code, pool, label = "method bytecode") {
     }
     pc = end;
   }
-  return { code_length: code.length, instruction_count: instructions, field_accesses, string_loads, constant_loads, new_classes, method_invocations };
+  const summary = { code_length: code.length, instruction_count: instructions, field_accesses, string_loads, new_classes, method_invocations };
+  if (includeConstantLoads) summary.constant_loads = constant_loads;
+  return summary;
 }
 
 function parseCodeAttribute(bytes, pool, label) {
@@ -412,7 +415,8 @@ export function parseClassFile(buffer, entryName = "<class-file>", options = {})
       code_length: code?.code.length ?? 0,
     };
     const completeBytecodeSummary = includeRaw && code
-      ? summarizeBytecode(code.code, pool, entryName + " " + this_class + "." + name + descriptor)
+      ? summarizeBytecode(code.code, pool, entryName + " " + this_class + "." + name + descriptor,
+          { includeConstantLoads: true })
       : null;
     if (includeRaw) {
       const bytecode = code?.code ?? null;
