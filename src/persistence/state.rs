@@ -2117,7 +2117,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_round_trips_queue_frontier_cursor_and_tick_atomically() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_round_trips_queue_frontier_cursor_and_tick_atomically() {
         let path = unique_save_path("fluid-runtime-checkpoint-round-trip");
         let mut state = sample_state();
         add_checkpoint_sidecar(&mut state);
@@ -2138,7 +2138,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_set_rejects_duplicate_owner_records() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_set_rejects_duplicate_owner_records() {
         let mut state = sample_state();
         add_checkpoint_sidecar(&mut state);
         let duplicate = state.fluid_runtime_checkpoints[0].clone();
@@ -2147,7 +2147,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_fluid_runtime_checkpoint_schema_fails_closed() {
+    fn settled_fluid_sidecar_unsupported_fluid_runtime_checkpoint_schema_fails_closed() {
         let mut state = sample_state();
         state.fluid_runtime_checkpoint_schema_version =
             CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION + 1;
@@ -2174,7 +2174,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_rejects_wrong_owner_and_stale_or_regressing_epochs() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_rejects_wrong_owner_and_stale_or_regressing_epochs() {
         let mut state = sample_state();
         add_checkpoint_sidecar(&mut state);
         state.fluid_runtime_checkpoints[0].owner_identity.world_id = "other-world".to_owned();
@@ -2195,7 +2195,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_rejects_duplicate_and_out_of_owner_frontier_positions() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_rejects_duplicate_and_out_of_owner_frontier_positions() {
         let mut state = sample_state();
         add_checkpoint_sidecar(&mut state);
         state.fluid_runtime_checkpoints[0].active_donor_frontier = Some(vec![
@@ -2218,7 +2218,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_keeps_changed_owner_identity_as_a_separate_validated_entry() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_keeps_changed_owner_identity_as_a_separate_validated_entry() {
         let mut previous = sample_state();
         add_checkpoint_sidecar(&mut previous);
         let mut next = previous.clone();
@@ -2248,7 +2248,7 @@ mod tests {
     }
 
     #[test]
-    fn fluid_runtime_checkpoint_rejects_identity_rebind_and_wake_frontier_overflow() {
+    fn settled_fluid_sidecar_fluid_runtime_checkpoint_rejects_identity_rebind_and_wake_frontier_overflow() {
         let mut previous = sample_state();
         add_checkpoint_sidecar(&mut previous);
         let mut next = previous.clone();
@@ -2288,7 +2288,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_save_recovers_a_whole_fluid_runtime_checkpoint_generation() {
+    fn settled_fluid_sidecar_interrupted_save_recovers_a_whole_fluid_runtime_checkpoint_generation() {
         let path = unique_save_path("fluid-runtime-checkpoint-interrupted");
         let mut initial = sample_state();
         add_checkpoint_sidecar(&mut initial);
