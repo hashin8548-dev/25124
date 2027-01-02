@@ -252,7 +252,13 @@ function buildFactoryMethodFixture({
   secondFactory = false,
 } = {}) {
   const cjtBuilder = createClassFileBuilder({ className: "cjt" });
-  const cjt = cjtBuilder.build();
+  const objectConstructor = cjtBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
+  const cjt = cjtBuilder.build({
+    methods: [{
+      name: "<init>", descriptor: "()V", access_flags: 0x0001, max_stack: 1, max_locals: 1,
+      code: Buffer.from([0x2a, 0xb7, (objectConstructor >>> 8) & 0xff, objectConstructor & 0xff, 0xb1]),
+    }],
+  });
   const buildLeaf = (className, superclass = "cjt") => {
     const builder = createClassFileBuilder({ className, superclass });
     const parentInit = builder.addMethodRef(superclass, "<init>", "()V");

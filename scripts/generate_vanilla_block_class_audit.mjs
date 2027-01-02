@@ -808,6 +808,134 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
   }
 }
 
+function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options = {}) {
+  const maxDepth = options.maxFactoryDepth ?? 12;
+  const maxMethods = options.maxFactoryMethods ?? 96;
+  const active = new Set();
+  const visited = new Set();
+  const helperMethods = new Map();
+  const callEdges = [];
+  let methodVisitCount = 0;
+
+  function findDefinition(className, name, descriptor, lineage = []) {
+    if (!className || isExternalPlatformClass(className) || !classByName.has(className)) return null;
+    if (lineage.includes(className)) {
+      throw new Error("cyclic helper method owner hierarchy: " + [...lineage, className].join(" -> "));
+    }
+    const rawClass = getRawClass(className, "same-JAR helper owner");
+    const method = rawClass.parsed.methods.find((entry) =>
+      entry.name === name && entry.descriptor === descriptor);
+    if (method) return { class_name: className, rawClass, method };
+    const next = [...lineage, className];
+    const parents = [rawClass.parsed.superclass, ...rawClass.parsed.interfaces].filter(Boolean);
+    for (const parent of parents) {
+      const found = findDefinition(parent, name, descriptor, next);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function snapshot() {
+    return {
+      helper_methods: [...helperMethods.values()].sort((left, right) => lexical(left.method_key, right.method_key)),
+      call_edges: [...callEdges],
+      limits: { max_depth: maxDepth, max_methods: maxMethods, visited_methods: methodVisitCount },
+    };
+  }
+
+  function walk(call, depth, chain) {
+    if (!call.owner || isExternalPlatformClass(call.owner) || !classByName.has(call.owner)) return;
+    const definition = findDefinition(call.owner, call.name, call.descriptor);
+    if (!definition) {
+      throw new Error("missing same-JAR helper method " + factoryMethodKey(call.owner, call.name, call.descriptor));
+    }
+    const key = factoryMethodKey(definition.class_name, call.name, call.descriptor);
+    if (depth > maxDepth) throw new Error("same-JAR helper depth limit exceeded at " + key);
+    if (active.has(key)) throw new Error("cyclic same-JAR helper call graph at " + key);
+    if (visited.has(key)) return;
+    methodVisitCount++;
+    if (methodVisitCount > maxMethods) throw new Error("same-JAR helper method budget exceeded at " + key);
+
+    const { rawClass, method } = definition;
+    const abstractOrNative = (method.access_flags & 0x0500) !== 0;
+    if (!abstractOrNative && (!method.has_code || !method.bytecode_base64 || !method.bytecode_summary)) {
+      throw new Error("same-JAR helper has no complete Code/bytecode summary: " + key);
+    }
+    visited.add(key);
+    helperMethods.set(key, {
+      method_key: key,
+      class_name: definition.class_name,
+      class_file_entry: rawClass.auditEntry.class_file_entry,
+      class_file_sha256: rawClass.class_file_sha256,
+      constant_pool_sha256: rawClass.parsed.constant_pool_bytes.sha256,
+      name: method.name,
+      descriptor: method.descriptor,
+      access_flags: method.access_flags,
+      has_code: method.has_code,
+      code_length: method.code_length,
+      instruction_count: method.instruction_count,
+      bytecode_sha256: method.bytecode_sha256,
+      bytecode_base64: method.bytecode_base64,
+      bytecode_summary: method.bytecode_summary,
+      call_chain: chain,
+    });
+    if (abstractOrNative) return;
+
+    active.add(key);
+    try {
+      const calls = [...method.bytecode_summary.method_invocations].sort((left, right) => left.pc - right.pc);
+      for (const invocation of calls) {
+        const dynamic = invocation.invocation_kind === "invokedynamic" || !invocation.owner;
+        const edge = {
+          caller_method: key,
+          call_pc: invocation.pc,
+          opcode: invocation.opcode,
+          target_class: invocation.owner,
+          target_method: invocation.name,
+          target_descriptor: invocation.descriptor,
+          resolution: dynamic ? "invokedynamic_target_not_resolved" :
+            isExternalPlatformClass(invocation.owner) ? "platform_reference" :
+              !classByName.has(invocation.owner) ? "external_owner_not_in_client_jar" : "same_jar_method",
+        };
+        callEdges.push(edge);
+        if (edge.resolution === "same_jar_method") {
+          const target = findDefinition(invocation.owner, invocation.name, invocation.descriptor);
+          if (!target) {
+            throw new Error("missing same-JAR helper method " +
+              factoryMethodKey(invocation.owner, invocation.name, invocation.descriptor));
+          }
+          edge.target_declaring_class = target.class_name;
+          walk({
+            owner: target.class_name,
+            name: invocation.name,
+            descriptor: invocation.descriptor,
+          }, depth + 1, [...chain, edge]);
+        }
+      }
+    } finally {
+      active.delete(key);
+    }
+  }
+
+  const rootEdge = {
+    caller_method: "cju.<clinit>()V",
+    call_pc: rootCall.pc,
+    opcode: rootCall.opcode,
+    target_class: rootCall.owner,
+    target_method: rootCall.name,
+    target_descriptor: rootCall.descriptor,
+    resolution: "registry_factory_call",
+  };
+  callEdges.push(rootEdge);
+  try {
+    walk(rootCall, 1, [rootEdge]);
+    return snapshot();
+  } catch (error) {
+    if (error && typeof error === "object") error.same_jar_factory_trace = snapshot();
+    throw error;
+  }
+}
+
 function extractRegistryRegistrations(classAudit, classByName, expectedCount, getRawClass, options = {}) {
   const registry = classByName.get(BLOCKS_REGISTRY_CLASS);
   if (!registry) throw new Error("missing class bytes for registry class " + BLOCKS_REGISTRY_CLASS);
@@ -876,6 +1004,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     const tracedAllocations = [];
     const traceMethods = new Map();
     const callEdges = [];
+    const sameJarCallEdges = [];
     const traceLimits = [];
     let traceFailure = null;
     for (const call of factoryCalls) {
@@ -885,13 +1014,22 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
         for (const method of trace.helper_methods) traceMethods.set(method.method_key, method);
         callEdges.push(...trace.call_edges);
         traceLimits.push(trace.limits);
+        const callGraph = traceSameJarHelperCallGraph(call, getRawClass, classByName, options);
+        for (const method of callGraph.helper_methods) traceMethods.set(method.method_key, method);
+        sameJarCallEdges.push(...callGraph.call_edges);
+        traceLimits.push(callGraph.limits);
       } catch (error) {
         traceFailure = String(error?.message ?? error);
         for (const method of error?.factory_trace?.helper_methods ?? []) {
           traceMethods.set(method.method_key, method);
         }
+        for (const method of error?.same_jar_factory_trace?.helper_methods ?? []) {
+          traceMethods.set(method.method_key, method);
+        }
         callEdges.push(...(error?.factory_trace?.call_edges ?? []));
+        sameJarCallEdges.push(...(error?.same_jar_factory_trace?.call_edges ?? []));
         if (error?.factory_trace?.limits) traceLimits.push(error.factory_trace.limits);
+        if (error?.same_jar_factory_trace?.limits) traceLimits.push(error.same_jar_factory_trace.limits);
         break;
       }
     }
@@ -913,6 +1051,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       } : null,
       helper_method_keys: helperMethodKeys,
       call_edges: callEdges.slice(0, 48),
+      same_jar_helper_call_edges: sameJarCallEdges.slice(0, 96),
+      same_jar_helper_method_keys: [...traceMethods.keys()].sort(lexical),
       terminal_allocations: tracedAllocations,
       helper_classes: helperClasses,
       helper_trace_limits: traceLimits,
