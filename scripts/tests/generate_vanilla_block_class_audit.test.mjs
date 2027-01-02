@@ -250,6 +250,8 @@ function buildFactoryMethodFixture({
   mode = "leaf",
   missingOwner = false,
   secondFactory = false,
+  sameJarHelper = false,
+  sameJarHelperCycle = false,
 } = {}) {
   const cjtBuilder = createClassFileBuilder({ className: "cjt" });
   const objectConstructor = cjtBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
@@ -278,6 +280,19 @@ function buildFactoryMethodFixture({
   const factoryBuilder = createClassFileBuilder({ className: "example/Factory" });
   const leafClass = factoryBuilder.addClass("example/LeafBlock");
   const leafConstructor = factoryBuilder.addMethodRef("example/LeafBlock", "<init>", "()V");
+  const traceBuilderHelper = sameJarHelper || sameJarHelperCycle;
+  const helperBuilder = createClassFileBuilder({ className: "example/Builder" });
+  const helperCall = factoryBuilder.addMethodRef("example/Builder", "prepare", "()V");
+  const helperSelfCall = helperBuilder.addMethodRef("example/Builder", "prepare", "()V");
+  const helperClass = traceBuilderHelper ? helperBuilder.build({
+    methods: [{
+      name: "prepare", descriptor: "()V", access_flags: 0x0008,
+      max_stack: 0, max_locals: 0,
+      code: sameJarHelperCycle
+        ? Buffer.from([0xb8, (helperSelfCall >>> 8) & 0xff, helperSelfCall & 0xff, 0xb1])
+        : Buffer.from([0xb1]),
+    }],
+  }) : null;
   let factoryCode;
   if (mode === "cycle") {
     const selfCall = factoryBuilder.addMethodRef("example/Factory", "build", "()Lcjt;");
@@ -292,7 +307,11 @@ function buildFactoryMethodFixture({
       0xb7, (alternateConstructor >>> 8) & 0xff, alternateConstructor & 0xff, 0xb0,
     ]);
   } else {
+    const helperPrefix = traceBuilderHelper
+      ? [0xb8, (helperCall >>> 8) & 0xff, helperCall & 0xff]
+      : [];
     factoryCode = Buffer.from([
+      ...helperPrefix,
       0xbb, (leafClass >>> 8) & 0xff, leafClass & 0xff, 0x59,
       0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0xb0,
     ]);
@@ -334,6 +353,7 @@ function buildFactoryMethodFixture({
     { name: "example/LeafBlock.class", bytes: leaf },
     { name: "example/AlternateBlock.class", bytes: alternate },
     { name: "example/Factory.class", bytes: factory },
+    ...(helperClass ? [{ name: "example/Builder.class", bytes: helperClass }] : []),
     registry,
   ].filter((entry) => !(missingOwner && entry.name === "example/Factory.class"));
   const source = { sha1: PINNED_CLIENT_SHA1, sha256: PINNED_CLIENT_SHA256 };
@@ -432,6 +452,32 @@ test("includeRaw retains the structured bytecode summary and exact body hash for
   assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), helper.bytecode_sha256);
 });
 
+test("same-JAR non-platform helper bodies and their exact call sites are retained", () => {
+  const fixture = buildFactoryMethodFixture({ sameJarHelper: true });
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  );
+  const registration = extraction.registrations.find((entry) => entry.block_id === "minecraft:warped_stem");
+  const helper = extraction.factory_helper_methods.find((entry) =>
+    entry.method_key === "example.Builder.prepare()V");
+  assert.ok(helper);
+  assert.equal(helper.class_name, "example.Builder");
+  assert.equal(helper.code_length, 1);
+  assert.equal(helper.bytecode_sha256, crypto.createHash("sha256")
+    .update(Buffer.from(helper.bytecode_base64, "base64")).digest("hex"));
+  assert.ok(registration.factory_call_trace.same_jar_helper_call_edges.some((edge) =>
+    edge.target_class === "example.Builder" && edge.target_method === "prepare" &&
+    edge.target_descriptor === "()V" && edge.call_pc === 0 && edge.resolution === "same_jar_method"));
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Builder"), true);
+});
+
+test("same-JAR non-platform helper call cycles fail closed", () => {
+  const fixture = buildFactoryMethodFixture({ sameJarHelperCycle: true });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  ), /cyclic same-JAR helper call graph/);
+});
+
 test("registry helper-returned subclass resolves through NEW, matching constructor and ARETURN dataflow", () => {
   const fixture = buildFactoryMethodFixture();
   const extraction = extractRegisteredVanillaBlockImplementationSource(
@@ -446,8 +492,10 @@ test("registry helper-returned subclass resolves through NEW, matching construct
   assert.deepEqual(registration.factory_call_trace.terminal_allocations.map((entry) => [
     entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor, entry.areturn_pc,
   ]), [["example.LeafBlock", 0, 4, "()V", 7]]);
-  assert.equal(extraction.factory_helper_methods.length, 1);
-  const helper = extraction.factory_helper_methods[0];
+  assert.equal(extraction.factory_helper_methods.length, 3);
+  const helper = extraction.factory_helper_methods.find((entry) =>
+    entry.method_key === "example.Factory.build()Lcjt;");
+  assert.ok(helper);
   assert.equal(helper.class_name, "example.Factory");
   assert.equal(helper.descriptor, "()Lcjt;");
   assert.equal(Buffer.from(helper.bytecode_base64, "base64").length, helper.code_length);
