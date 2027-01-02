@@ -530,6 +530,10 @@ test("waterlogged interaction coverage is per descriptor and separate from sourc
   assert.ok(waterlogged.state_property_adapter.waterlogged_transition);
   assert.equal(unrelated.state_property_adapter.waterlogged_transition, null);
   assert.equal(unrelated.adapter_plan.adapters.find((adapter) => adapter.family_id === "fluid_fillable").rust_handler, null);
+  const fluidFamily = manifest.implementation_families.find((family) => family.family_id === "fluid_fillable");
+  assert.equal(fluidFamily.rust_handler, null);
+  assert.equal(fluidFamily.handler_contract_exists, false);
+  assert.equal(fluidFamily.runtime_adapter_member_count, 0);
   assert.deepEqual(manifest.state_interaction_coverage.waterlogged_transition_block_ids, ["minecraft:block_196"]);
   assert.equal(manifest.coverage.waterlogged_state_transition_blocks, 1);
 });

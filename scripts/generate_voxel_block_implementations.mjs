@@ -686,13 +686,11 @@ export function buildBlockImplementationManifest(input) {
     return {
       family_id: family,
       template: spec?.[0] ?? family,
-      rust_handler: spec?.[1] ?? (runtimeAdapterMembers.length ? "set_waterlogged_target_with_ledger" : null),
-      handler_contract_exists: Boolean(spec?.[2]) || runtimeAdapterMembers.length > 0,
+      rust_handler: spec?.[1] ?? null,
+      handler_contract_exists: Boolean(spec?.[2]),
       runtime_adapter_member_count: runtimeAdapterMembers.length,
       runtime_adapter_member_ids: runtimeAdapterMembers.sort(),
-      integration_gate: spec?.[3] ?? (runtimeAdapterMembers.length
-        ? "owner_target_state_transaction"
-        : "source_family_requires_runtime_adapter"),
+      integration_gate: spec?.[3] ?? "source_family_requires_runtime_adapter",
       member_count: members.length,
       member_ids: members.sort(),
     };
