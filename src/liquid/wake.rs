@@ -221,8 +221,8 @@ impl FluidOwnerEventWakeFrontier {
         Ok(())
     }
 
-    /// Consume a bounded prefix of immutable owner events. Every edited cell wakes itself and its
-    /// downward/four-horizontal neighborhood, restricted to this owner tile. History gaps,
+    /// Consume a bounded prefix of immutable owner events. Every edited cell wakes itself, the
+    /// cell above and four horizontal neighbors, restricted to this owner tile. History gaps,
     /// stale epochs, malformed events and queue overflow reject the complete mutation.
     pub fn ingest_owner_events(
         &mut self,
