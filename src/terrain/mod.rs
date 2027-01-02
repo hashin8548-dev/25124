@@ -36,7 +36,8 @@ use crate::{
         MinecraftBlockStateAssetCatalog, MinecraftModelAssetCatalog, ModelGeometry, NamespacedId,
         RenderClass, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION, SelectionShape,
         StaticBlockAdapter, BooleanStateInteractionAdapter, BigGlobeSourceAdapter, SourceBlockstateGeometryAdapter, WaterloggedBlockAdapter, UnitBox,
-        VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelWorldOwner,
+        VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelFluidLedger,
+        VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
         minecraft_model_material_key, raycast_blocks,
     },
@@ -422,6 +423,7 @@ fn create_initial_terrain_voxel_owner(
     region: &crate::voxel::VoxelChunkRegion,
     registry: BlockStateRegistry,
     edit_ledger_revision: u64,
+    fluid_ledger_revision: u64,
 ) -> Result<VoxelWorldOwner, String> {
     let shape_table = CollisionShapeTable::from_registry(&registry)?;
     let initial_origin = BlockPosition {
@@ -433,7 +435,7 @@ fn create_initial_terrain_voxel_owner(
             .checked_mul(SOURCE_CHUNK_EDGE)
             .ok_or_else(|| "terrain owner initial rebase Z coordinate overflows".to_owned())?,
     };
-    VoxelWorldOwner::new_with_edit_ledger_revision(
+    VoxelWorldOwner::new_with_ledgers_revisions(
         world_id,
         world_revision,
         region.clone(),
@@ -442,6 +444,7 @@ fn create_initial_terrain_voxel_owner(
         BTreeSet::new(),
         initial_origin,
         edit_ledger_revision,
+        fluid_ledger_revision,
     )
 }
 
@@ -1695,6 +1698,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<crate::voxel::BlockBehaviorOwnerEventCursor>()
             .init_resource::<VoxelChunkProductRegistry>()
             .init_resource::<VoxelEditLedger>()
+            .init_resource::<VoxelFluidLedger>()
             .init_resource::<VoxelInteractionSettings>()
             .init_resource::<VoxelInteractionTarget>()
             .add_systems(
@@ -4245,6 +4249,7 @@ struct VoxelChunkReadViewStateParams<'w> {
     config: Res<'w, RuntimeConfig>,
     state: Res<'w, TerrainStreamingState>,
     voxel_edit_ledger: Res<'w, VoxelEditLedger>,
+    voxel_fluid_ledger: Res<'w, VoxelFluidLedger>,
     grid: Res<'w, GridSpec>,
     origin: Res<'w, WorldOrigin>,
     model_assets: Res<'w, MinecraftModelAssetRuntime>,
@@ -4279,6 +4284,7 @@ fn sync_voxel_chunk_read_views(
         config,
         state,
         voxel_edit_ledger,
+        voxel_fluid_ledger,
         grid,
         origin,
         model_assets,
@@ -4388,6 +4394,23 @@ fn sync_voxel_chunk_read_views(
                         continue;
                     }
                 };
+            }
+            let fluid_ledger_revision = voxel_fluid_ledger.revision_for_world(&config.world.id);
+            if fluid_ledger_revision < epoch.fluid_ledger_revision() {
+                warn!(
+                    "VoxelTerrain region {:?} owner fluid-ledger cursor {} is ahead of world ledger {}; keeping the prior read epoch and deferring fluid work",
+                    root.coord,
+                    epoch.fluid_ledger_revision(),
+                    fluid_ledger_revision
+                );
+            } else if fluid_ledger_revision > epoch.fluid_ledger_revision() {
+                match owner.publish_fluid_ledger_revision(&voxel_fluid_ledger) {
+                    Ok(synchronized) => epoch = synchronized,
+                    Err(error) => warn!(
+                        "VoxelTerrain region {:?} could not validate/catch up its settled-fluid ledger; read rendering remains available and fluid work stays deferred: {error}",
+                        root.coord
+                    ),
+                }
             }
             Some(epoch)
         } else {
@@ -4571,6 +4594,7 @@ fn sync_voxel_chunk_read_views(
                 region,
                 registry.clone(),
                 voxel_edit_ledger.revision_for_world(&config.world.id),
+                voxel_fluid_ledger.revision_for_world(&config.world.id),
             ) {
                 Ok(owner) => Arc::new(owner),
                 Err(error) => {
