@@ -2280,7 +2280,8 @@ fn minecraft_model_unresolved_source_lane_uses_dirt_only_for_unmapped_owner_text
 
 /// C79 acceptance: the populated strict preview loader and revision-aware production
 /// mesher must resolve all three approved render-only identities through exact owner PBR
-/// mappings, without registering a canonical block or invoking the generic Dirt fallback.
+/// mappings. Supplemental candidate descriptors may remain on Unresolved rows, but they
+/// must not register canonical runtime definitions.
 #[test]
 fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_mesh_materials() {
     let config = runtime_config();
@@ -2349,12 +2350,33 @@ fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_
             .find(|entry| entry.block_id == block_id)
             .expect("strict canonical catalogue identity");
         assert_eq!(canonical.status, MappingStatus::Unresolved, "{block_id}");
-        assert!(canonical.definition.is_none(), "{block_id}");
-        assert!(canonical.material_handle.is_none(), "{block_id}");
-        assert!(canonical.collision_shape_id.is_none(), "{block_id}");
+        let candidate_definition = canonical
+            .definition
+            .as_ref()
+            .unwrap_or_else(|| panic!("{block_id} must retain its unresolved preview candidate descriptor"));
+        assert_eq!(candidate_definition.block_id, id, "{block_id} candidate identity");
+
+        let expected_material_handle = match block_id {
+            "minecraft:oak_log" => "oak_log",
+            "minecraft:oak_planks" => "oak_planks",
+            "minecraft:sponge" => "sponge",
+            _ => unreachable!("C79 preview allowlist is fixed"),
+        };
+        assert_eq!(
+            canonical.material_handle.as_deref(),
+            Some(expected_material_handle),
+            "{block_id} preview candidate owner-material handle"
+        );
+        assert_eq!(
+            canonical.collision_shape_id.as_deref(),
+            Some("physics_sandbox:full_cube"),
+            "{block_id} preview candidate retains its provisional full-cube descriptor"
+        );
+        // Admission is defined by the strict registry, not by whether an unresolved
+        // candidate row retains preview/material/capability evidence.
         assert!(
             strict_catalogue.registry.definition(&id).is_none(),
-            "{block_id} must remain absent from the strict registry"
+            "{block_id} must remain absent from the strict runtime registry"
         );
 
         let placeable = catalogue
