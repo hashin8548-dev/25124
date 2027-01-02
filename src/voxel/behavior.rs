@@ -1433,39 +1433,138 @@ struct PinnedFacingPlacementRule {
 // Each row is keyed by the registered ID; source family or properties never
 // imply membership in this table.
 const PINNED_FACING_PLACEMENT_RULES: &[PinnedFacingPlacementRule] = &[
-    PinnedFacingPlacementRule {\n        block_path: "black_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "blue_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "brown_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "cyan_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "gray_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "green_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "light_blue_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "light_gray_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "lime_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "magenta_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "orange_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "pink_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "purple_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "red_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "white_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "yellow_shulker_box",\n        transform: PinnedFacingPlacementTransform::ClickedFace,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "black_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "blue_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "brown_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "cyan_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "gray_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "green_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "light_blue_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "light_gray_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "lime_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "magenta_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "orange_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "pink_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "purple_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "red_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "white_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
-    PinnedFacingPlacementRule {\n        block_path: "yellow_glazed_terracotta",\n        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,\n    },
+    PinnedFacingPlacementRule {
+        block_path: "black_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "blue_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "brown_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "cyan_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "gray_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "green_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "light_blue_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "light_gray_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "lime_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "magenta_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "orange_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "pink_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "purple_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "red_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "white_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "yellow_shulker_box",
+        transform: PinnedFacingPlacementTransform::ClickedFace,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "black_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "blue_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "brown_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "cyan_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "gray_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "green_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "light_blue_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "light_gray_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "lime_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "magenta_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "orange_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "pink_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "purple_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "red_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "white_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
+    PinnedFacingPlacementRule {
+        block_path: "yellow_glazed_terracotta",
+        transform: PinnedFacingPlacementTransform::OppositePlayerFacing,
+    },
 ];
 
 fn pinned_facing_placement_rule(block_id: &NamespacedId) -> Option<PinnedFacingPlacementRule> {
