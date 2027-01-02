@@ -398,6 +398,8 @@ function buildFactoryMethodFixture({
     factoryCode = Buffer.from([0xa7, 0x00, 0x00, 0xb0]);
   } else if (mode === "other-return") {
     factoryCode = Buffer.from([0xb1]);
+  } else if (mode === "unknown-return-token") {
+    factoryCode = Buffer.from([0x2a, 0xb0]);
   } else {
     const helperPrefix = sameJarHelper || sameJarHelperCycle
       ? [0xb8, (helperCall >>> 8) & 0xff, helperCall & 0xff]
@@ -760,6 +762,7 @@ test("factory interpreter rejects dup2/pop2, wide, branches, non-ARETURN and unr
     ["wide", /unsupported factory helper opcode 0xc4/],
     ["branch", /unsupported factory helper opcode 0xa7/],
     ["other-return", /unsupported factory helper opcode 0xb1/],
+    ["unknown-return-token", /ARETURN has no statically known registered block result/],
     ["trailing-after-areturn", /factory helper must have one final ARETURN/],
     ["extra-stack", /ARETURN leaves extra operand-stack values/],
   ]) {
