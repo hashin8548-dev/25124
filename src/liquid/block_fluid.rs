@@ -1713,6 +1713,59 @@ mod tests {
     }
 
     #[test]
+    fn runtime_checkpoint_resume_matches_uninterrupted_donor_fairness() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let donors = [pos(-4, 5, 0), pos(-2, 5, 0), pos(0, 5, 0)];
+        let cells = donors.iter().copied().map(|position| {
+            fluid_sample(
+                position,
+                SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+                water.clone(),
+            )
+        }).collect::<Vec<_>>();
+        let initial = snapshot_with_donors(cells, donors.to_vec());
+        let rules = FluidStepRules { max_processed_cells: 1, max_horizontal_transfer: 1 };
+
+        let first_tick = plan_block_fluid_step_with_cursor(
+            &initial, rules, FluidDonorCursor::default(),
+        ).unwrap();
+        assert_eq!(first_tick.processed_donor_positions, vec![donors[0]]);
+        assert!(first_tick.is_noop());
+
+        // A runtime with no writes removes the processed donor from the next frontier; the
+        // cursor intentionally remains at that donor so selection resumes strictly after it.
+        let next_frontier = donors[1..].to_vec();
+        let next_snapshot = FluidWorldSnapshot {
+            token: initial.token.clone(),
+            tick: initial.tick + 1,
+            donor_positions: next_frontier.clone(),
+            cells: initial.cells.clone(),
+        };
+        let cursor = first_tick.next_donor_cursor;
+        let uninterrupted = plan_block_fluid_step_with_cursor(&next_snapshot, rules, cursor).unwrap();
+
+        let checkpoint = FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &next_snapshot, Some(&next_frontier), cursor,
+        ).unwrap();
+        let serialized = serde_json::to_vec(&checkpoint).unwrap();
+        let decoded: FluidPersistenceCheckpoint = serde_json::from_slice(&serialized).unwrap();
+        let restored = decoded.restore_runtime_state(&next_snapshot.token).unwrap();
+        let resumed_snapshot = FluidWorldSnapshot {
+            token: next_snapshot.token.clone(),
+            tick: restored.tick,
+            donor_positions: restored.active_donor_frontier.clone().unwrap(),
+            cells: next_snapshot.cells.clone(),
+        };
+        let resumed = plan_block_fluid_step_with_cursor(
+            &resumed_snapshot, rules, restored.donor_cursor,
+        ).unwrap();
+
+        assert_eq!(resumed, uninterrupted);
+        assert_eq!(resumed.processed_donor_positions, vec![donors[1]]);
+        assert_eq!(resumed.next_donor_cursor, uninterrupted.next_donor_cursor);
+    }
+
+    #[test]
     fn runtime_checkpoint_distinguishes_uninitialized_from_initialized_empty_frontier() {
         let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
         let sample = fluid_sample(
