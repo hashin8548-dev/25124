@@ -281,6 +281,7 @@ function buildFactoryMethodFixture({
   externalSuperclass = false,
   registryShape = {},
 } = {}) {
+  const registryShapeConfig = registryShape ?? {};
   const cjtBuilder = createClassFileBuilder({ className: "cjt" });
   const objectConstructor = cjtBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
   const cjt = cjtBuilder.build({
@@ -328,6 +329,10 @@ function buildFactoryMethodFixture({
   const rootFactory = registryBuilder.addMethodRef("cju", "a", rootDescriptor);
   const registrar = registryBuilder.addMethodRef("cju", "a", "(Ljava/lang/String;Lcjt;)Lcjt;");
   const field = registryBuilder.addFieldRef("cju", "warpedStem", "Lcjt;");
+  const wrongStringField = registryShapeConfig.wrongIdValue
+    ? registryBuilder.addFieldRef("cju", "unrelatedId", "Ljava/lang/String;") : null;
+  const wrongBlockField = (registryShapeConfig.wrongBlockValue || registryShapeConfig.wrongFactoryValue)
+    ? registryBuilder.addFieldRef("cju", "unrelatedBlock", "Lcjt;") : null;
   const id = registryBuilder.addString("warped_stem");
   const idAgain = registryBuilder.addString("warped_stem");
   const leafClass = registryBuilder.addClass("example/LeafBlock");
@@ -409,13 +414,17 @@ function buildFactoryMethodFixture({
     max_stack: 3, max_locals: 1, code: factoryCode,
     exception_table_count: mode === "exception-table" ? 1 : 0,
   };
-  const registryShapeConfig = registryShape ?? {};
   const initializer = [];
-  const appendFactoryCall = () => initializer.push(0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff);
+  const appendFactoryCall = () => initializer.push(
+    0x01, 0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff,
+  );
   const appendDirectNew = (classIndex) => initializer.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
   const leafConstructorNoArg = registryBuilder.addMethodRef("example/LeafBlock", "<init>", "()V");
   if (registryShapeConfig.constructionBeforeId) appendFactoryCall();
   initializer.push(0x12, id);
+  if (registryShapeConfig.wrongIdValue) {
+    initializer.push(0x57, 0xb2, (wrongStringField >>> 8) & 0xff, wrongStringField & 0xff);
+  }
   if (registryShapeConfig.nonBlockNew) {
     const constructorBeforeNew = registryShapeConfig.nonBlockConstructorBeforeNew === true;
     if (constructorBeforeNew) {
@@ -427,6 +436,7 @@ function buildFactoryMethodFixture({
       if (registryShapeConfig.duplicateNonBlockConstructor) {
         initializer.push(0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
       }
+      initializer.push(0x57);
     }
   }
   if (registryShapeConfig.duplicateIdString) initializer.push(0x12, idAgain);
@@ -443,8 +453,14 @@ function buildFactoryMethodFixture({
       }
     }
   }
+  if (registryShapeConfig.wrongBlockValue) {
+    initializer.push(0x57, 0xb2, (wrongBlockField >>> 8) & 0xff, wrongBlockField & 0xff);
+  }
   if ((registryShapeConfig.directNewCount ?? 0) > 1) appendDirectNew(alternateClass);
   if (registryShapeConfig.directOnly !== true && !registryShapeConfig.constructionBeforeId) appendFactoryCall();
+  if (registryShapeConfig.wrongFactoryValue) {
+    initializer.push(0x57, 0xb2, (wrongBlockField >>> 8) & 0xff, wrongBlockField & 0xff);
+  }
   if (secondFactory || registryShapeConfig.secondFactory) appendFactoryCall();
   if (!registryShapeConfig.omitRegistrar) {
     initializer.push(0xb8, (registrar >>> 8) & 0xff, registrar & 0xff);
@@ -463,7 +479,11 @@ function buildFactoryMethodFixture({
   const registry = {
     name: "cju.class",
     bytes: registryBuilder.build({
-      fields: [{ name: "warpedStem", descriptor: "Lcjt;", access_flags: 0x0009 }],
+      fields: [
+        { name: "warpedStem", descriptor: "Lcjt;", access_flags: 0x0009 },
+        ...(wrongStringField ? [{ name: "unrelatedId", descriptor: "Ljava/lang/String;", access_flags: 0x0009 }] : []),
+        ...(wrongBlockField ? [{ name: "unrelatedBlock", descriptor: "Lcjt;", access_flags: 0x0009 }] : []),
+      ],
       methods: registryMethods,
     }),
   };
@@ -631,12 +651,12 @@ test("registry helper-returned subclass resolves through NEW, matching construct
   assert.equal(registration.implementation_class, "example.LeafBlock");
   assert.equal(registration.implementation_class_resolution, "helper_returned_new_block_allocation");
   assert.deepEqual(registration.factory_call_trace.root_factory_calls.map((entry) => [entry.pc, entry.opcode, entry.owner, entry.name, entry.descriptor]), [
-    [2, "b8", "cju", "a", "(Ldqa;)Lcjt;"],
+    [3, "b8", "cju", "a", "(Ldqa;)Lcjt;"],
   ]);
   assert.deepEqual(registration.factory_call_trace.registrar_call, {
-    pc: 5, opcode: "b8", owner: "cju", name: "a", descriptor: "(Ljava/lang/String;Lcjt;)Lcjt;",
+    pc: 6, opcode: "b8", owner: "cju", name: "a", descriptor: "(Ljava/lang/String;Lcjt;)Lcjt;",
   });
-  assert.equal(registration.registry_write_pc, 8);
+  assert.equal(registration.registry_write_pc, 9);
   assert.deepEqual(extraction.registry_segment_structure, {
     expected_registry_segment_count: 1,
     segments_with_one_id_string: 1,
@@ -649,6 +669,7 @@ test("registry helper-returned subclass resolves through NEW, matching construct
     registry_constructor_helper_count: 0,
     registrar_last_invocation_count: 1,
     putstatic_immediately_after_registrar_count: 1,
+    segments_with_registrar_argument_provenance: 1,
   });
   assert.deepEqual(registration.factory_call_trace.terminal_allocations.map((entry) => [
     entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor, entry.areturn_pc,
@@ -760,6 +781,22 @@ test("registry segments enforce one ID, exact registrar, one exclusive construct
     [{ paddingBeforePutstatic: true }, /PUTSTATIC must immediately follow the registrar by three bytes/],
     [{ constructionBeforeId: true }, /ID\/construction\/registrar\/PUTSTATIC order is invalid/],
     [{ secondFactory: true }, /non-pinned or ambiguous block-returning helper call/],
+  ];
+  for (const [registryShape, pattern] of cases) {
+    const fixture = buildFactoryMethodFixture({ registryShape });
+    assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+      fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+    ), pattern, JSON.stringify(registryShape));
+  }
+});
+
+test("registry registrar arguments must retain exact ID-literal and construction-value provenance", () => {
+  const cases = [
+    [{ wrongIdValue: true }, /registrar String argument does not originate from the unique registry ID literal/],
+    [{
+      wrongBlockValue: true, directNewCount: 1, directOnly: true,
+    }, /registrar Block argument does not originate from the uniquely constructed direct NEW allocation/],
+    [{ wrongFactoryValue: true }, /registrar Block argument does not originate from the approved factory call/],
   ];
   for (const [registryShape, pattern] of cases) {
     const fixture = buildFactoryMethodFixture({ registryShape });

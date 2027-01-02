@@ -515,7 +515,7 @@ export function buildClassAudit(classEntries, source = {}) {
 
 export const BLOCK_BASE_CLASS = "cjt";
 export const EXPECTED_VANILLA_BLOCK_REGISTRATIONS = 933;
-export const BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION = "1.2.0";
+export const BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION = "1.3.0";
 export const EXPECTED_CJU_BLOCK_FACTORY_METHODS = Object.freeze([
   "cju.a(Lbzq;)Lcjm;",
   "cju.a(Lbzq;Lcvn$c;)Lcqj;",
@@ -967,6 +967,204 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
   }
 }
 
+
+/**
+ * Verifies the two values actually consumed by a pinned cju registrar call.
+ *
+ * This is deliberately not a JVM verifier or general interpreter. It walks only
+ * one straight-line cju.<clinit> registration interval and accounts for the
+ * category-1 stack effects of the instructions observed in the pinned 1.19.2
+ * initializer. Any other opcode, category-2 value, or control-flow instruction
+ * fails closed. Factory-return allocation identity is independently proven by
+ * traceReturnedBlockAllocations before the extraction is accepted.
+ */
+const REGISTRY_SEGMENT_OPCODE_ALLOWLIST = new Set([
+  0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0c, 0x0d,
+  0x10, 0x11, 0x12, 0x13, 0x57, 0x59,
+  0xb2, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xc0,
+]);
+
+function verifyRegistryRegistrarArgumentProvenance({
+  code, summary, segmentStartPc, registrarCall, selectedString,
+  directAllocation, blockConstructor, rootFactoryCall, blockId,
+}) {
+  const label = "registry argument provenance for " + blockId;
+  const invocationByPc = new Map(summary.method_invocations.map((entry) => [entry.pc, entry]));
+  const fieldByPc = new Map(summary.field_accesses.map((entry) => [entry.pc, entry]));
+  const constantByPc = new Map((summary.constant_loads ?? []).map((entry) => [entry.pc, entry]));
+  const stringByPc = new Map(summary.string_loads.map((entry) => [entry.pc, entry]));
+  const allocationByPc = new Map(summary.new_classes.map((entry) => [entry.pc, entry]));
+  const stack = [];
+
+  function popCategory1(pc, purpose) {
+    if (stack.length === 0) throw new Error(label + ": operand-stack underflow at pc " + pc + " while reading " + purpose);
+    const value = stack.pop();
+    if (value?.category !== 1) {
+      throw new Error(label + ": non-category-1 value at pc " + pc + " while reading " + purpose);
+    }
+    return value;
+  }
+
+  function pushUnknown(origin, category = 1) {
+    if (category !== 1) throw new Error(label + ": category-2 value is outside the pinned registry interval contract");
+    stack.push({ kind: "unknown", category, origin });
+  }
+
+  if (!Buffer.isBuffer(code)) code = Buffer.from(code);
+  if (!Number.isInteger(segmentStartPc) || segmentStartPc < 0 ||
+      !Number.isInteger(registrarCall?.pc) || registrarCall.pc < segmentStartPc) {
+    throw new Error(label + ": invalid registration interval bounds");
+  }
+
+  let registrarSeen = false;
+  for (let pc = segmentStartPc; pc <= registrarCall.pc;) {
+    const opcode = code[pc];
+    if (!REGISTRY_SEGMENT_OPCODE_ALLOWLIST.has(opcode)) {
+      throw new Error(label + ": unsupported straight-line registry opcode 0x" +
+        Number(opcode).toString(16).padStart(2, "0") + " at pc " + pc);
+    }
+    const end = checkedInstructionEnd(code, pc, label);
+    if (end > registrarCall.pc + 3) {
+      throw new Error(label + ": instruction crosses registrar boundary at pc " + pc);
+    }
+    if (pc === registrarCall.pc) {
+      const invocation = invocationByPc.get(pc);
+      if (opcode !== 0xb8 || !invocation ||
+          invocation.owner !== BLOCKS_REGISTRY_CLASS || invocation.name !== "a" ||
+          invocation.descriptor !== "(Ljava/lang/String;Lcjt;)Lcjt;") {
+        throw new Error(label + ": expected exact pinned registrar operands at pc " + pc);
+      }
+      const blockArgument = popCategory1(pc, "registrar block argument");
+      const idArgument = popCategory1(pc, "registrar ID argument");
+      if (stack.length !== 0) {
+        throw new Error(label + ": unexpected operand-stack values remain below registrar arguments at pc " + pc);
+      }
+      if (idArgument.kind !== "string" || idArgument.pc !== selectedString.pc ||
+          idArgument.value !== selectedString.value) {
+        throw new Error(label + ": registrar String argument does not originate from the unique registry ID literal at pc " +
+          selectedString.pc);
+      }
+      if (directAllocation) {
+        if (blockArgument.kind !== "allocation" ||
+            blockArgument.class_name !== directAllocation.class_name ||
+            blockArgument.allocation_pc !== directAllocation.pc ||
+            !blockArgument.initialized ||
+            blockArgument.constructor_pc !== blockConstructor?.constructor_pc ||
+            blockArgument.constructor_descriptor !== blockConstructor?.constructor_descriptor ||
+            blockArgument.constructor_owner !== directAllocation.class_name) {
+          throw new Error(label + ": registrar Block argument does not originate from the uniquely constructed direct NEW allocation");
+        }
+      } else if (!rootFactoryCall || blockArgument.kind !== "factory_result" ||
+          blockArgument.factory_call_pc !== rootFactoryCall.pc) {
+        throw new Error(label + ": registrar Block argument does not originate from the approved factory call");
+      }
+      if (end !== registrarCall.pc + 3) {
+        throw new Error(label + ": registrar invocation is not the expected three-byte INVOKESTATIC");
+      }
+      registrarSeen = true;
+      break;
+    }
+
+    if (opcode === 0x01 || (opcode >= 0x03 && opcode <= 0x08) ||
+        opcode === 0x0c || opcode === 0x0d || opcode === 0x10 || opcode === 0x11) {
+      pushUnknown("category-1 constant@" + pc);
+    } else if (opcode === 0x12 || opcode === 0x13) {
+      const constant = constantByPc.get(pc);
+      if (!constant) throw new Error(label + ": LDC lacks exact constant-pool evidence at pc " + pc);
+      const string = stringByPc.get(pc);
+      if (constant.constant_pool_tag === 8 && string) {
+        stack.push({ kind: "string", category: 1, pc, value: string.value });
+      } else if (constant.constant_pool_tag === 3 || constant.constant_pool_tag === 4) {
+        pushUnknown("numeric-constant@" + pc);
+      } else {
+        throw new Error(label + ": unsupported constant-pool token in registry interval at pc " + pc +
+          " (tag " + constant.constant_pool_tag + ")");
+      }
+    } else if (opcode === 0x57) {
+      popCategory1(pc, "POP");
+    } else if (opcode === 0x59) {
+      const value = stack.at(-1);
+      if (!value || value.category !== 1) {
+        throw new Error(label + ": DUP requires one category-1 value at pc " + pc);
+      }
+      stack.push(value);
+    } else if (opcode === 0xb2) {
+      const field = fieldByPc.get(pc);
+      if (!field) throw new Error(label + ": GETSTATIC lacks exact field evidence at pc " + pc);
+      if (descriptorCategory(field.descriptor) !== "category1") {
+        throw new Error(label + ": category-2 GETSTATIC is unsupported at pc " + pc);
+      }
+      pushUnknown("GETSTATIC " + field.owner + "." + field.name + "@" + pc);
+    } else if (opcode === 0xbb) {
+      const allocation = allocationByPc.get(pc);
+      if (!allocation) throw new Error(label + ": NEW lacks exact class evidence at pc " + pc);
+      stack.push({
+        kind: "allocation", category: 1, class_name: allocation.class_name,
+        allocation_pc: pc, initialized: false, constructor_pc: null,
+        constructor_descriptor: null, constructor_owner: null,
+      });
+    } else if (opcode === 0xc0) {
+      if (stack.length === 0 || stack.at(-1).category !== 1) {
+        throw new Error(label + ": CHECKCAST requires one category-1 reference at pc " + pc);
+      }
+    } else if (opcode === 0xb6 || opcode === 0xb7 || opcode === 0xb8 ||
+               opcode === 0xb9 || opcode === 0xba) {
+      const invocation = invocationByPc.get(pc);
+      if (!invocation || invocation.opcode !== opcode.toString(16).padStart(2, "0")) {
+        throw new Error(label + ": invoke instruction lacks matching constant-pool evidence at pc " + pc);
+      }
+      const shape = descriptorTypes(invocation.descriptor);
+      for (const parameter of shape.parameters) {
+        if (descriptorCategory(parameter) !== "category1") {
+          throw new Error(label + ": category-2 invocation parameter is unsupported at pc " + pc);
+        }
+      }
+      const returnCategory = descriptorCategory(shape.returnType);
+      if (returnCategory === "category2") {
+        throw new Error(label + ": category-2 invocation return is unsupported at pc " + pc);
+      }
+      for (let index = shape.parameters.length - 1; index >= 0; index--) {
+        popCategory1(pc, "invocation parameter " + index);
+      }
+      const receiver = opcode === 0xb8 || opcode === 0xba
+        ? null : popCategory1(pc, "invocation receiver");
+      if (invocation.name === "<init>") {
+        if (opcode !== 0xb7 || shape.returnType !== "V" || receiver?.kind !== "allocation") {
+          throw new Error(label + ": constructor invocation is not backed by a NEW receiver at pc " + pc);
+        }
+        if (receiver.class_name !== invocation.owner) {
+          throw new Error(label + ": NEW/constructor owner mismatch at pc " + pc);
+        }
+        if (receiver.initialized) {
+          throw new Error(label + ": one NEW allocation is initialized more than once at pc " + pc);
+        }
+        receiver.initialized = true;
+        receiver.constructor_pc = pc;
+        receiver.constructor_descriptor = invocation.descriptor;
+        receiver.constructor_owner = invocation.owner;
+      } else if (opcode === 0xb7) {
+        throw new Error(label + ": non-constructor INVOKESPECIAL is unsupported at pc " + pc);
+      }
+      if (returnCategory !== "void") {
+        if (rootFactoryCall && pc === rootFactoryCall.pc) {
+          if (invocation.owner !== rootFactoryCall.owner || invocation.name !== rootFactoryCall.name ||
+              invocation.descriptor !== rootFactoryCall.descriptor) {
+            throw new Error(label + ": approved factory call identity changed at pc " + pc);
+          }
+          stack.push({ kind: "factory_result", category: 1, factory_call_pc: pc });
+        } else {
+          pushUnknown("invocation-result@" + pc);
+        }
+      }
+    } else {
+      throw new Error(label + ": unhandled registry provenance opcode at pc " + pc);
+    }
+    pc = end;
+  }
+  if (!registrarSeen) throw new Error(label + ": registrar invocation was not reached");
+  return true;
+}
+
 function extractRegistryRegistrations(classAudit, classByName, expectedCount, getRawClass, options = {}) {
   const registry = classByName.get(BLOCKS_REGISTRY_CLASS);
   if (!registry) throw new Error("missing class bytes for registry class " + BLOCKS_REGISTRY_CLASS);
@@ -980,7 +1178,13 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     throw new Error("registry mapping coverage mismatch: expected " + expectedCount +
       " object-field writes, found " + writes.length);
   }
-  getRawClass(BLOCKS_REGISTRY_CLASS, "registry");
+  const rawRegistry = getRawClass(BLOCKS_REGISTRY_CLASS, "registry");
+  const rawInitializer = rawRegistry.parsed.methods.find((method) =>
+    method.name === "<clinit>" && method.descriptor === "()V");
+  if (!rawInitializer?.bytecode_base64 || !rawInitializer.bytecode_summary?.constant_loads) {
+    throw new Error("pinned registry initializer lacks raw bytecode/constant provenance");
+  }
+  const rawInitializerCode = Buffer.from(rawInitializer.bytecode_base64, "base64");
 
   const registrations = [];
   const helperEvidence = new Map();
@@ -999,6 +1203,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     registry_constructor_helper_count: 0,
     registrar_last_invocation_count: 0,
     putstatic_immediately_after_registrar_count: 0,
+    segments_with_registrar_argument_provenance: 0,
   };
 
   function extendsBlock(className, active = []) {
@@ -1161,6 +1366,19 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       structure.block_constructor_count++;
     }
 
+    verifyRegistryRegistrarArgumentProvenance({
+      code: rawInitializerCode,
+      summary: rawInitializer.bytecode_summary,
+      segmentStartPc: previousPc < 0 ? 0 : previousPc + 3,
+      registrarCall,
+      selectedString,
+      directAllocation: hasDirect ? directAllocations[0] : null,
+      blockConstructor,
+      rootFactoryCall: hasHelper ? rootFactoryCalls[0] : null,
+      blockId,
+    });
+    structure.segments_with_registrar_argument_provenance++;
+
     const tracedAllocations = [];
     const traceMethods = new Map();
     const sameJarCallEdges = [];
@@ -1266,7 +1484,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       structure.segments_with_one_registrar !== expectedCount ||
       structure.segments_with_exclusive_construction_path !== expectedCount ||
       structure.registrar_last_invocation_count !== expectedCount ||
-      structure.putstatic_immediately_after_registrar_count !== expectedCount) {
+      structure.putstatic_immediately_after_registrar_count !== expectedCount ||
+      structure.segments_with_registrar_argument_provenance !== expectedCount) {
     throw new Error("registry segment structural count invariant failed");
   }
   if (expectedCount === EXPECTED_VANILLA_BLOCK_REGISTRATIONS) {
