@@ -877,7 +877,7 @@ mod tests {
     };
     use crate::voxel::{
         BlockPosition, BlockStateKey, FluidKind, NamespacedId, VoxelEditLedger,
-        VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelInventory, VoxelItemRegistry,
+        VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelInventory,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -1688,7 +1688,9 @@ mod tests {
             PersistedVoxelFluidCell { position: [1, 2, 3], record: record.clone() },
         ];
         duplicate.voxel_fluid_ledger_revision = 2;
-        duplicate.write_atomic(&path).unwrap();
+        // Deliberately bypass write_atomic: that writer correctly rejects invalid live state,
+        // while this test exercises fail-closed validation of an externally malformed save.
+        std::fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
         assert!(WorldStateFile::load_or_default(&path, "test-world")
             .unwrap_err().to_string().contains("duplicate voxel fluid coordinate"));
         let mut invalid = sample_state();
@@ -1696,7 +1698,7 @@ mod tests {
             position: [0, 0, 0], record,
         });
         invalid.voxel_fluid_ledger_revision = 0;
-        invalid.write_atomic(&path).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(WorldStateFile::load_or_default(&path, "test-world")
             .unwrap_err().to_string().contains("below its 1 live records"));
         cleanup_save_files(&path);
