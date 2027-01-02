@@ -1,10 +1,11 @@
 mod state;
 
 pub use state::{
+    CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION,
     CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
     CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
-    PersistedFragmentState, PersistedTerrainExcavation, PersistedVoxelBlockEdit,
-    PersistedVoxelFluidCell, WorldStateFile,
+    PersistedFluidRuntimeCheckpoint, PersistedFragmentState, PersistedTerrainExcavation,
+    PersistedVoxelBlockEdit, PersistedVoxelFluidCell, WorldStateFile,
 };
 
 use std::{
@@ -170,9 +171,10 @@ fn save_world_on_f5(
     target: Res<WorldSaveTarget>,
     mut menu_feedback: ResMut<MenuFeedback>,
     config: Res<RuntimeConfig>,
-    previous_state: Res<WorldStateFile>,
+    mut previous_state: ResMut<WorldStateFile>,
     voxel_edit_ledger: Res<VoxelEditLedger>,
     voxel_fluid_ledger: Res<VoxelFluidLedger>,
+    mut fluid_runtime_coordinator: Option<ResMut<crate::terrain::SettledFluidCoordinatorRuntime>>,
     voxel_inventory: Res<VoxelInventory>,
     origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
@@ -289,6 +291,27 @@ fn save_world_on_f5(
             record,
         })
         .collect();
+    // Preserve per-owner scheduler checkpoints even while the production profile set is
+    // unavailable. The dormant FixedUpdate path must not erase a previously durable queue,
+    // frontier, fairness cursor or tick just because no admitted profiles are mounted.
+    snapshot.fluid_runtime_checkpoint_schema_version =
+        CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION;
+    snapshot.fluid_runtime_checkpoints = previous_state.fluid_runtime_checkpoints.clone();
+    if let Some(coordinator) = fluid_runtime_coordinator.as_deref() {
+        for checkpoint in coordinator.persisted_checkpoints(&target.world_id) {
+            if let Some(previous) = snapshot.fluid_runtime_checkpoints.iter_mut().find(|saved| {
+                saved.owner_identity.world_id == checkpoint.owner_identity.world_id
+                    && saved.owner_identity.terrain_coord == checkpoint.owner_identity.terrain_coord
+            }) {
+                *previous = checkpoint;
+            } else {
+                snapshot.fluid_runtime_checkpoints.push(checkpoint);
+            }
+        }
+        snapshot.fluid_runtime_checkpoints.sort_unstable_by_key(|checkpoint| {
+            (checkpoint.owner_identity.world_id.clone(), checkpoint.owner_identity.terrain_coord)
+        });
+    }
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
@@ -317,8 +340,23 @@ fn save_world_on_f5(
         );
     }
 
+    if let Err(reason) = snapshot.validate_fluid_runtime_checkpoint_updates_from(&previous_state) {
+        error!("Could not safely snapshot settled-fluid runtime checkpoints: {reason}");
+        menu_feedback.message =
+            format!("Save failed to preserve settled-fluid runtime checkpoint: {reason}");
+        menu_feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
+
     match snapshot.write_atomic(&target.state_path) {
         Ok(()) => {
+            // The primary now durably contains the merged donor frontier and the exact
+            // sequence-bound wake receipts. Only now may the in-memory queue acknowledge them.
+            if let Some(coordinator) = fluid_runtime_coordinator.as_deref_mut() {
+                coordinator.acknowledge_after_durable_checkpoint(&target.world_id);
+            }
+            // The in-memory previous state is the monotonic baseline for every subsequent save.
+            *previous_state = snapshot.clone();
             let message = format!(
                 "Saved {} body states, {} fragments, {} excavated terrain columns, and {} edited voxel blocks.",
                 snapshot.bodies.len(),
