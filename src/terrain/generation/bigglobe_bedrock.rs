@@ -11,6 +11,9 @@ const BEDROCK_SEED_SALT: u64 = (-448_076_595_389_590_839_i64) as u64;
 const STAFFORD_MULTIPLIER_1: u64 = (-4_658_895_280_553_007_687_i64) as u64;
 const STAFFORD_MULTIPLIER_2: u64 = (-7_723_592_293_110_705_685_i64) as u64;
 const POSITIVE_DOUBLE_SCALE: f64 = f64::from_bits(0x3CA0_0000_0000_0000);
+/// Java Identifier.hashCode() for bigglobe:overworld/bedrock:
+/// 31 * "bigglobe".hashCode() + "overworld/bedrock".hashCode().
+const BEDROCK_FEATURE_IDENTIFIER_HASH: i32 = -665_291_192;
 
 pub(super) fn source_state_if_admitted(
     registry: &BlockStateRegistry,
@@ -30,9 +33,25 @@ pub(super) fn source_state_if_admitted(
     registry.canonicalize(&state).map(Some)
 }
 
-/// Source script profile; offset zero is certain and consumes no draw. Offsets 1..15
-/// consume one nextDouble each, in increasing Y order, from an independently seeded column RNG.
-pub(super) fn source_offset_mask(world_seed: u64, x: i64, z: i64) -> Result<u16, String> {
+/// Source-derived bedrock profile for one absolute world column.
+/// Offset zero is certain and consumes no draw. Offsets 1..15 consume one nextDouble each.
+///
+/// The source seed path is, in call order:
+/// 1. BigGlobeOverworldChunkGenerator: permute(worldSeed XOR salt, x, z).
+/// 2. BigGlobeChunkGenerator::runDecorators: permute(columnSeed, decorator_y).
+/// 3. runDecorators reseeds each configured feature with
+///    permute(ySeed, Identifier(feature).hashCode()).
+/// 4. ScriptedFeature wraps that MojangPermuter and the bedrock script consumes the draws.
+///
+/// decorator_y is exactly the Y argument passed to runDecorators. VoxelTerrain's current
+/// vertical adaptation anchors the 16-cell bedrock band at dimension.min_y, and passes
+/// dimension.min_y - 1 because the source JSON increments originY before its first write.
+pub(super) fn source_offset_mask(
+    world_seed: u64,
+    x: i64,
+    z: i64,
+    decorator_y: i32,
+) -> Result<u16, String> {
     let x = i32::try_from(x).map_err(|_| {
         format!("Big Globe 3.12.0 bedrock X coordinate {x} is outside signed 32-bit range")
     })?;
@@ -40,7 +59,10 @@ pub(super) fn source_offset_mask(world_seed: u64, x: i64, z: i64) -> Result<u16,
         format!("Big Globe 3.12.0 bedrock Z coordinate {z} is outside signed 32-bit range")
     })?;
 
-    let mut random_state = permute_column(world_seed ^ BEDROCK_SEED_SALT, x, z);
+    let column_seed = permute_column(world_seed ^ BEDROCK_SEED_SALT, x, z);
+    let y_seed = permute(column_seed, decorator_y);
+    let mut random_state = permute(y_seed, BEDROCK_FEATURE_IDENTIFIER_HASH);
+
     let mut mask = 1_u16;
     for offset in 1..16_u32 {
         let remainder = 1.0_f64 - f64::from(offset) * 0.0625_f64;
@@ -84,27 +106,50 @@ mod tests {
     use crate::voxel::{BlockBehaviorHandler, BlockStateDefinition, BlockStateRegistry};
 
     #[test]
-    fn source_rng_matches_golden_column_profiles() {
-        for (seed, x, z, expected) in [
-            (0_u64, 0_i64, 0_i64, 0x053F_u16),
-            (0x25124_u64, -41_i64, -1_i64, 0x00CF_u16),
-            (0x1234_5678_9ABC_DEF0_u64, i32::MAX as i64, i32::MIN as i64, 0x0157_u16),
-            (u64::MAX, -1_i64, -1_i64, 0x0097_u16),
-            (0x25124_u64, 15_i64, 15_i64, 0x000F_u16),
-            (0x25124_u64, 16_i64, 0_i64, 0x011F_u16),
+    fn source_rng_matches_golden_column_profiles_after_y_and_feature_reseeding() {
+        for (seed, x, z, decorator_y, expected) in [
+            (0_u64, 0_i64, 0_i64, -129_i32, 0x10DF_u16),
+            (0x25124_u64, -41_i64, -1_i64, -65_i32, 0x009D_u16),
+            (0x1234_5678_9ABC_DEF0_u64, i32::MAX as i64, i32::MIN as i64, -65_i32, 0x4A8F_u16),
+            (u64::MAX, -1_i64, -1_i64, -1_i32, 0x040B_u16),
+            (0x25124_u64, 15_i64, 15_i64, -65_i32, 0x038B_u16),
+            (0x25124_u64, 16_i64, 0_i64, -65_i32, 0x0107_u16),
+            (0x25124_u64, 1_i64, 2_i64, -64_i32, 0x0007_u16),
         ] {
             assert_eq!(
-                source_offset_mask(seed, x, z).unwrap(),
+                source_offset_mask(seed, x, z, decorator_y).unwrap(),
                 expected,
-                "world seed {seed:#018x}, column [{x}, {z}]"
+                "world seed {seed:#018x}, column [{x}, {z}], decorator Y {decorator_y}"
             );
         }
     }
 
     #[test]
+    fn bedrock_feature_identifier_hash_matches_java_identifier_contract() {
+        fn java_string_hash(value: &str) -> i32 {
+            value.bytes().fold(0_i32, |hash, byte| {
+                hash.wrapping_mul(31).wrapping_add(i32::from(byte))
+            })
+        }
+
+        let hash = java_string_hash("bigglobe")
+            .wrapping_mul(31)
+            .wrapping_add(java_string_hash("overworld/bedrock"));
+        assert_eq!(hash, BEDROCK_FEATURE_IDENTIFIER_HASH);
+        assert_eq!(hash as u32, 0xD858_7648);
+    }
+
+    #[test]
+    fn source_rng_depends_on_decorator_y() {
+        let base = source_offset_mask(0x25124, 1, 2, -65).unwrap();
+        let moved = source_offset_mask(0x25124, 1, 2, -64).unwrap();
+        assert_ne!(base, moved);
+    }
+
+    #[test]
     fn source_rng_rejects_columns_outside_minecraft_coordinate_domain() {
-        assert!(source_offset_mask(1, i64::from(i32::MAX) + 1, 0).is_err());
-        assert!(source_offset_mask(1, 0, i64::from(i32::MIN) - 1).is_err());
+        assert!(source_offset_mask(1, i64::from(i32::MAX) + 1, 0, -65).is_err());
+        assert!(source_offset_mask(1, 0, i64::from(i32::MIN) - 1, -65).is_err());
     }
 
     #[test]

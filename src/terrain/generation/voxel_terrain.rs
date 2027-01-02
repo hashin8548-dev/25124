@@ -305,7 +305,14 @@ fn generate_source_chunk_masked(
         }
     }
 
-    // A source Permuter is reset independently for each absolute world column.
+    let bedrock_min_y = i64::from(dimension.min_y);
+    let bedrock_max_y = bedrock_min_y + 16;
+    // The source feature receives finalBottomHeightI - 1. This 3D VoxelTerrain adapter
+    // anchors its basal 16-cell decorator band to the configured dimension lower bound.
+    let bedrock_decorator_y = dimension.min_y.checked_sub(1)
+        .ok_or_else(|| "Big Globe bedrock decorator Y underflowed the runtime coordinate domain".to_owned())?;
+
+    // Reproduce the source column -> Y -> configured-feature seed chain independently per column.
     let mut bedrock_masks = [0_u16; 16 * 16];
     if bedrock.is_some() {
         for local_z in z_start..z_end {
@@ -313,12 +320,15 @@ fn generate_source_chunk_masked(
                 let x = chunk_min_x + local_x;
                 let z = chunk_min_z + local_z;
                 bedrock_masks[(local_z * 16 + local_x) as usize] =
-                    bigglobe_bedrock::source_offset_mask(settings.seed, x, z)?;
+                    bigglobe_bedrock::source_offset_mask(
+                        settings.seed,
+                        x,
+                        z,
+                        bedrock_decorator_y,
+                    )?;
             }
         }
     }
-    let bedrock_min_y = i64::from(dimension.min_y);
-    let bedrock_max_y = bedrock_min_y + 16;
 
     for section_y in dimension.section_y_range() {
         let section_base = section_y
@@ -1183,6 +1193,8 @@ mod tests {
             BlockStateDefinition::full_cube("minecraft:bedrock").unwrap();
         bedrock_definition.capabilities.behavior = BlockBehaviorHandler::Static;
         bedrock_definition.capabilities.interactions.breakable = false;
+        bedrock_definition.capabilities.mining.hardness = Some(-1.0);
+        bedrock_definition.capabilities.mining.diggable = Some(false);
         registry.register(bedrock_definition).unwrap();
 
         let bedrock = source_state_if_admitted(&registry)
@@ -1203,7 +1215,7 @@ mod tests {
         .unwrap();
 
         for z in 0_i64..16 {
-            let mask = source_offset_mask(settings.seed, 15, z).unwrap();
+            let mask = source_offset_mask(settings.seed, 15, z, dimension.min_y - 1).unwrap();
             for offset in 0_i32..16 {
                 let y = dimension.min_y + offset;
                 let expected = if mask & (1_u16 << offset as u32) != 0 {
