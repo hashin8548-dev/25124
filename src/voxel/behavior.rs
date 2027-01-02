@@ -2748,7 +2748,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_identity_table_is_exact_and_unique() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_identity_table_exact() {
         assert_eq!(PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS.len(), 16);
         let mut seen = BTreeSet::new();
         for path in PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS {
@@ -2765,7 +2765,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_placement_reverses_player_facing_for_all_16_pinned_identities() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_transform_all_16() {
         let registry = pinned_glazed_terracotta_registry();
         let facings = [
             (BlockPlacementFacing::North, "south"),
@@ -2795,7 +2795,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_empty_generic_fallback_stays_inert() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_empty_fallback_inert() {
         let mut fallback =
             BlockStateDefinition::full_cube("minecraft:black_glazed_terracotta").unwrap();
         fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
@@ -2823,7 +2823,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_placement_rejects_malformed_schema_and_non_unclassified_handler() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_malformed_schema_fails_closed() {
         let selected = state("minecraft:red_glazed_terracotta");
 
         let mut invalid_domain =
@@ -2932,7 +2932,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_placement_does_not_transform_other_identities() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_non_cohort_passthrough() {
         let definition = pinned_glazed_terracotta_definition("test:red_glazed_terracotta");
         let selected = BlockStateKey::simple("test:red_glazed_terracotta").unwrap();
         let mut registry = BlockStateRegistry::new();

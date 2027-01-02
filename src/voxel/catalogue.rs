@@ -4357,7 +4357,7 @@ mod tests {
 
 
     #[test]
-    fn pinned_glazed_terracotta_facing_loader_rejects_malformed_canonical_schema() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_loader_schema_fail_closed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let (materials, assets) = project_context();
         let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
@@ -4438,7 +4438,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_restricted_registry_api_rejects_schema_or_capability_drift() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_restricted_registry_contract() {
         fn valid_definition(block_id: &str) -> BlockStateDefinition {
             let mut definition = BlockStateDefinition::full_cube(block_id).unwrap();
             definition.properties.insert(
@@ -4535,7 +4535,7 @@ mod tests {
     }
 
     #[test]
-    fn glazed_terracotta_facing_placement_uses_full_catalogue_and_same_owner_edit_transaction() {
+    fn source_family_metadata_does_not_inject_unverified_state_geometry_glazed_terracotta_loader_owner_ledger_transaction() {
         const EXPECTED_GLAZED: [&str; 16] = [
             "minecraft:black_glazed_terracotta",
             "minecraft:blue_glazed_terracotta",
