@@ -3,6 +3,52 @@
 //! This adapter ports the owner's local bytecode/resource evidence. It is intentionally gated:
 //! the target's canonical registry must explicitly admit Minecraft Bedrock as a static,
 //! unbreakable state. An unresolved generic placement fallback is never source Bedrock.
+//! Owner-local source evidence (read-only extraction; SHA-256 per exact file):
+//! Root: C:\Users\sfesg\Downloads\NexusMods\Big Globe 3.12.0-EXTRACT_ME\Big Globe-3.12.0-MC1.19.2
+//!
+//! - builderb0y/bigglobe/chunkgen/BigGlobeOverworldChunkGenerator.class
+//!   SHA-256 67d3bd9aa52fb800b2132c373ab0b4ae47bdc3b871a69e612e6f2f2d9da433e1
+//!   lambda$generateFeatures$21(Lbuilderb0y/bigglobe/noise/Permuter;Lbuilderb0y/bigglobe/columns/ChunkOfColumns;Lnet/minecraft/class_2338$class_2339;Lnet/minecraft/class_5281;Z)V
+//!   XORs worldSeed with -448076595389590839, permutes X then Z, and passes
+//!   getFinalBottomHeightI() - 1 to runDecorators.
+//! - builderb0y/bigglobe/chunkgen/BigGlobeChunkGenerator.class
+//!   SHA-256 9912c1e1119b2eff4221ad1be31d19676d3fb05963465582af9d72d90c2576d4
+//!   runDecorators(Lnet/minecraft/class_5281;Lnet/minecraft/class_2338$class_2339;Lbuilderb0y/bigglobe/noise/MojangPermuter;Lbuilderb0y/bigglobe/features/SortedFeatureTag;I)V
+//!   lambda$runDecorators$6(Lbuilderb0y/bigglobe/noise/MojangPermuter;Lnet/minecraft/class_2338$class_2339;I[Lnet/minecraft/class_6880;Lnet/minecraft/class_5281;)V
+//!   Re-seeds on Y, then Identifier.hashCode(), invokes the configured feature,
+//!   and restores the incoming column seed after iterating the feature list.
+//! - builderb0y/bigglobe/columns/OverworldColumn.class
+//!   SHA-256 6db809e2ed0aa9592b8bed6fd03803602a80e76c34dd518871c2f09c2d165c8c
+//!   getFinalBottomHeightI()I
+//! - builderb0y/bigglobe/noise/Permuter.class
+//!   SHA-256 fabbdfe203aac4d39ddb87c43f27d9b07f639faccd639a35c8ba6b5d3ad074bf
+//!   permute(JI)J, permute(JII)J, stafford(J)J, nextLong()J, nextDouble()D,
+//!   toPositiveDouble(J)D, nextChancedBoolean(RandomGenerator,D)Z.
+//! - builderb0y/bigglobe/noise/MojangPermuter.class
+//!   SHA-256 3e78f8de9e54e15a1172f07d59422be323c6b0cbab169ec44d7a57c9fb381eba
+//!   method_43058()D delegates to Permuter.nextDouble()D.
+//! - builderb0y/bigglobe/scripting/environments/RandomScriptEnvironment.class
+//!   SHA-256 425c53e3d9dbc43e100ac583cdd68caf9eaf7093cac32828368d2a5f59de5cd3
+//!   randomIf(Lbuilderb0y/scripting/parsing/ExpressionParser;Lbuilderb0y/scripting/bytecode/tree/InsnTree;Z)Lbuilderb0y/scripting/bytecode/tree/InsnTree;
+//!   Double random.if expressions select NEXT_CHANCED_BOOLEAN_D; the D chance
+//!   overload short-circuits p <= 0 and p >= 1 before requesting nextDouble().
+//! - builderb0y/bigglobe/features/ScriptedFeature.class
+//!   SHA-256 f50dafbd1ef2ae85dd2e879956142872e08d9807fd8eabbb07e5651a1d59f0bd
+//! - builderb0y/bigglobe/features/ScriptedFeature$FeatureScript.class
+//!   SHA-256 3c6b47eeb234d33558d16092e4a833d8f1e1a0474344705e7c038fd3efde659c
+//! - builderb0y/bigglobe/features/BigGlobeConfiguredFeatureTagKeys.class
+//!   SHA-256 d267fe9ea8e880d2a635a68d4ab19796548ad24f59300ec4e25c34fd4f9ca8f3
+//! - builderb0y/bigglobe/features/BigGlobeFeatures.class
+//!   SHA-256 d5ac3f270efc109d9d0f55266a4965a3095a4e129baf249405de284c13d86712
+//! - data/bigglobe/worldgen/configured_feature/overworld/bedrock.json
+//!   SHA-256 3db636f786cb01c99f6a69feb100abe1ddb1c565c43f50a7874eb9fafb25f344
+//! - data/bigglobe/tags/worldgen/configured_feature/overworld/bedrock_decorators.json
+//!   SHA-256 f82154f03beab62948d39afd1b925e0ae7b268450349e5418e6a2fc583fbb864
+//!   Tag includes bigglobe:overworld/bedrock; JSON increments originY then loops
+//!   offsetY=0..15 and evaluates random.if ((1 - offsetY * 0.0625)^2).
+//!
+//! This is a per-file byte hash inventory, not an archive hash or a full worldgen
+//! parity assertion. The runtime vertical anchor below remains an explicit adaptation.
 
 use crate::voxel::{BlockBehaviorHandler, BlockStateKey, BlockStateRegistry, NamespacedId};
 
@@ -59,18 +105,42 @@ pub(super) fn source_offset_mask(
         format!("Big Globe 3.12.0 bedrock Z coordinate {z} is outside signed 32-bit range")
     })?;
 
-    let column_seed = permute_column(world_seed ^ BEDROCK_SEED_SALT, x, z);
-    let y_seed = permute(column_seed, decorator_y);
-    let mut random_state = permute(y_seed, BEDROCK_FEATURE_IDENTIFIER_HASH);
+    let (_, _, mut random_state) = source_seed_chain(world_seed, x, z, decorator_y);
 
-    let mut mask = 1_u16;
-    for offset in 1..16_u32 {
+    let mut mask = 0_u16;
+    for offset in 0..16_u32 {
         let remainder = 1.0_f64 - f64::from(offset) * 0.0625_f64;
-        if next_positive_double(&mut random_state) < remainder * remainder {
+        if source_random_if(&mut random_state, remainder * remainder) {
             mask |= 1_u16 << offset;
         }
     }
     Ok(mask)
+}
+
+#[inline]
+fn source_seed_chain(
+    world_seed: u64,
+    x: i32,
+    z: i32,
+    decorator_y: i32,
+) -> (u64, u64, u64) {
+    let column_seed = permute_column(world_seed ^ BEDROCK_SEED_SALT, x, z);
+    let y_seed = permute(column_seed, decorator_y);
+    let feature_seed = permute(y_seed, BEDROCK_FEATURE_IDENTIFIER_HASH);
+    (column_seed, y_seed, feature_seed)
+}
+
+/// Mirrors RandomScriptEnvironment.randomIf + Permuter.nextChancedBoolean(RandomGenerator,D):
+/// boundary probabilities return directly and do not consume RandomGenerator.nextDouble().
+#[inline]
+fn source_random_if(state: &mut u64, probability: f64) -> bool {
+    if probability <= 0.0 {
+        false
+    } else if probability >= 1.0 {
+        true
+    } else {
+        next_positive_double(state) < probability
+    }
 }
 
 #[inline]
@@ -102,7 +172,10 @@ fn stafford(mut value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{source_offset_mask, source_state_if_admitted};
+    use super::{
+        source_offset_mask, source_random_if, source_seed_chain, source_state_if_admitted,
+        BEDROCK_FEATURE_IDENTIFIER_HASH, PHI64, next_positive_double,
+    };
     use crate::voxel::{BlockBehaviorHandler, BlockStateDefinition, BlockStateRegistry};
 
     #[test]
@@ -123,6 +196,66 @@ mod tests {
             );
         }
     }
+
+
+    #[test]
+    fn source_seed_stages_match_owner_bytecode_golden_vectors() {
+        for (seed, x, z, decorator_y, expected) in [
+            (
+                0_u64, 0_i32, 0_i32, -129_i32,
+                (0xB0C6_0ADF_8391_1D72, 0x989F_FCB5_55F7_71AF, 0x65E0_40DD_F323_80E6),
+            ),
+            (
+                0x25124_u64, -41_i32, -1_i32, -65_i32,
+                (0x89C4_8EA9_8808_266A, 0x21BA_512A_879A_1378, 0x1E42_B65B_8FBC_A784),
+            ),
+            (
+                0x1234_5678_9ABC_DEF0_u64, i32::MAX, i32::MIN, -65_i32,
+                (0xE4EE_09FA_A0EA_C9C7, 0xA718_E173_3CB1_3176, 0xE3F3_5B40_672A_BDF0),
+            ),
+            (
+                u64::MAX, -1_i32, -1_i32, -1_i32,
+                (0xE9FB_62B6_77DB_F192, 0xE7EF_BFD3_90A0_1E3E, 0x6D1D_B907_D8C7_CF00),
+            ),
+        ] {
+            assert_eq!(
+                source_seed_chain(seed, x, z, decorator_y),
+                expected,
+                "world seed {seed:#018x}, column [{x}, {z}], decorator Y {decorator_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_if_boundary_probabilities_do_not_consume_positive_double_draws() {
+        let (_, _, feature_seed) = source_seed_chain(0, 0, 0, -129);
+        let mut state = feature_seed;
+
+        // The source bedrock JSON's first offset has probability 1.0.
+        assert!(source_random_if(&mut state, 1.0));
+        assert_eq!(state, feature_seed, "probability 1.0 must not draw");
+
+        // The first three draws belong to offsets 1, 2 and 3 respectively.
+        assert_eq!(next_positive_double(&mut state).to_bits(), 0x3FD5_F4EA_1DE9_9CC6);
+        assert_eq!(next_positive_double(&mut state).to_bits(), 0x3FDF_3007_DC61_1084);
+        assert_eq!(next_positive_double(&mut state).to_bits(), 0x3FA8_C4A6_F5E6_3470);
+
+        let state_before_zero_probability = state;
+        assert!(!source_random_if(&mut state, 0.0));
+        assert_eq!(state, state_before_zero_probability);
+        assert_eq!(
+            state,
+            feature_seed.wrapping_add(PHI64.wrapping_mul(3)),
+            "three interior probabilities consume exactly three nextDouble calls"
+        );
+    }
+
+    #[test]
+    fn source_feature_offset_zero_is_written_without_rng_consumption() {
+        assert_eq!(source_offset_mask(0, 0, 0, -129).unwrap() & 1, 1);
+        assert_eq!(BEDROCK_FEATURE_IDENTIFIER_HASH as u32, 0xD858_7648);
+    }
+
 
     #[test]
     fn bedrock_feature_identifier_hash_matches_java_identifier_contract() {
