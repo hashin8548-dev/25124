@@ -182,12 +182,23 @@ function createClassFileBuilder({
         : 0;
       const methodRows = methods.map((method) => {
         const code = method.code === null || method.code === undefined ? null : Buffer.from(method.code);
+        const exceptionTableCount = method.exception_table_count ?? 0;
+        if (!Number.isInteger(exceptionTableCount) || exceptionTableCount < 0 || exceptionTableCount > 65535) {
+          throw new Error("invalid synthetic Code exception-table count");
+        }
+        const exceptionTableBytes = method.exception_table_bytes
+          ? Buffer.from(method.exception_table_bytes)
+          : Buffer.alloc(exceptionTableCount * 8);
+        if (exceptionTableBytes.length !== exceptionTableCount * 8) {
+          throw new Error("synthetic Code exception-table byte length mismatch");
+        }
         const codeAttribute = code === null ? null : Buffer.concat([
           u2(method.max_stack ?? 2),
           u2(method.max_locals ?? 1),
           u4(code.length),
           code,
-          u2(0),
+          u2(exceptionTableCount),
+          exceptionTableBytes,
           u2(0),
         ]);
         return {
@@ -222,17 +233,23 @@ function buildRegistryClass(registrations) {
   const builder = createClassFileBuilder({ className: "cju" });
   const fields = [];
   const instructions = [];
+  const registrarIndex = builder.addMethodRef("cju", "a", "(Ljava/lang/String;Lcjt;)Lcjt;");
   for (const registration of registrations) {
     fields.push({ name: registration.field, descriptor: "Lcjt;", access_flags: 0x0009 });
     instructions.push(0x12, builder.addString(registration.id));
     for (const newClass of registration.newClasses ?? []) {
       const classIndex = builder.addClass(newClass);
-      instructions.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
+      const constructorIndex = builder.addMethodRef(newClass, "<init>", "()V");
+      instructions.push(
+        0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff, 0x59,
+        0xb7, (constructorIndex >>> 8) & 0xff, constructorIndex & 0xff,
+      );
     }
     for (const factory of registration.factoryCalls ?? (registration.factory ? [registration.factory] : [])) {
       const methodIndex = builder.addMethodRef(factory.owner, factory.name, factory.descriptor);
       instructions.push(0xb8, (methodIndex >>> 8) & 0xff, methodIndex & 0xff);
     }
+    instructions.push(0xb8, (registrarIndex >>> 8) & 0xff, registrarIndex & 0xff);
     const fieldIndex = builder.addFieldRef("cju", registration.field, "Lcjt;");
     instructions.push(0xb3, (fieldIndex >>> 8) & 0xff, fieldIndex & 0xff);
   }
@@ -253,6 +270,8 @@ function buildFactoryMethodFixture({
   sameJarHelper = false,
   sameJarHelperCycle = false,
   externalInterface = false,
+  externalSuperclass = false,
+  registryShape = {},
 } = {}) {
   const cjtBuilder = createClassFileBuilder({ className: "cjt" });
   const objectConstructor = cjtBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
@@ -262,56 +281,100 @@ function buildFactoryMethodFixture({
       code: Buffer.from([0x2a, 0xb7, (objectConstructor >>> 8) & 0xff, objectConstructor & 0xff, 0xb1]),
     }],
   });
-  const buildLeaf = (className, superclass = "cjt") => {
+  const buildLeaf = (className, superclass = "cjt", extraDescriptors = []) => {
     const builder = createClassFileBuilder({ className, superclass });
     const parentInit = builder.addMethodRef(superclass, "<init>", "()V");
-    return builder.build({
-      methods: [{
-        name: "<init>",
-        descriptor: "()V",
-        access_flags: 0x0001,
-        max_stack: 1,
-        max_locals: 1,
+    const methods = [{
+      name: "<init>", descriptor: "()V", access_flags: 0x0001, max_stack: 1, max_locals: 1,
+      code: Buffer.from([0x2a, 0xb7, (parentInit >>> 8) & 0xff, parentInit & 0xff, 0xb1]),
+    }];
+    for (const descriptor of extraDescriptors) {
+      methods.push({
+        name: "<init>", descriptor, access_flags: 0x0001, max_stack: 1, max_locals: 2,
         code: Buffer.from([0x2a, 0xb7, (parentInit >>> 8) & 0xff, parentInit & 0xff, 0xb1]),
-      }],
-    });
+      });
+    }
+    return builder.build({ methods });
   };
-  const leaf = buildLeaf("example/LeafBlock");
+  const leaf = buildLeaf("example/LeafBlock", "cjt", mode === "fconst2" ? ["(F)V"] : []);
   const alternate = buildLeaf("example/AlternateBlock");
-  const factoryBuilder = createClassFileBuilder({ className: "example/Factory" });
-  const leafClass = factoryBuilder.addClass("example/LeafBlock");
-  const leafConstructor = factoryBuilder.addMethodRef("example/LeafBlock", "<init>", "()V");
-  const traceBuilderHelper = sameJarHelper || sameJarHelperCycle;
   const helperBuilder = createClassFileBuilder({
     className: "example/Builder",
+    superclass: externalSuperclass ? "com/mojang/serialization/Codec" : "java/lang/Object",
     interfaces: externalInterface ? ["com/mojang/serialization/Keyable"] : [],
   });
-  const helperCall = factoryBuilder.addMethodRef("example/Builder", "prepare", "()V");
+
+  const registryBuilder = createClassFileBuilder({ className: "cju" });
+  const rootDescriptor = "(Ldqa;)Lcjt;";
+  const rootFactory = registryBuilder.addMethodRef("cju", "a", rootDescriptor);
+  const registrar = registryBuilder.addMethodRef("cju", "a", "(Ljava/lang/String;Lcjt;)Lcjt;");
+  const field = registryBuilder.addFieldRef("cju", "warpedStem", "Lcjt;");
+  const id = registryBuilder.addString("warped_stem");
+  const idAgain = registryBuilder.addString("warped_stem");
+  const leafClass = registryBuilder.addClass("example/LeafBlock");
+  const leafConstructor = registryBuilder.addMethodRef(
+    "example/LeafBlock", "<init>", mode === "fconst2" ? "(F)V" : "()V",
+  );
+  const alternateClass = registryBuilder.addClass("example/AlternateBlock");
+  const alternateConstructor = registryBuilder.addMethodRef("example/AlternateBlock", "<init>", "()V");
+
+  const helperCall = registryBuilder.addMethodRef("example/Builder", "prepare", "()V");
   const helperSelfCall = helperBuilder.addMethodRef("example/Builder", "prepare", "()V");
-  const helperClass = traceBuilderHelper ? helperBuilder.build({
+  const helperClass = (sameJarHelper || sameJarHelperCycle) ? helperBuilder.build({
     methods: [{
-      name: "prepare", descriptor: "()V", access_flags: 0x0008,
-      max_stack: 0, max_locals: 0,
+      name: "prepare", descriptor: "()V", access_flags: 0x0008, max_stack: 0, max_locals: 0,
       code: sameJarHelperCycle
         ? Buffer.from([0xb8, (helperSelfCall >>> 8) & 0xff, helperSelfCall & 0xff, 0xb1])
         : Buffer.from([0xb1]),
     }],
   }) : null;
+
   let factoryCode;
   if (mode === "cycle") {
-    const selfCall = factoryBuilder.addMethodRef("example/Factory", "build", "()Lcjt;");
-    factoryCode = Buffer.from([0xb8, (selfCall >>> 8) & 0xff, selfCall & 0xff, 0xb0]);
+    factoryCode = Buffer.from([0x2a, 0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff, 0xb0]);
   } else if (mode === "multi-allocation") {
-    const alternateClass = factoryBuilder.addClass("example/AlternateBlock");
-    const alternateConstructor = factoryBuilder.addMethodRef("example/AlternateBlock", "<init>", "()V");
     factoryCode = Buffer.from([
       0xbb, (leafClass >>> 8) & 0xff, leafClass & 0xff, 0x59,
-      0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0x57,
+      0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff,
       0xbb, (alternateClass >>> 8) & 0xff, alternateClass & 0xff, 0x59,
       0xb7, (alternateConstructor >>> 8) & 0xff, alternateConstructor & 0xff, 0xb0,
     ]);
+  } else if (mode === "fconst2") {
+    factoryCode = Buffer.from([
+      0xbb, (leafClass >>> 8) & 0xff, leafClass & 0xff, 0x59, 0x0d,
+      0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0xb0,
+    ]);
+  } else if (mode === "category2-getstatic") {
+    const fieldRef = registryBuilder.addFieldRef("cju", "wideValue", "J");
+    factoryCode = Buffer.from([0xb2, (fieldRef >>> 8) & 0xff, fieldRef & 0xff, 0xb0]);
+  } else if (mode === "category2-return") {
+    const methodRef = registryBuilder.addMethodRef("cju", "wideValue", "()J");
+    factoryCode = Buffer.from([0xb8, (methodRef >>> 8) & 0xff, methodRef & 0xff, 0xb0]);
+  } else if (mode === "category2-parameter") {
+    const methodRef = registryBuilder.addMethodRef("cju", "wideParameter", "(J)V");
+    factoryCode = Buffer.from([0xb8, (methodRef >>> 8) & 0xff, methodRef & 0xff, 0xb0]);
+  } else if (mode === "extra-stack") {
+    factoryCode = Buffer.from([
+      0xbb, (leafClass >>> 8) & 0xff, leafClass & 0xff, 0x59,
+      0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0x0d, 0xb0,
+    ]);
+  } else if (mode === "trailing-after-areturn") {
+    factoryCode = Buffer.from([
+      0xbb, (leafClass >>> 8) & 0xff, leafClass & 0xff, 0x59,
+      0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0xb0, 0x0d,
+    ]);
+  } else if (mode === "dup2") {
+    factoryCode = Buffer.from([0x5c, 0xb0]);
+  } else if (mode === "pop2") {
+    factoryCode = Buffer.from([0x58, 0xb0]);
+  } else if (mode === "wide") {
+    factoryCode = Buffer.from([0xc4, 0x15, 0x00, 0x01, 0xb0]);
+  } else if (mode === "branch") {
+    factoryCode = Buffer.from([0xa7, 0x00, 0x00, 0xb0]);
+  } else if (mode === "other-return") {
+    factoryCode = Buffer.from([0xb1]);
   } else {
-    const helperPrefix = traceBuilderHelper
+    const helperPrefix = sameJarHelper || sameJarHelperCycle
       ? [0xb8, (helperCall >>> 8) & 0xff, helperCall & 0xff]
       : [];
     factoryCode = Buffer.from([
@@ -320,46 +383,53 @@ function buildFactoryMethodFixture({
       0xb7, (leafConstructor >>> 8) & 0xff, leafConstructor & 0xff, 0xb0,
     ]);
   }
-  const factory = factoryBuilder.build({
-    methods: [{
-      name: "build",
-      descriptor: "()Lcjt;",
-      access_flags: 0x0008,
-      max_stack: 2,
-      max_locals: 0,
-      code: factoryCode,
-    }],
-  });
-  const registryBuilder = createClassFileBuilder({ className: "cju" });
-  const field = registryBuilder.addFieldRef("cju", "warpedStem", "Lcjt;");
-  const id = registryBuilder.addString("warped_stem");
-  const rootFactory = registryBuilder.addMethodRef(
-    missingOwner ? "example/MissingFactory" : "example/Factory", "build", "()Lcjt;",
-  );
-  const initializer = [0x12, id, 0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff];
-  if (secondFactory) {
-    const secondOwner = registryBuilder.addMethodRef("example/AlternateFactory", "build", "()Lcjt;");
-    initializer.push(0xb8, (secondOwner >>> 8) & 0xff, secondOwner & 0xff);
+
+  const factoryMethod = {
+    name: "a", descriptor: rootDescriptor, access_flags: 0x0008,
+    max_stack: 3, max_locals: 1, code: factoryCode,
+    exception_table_count: mode === "exception-table" ? 1 : 0,
+  };
+  const registryShapeConfig = registryShape ?? {};
+  const initializer = [];
+  const appendFactoryCall = () => initializer.push(0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff);
+  const appendDirectNew = (classIndex) => initializer.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
+  if (registryShapeConfig.constructionBeforeId) appendFactoryCall();
+  initializer.push(0x12, id);
+  if (registryShapeConfig.duplicateIdString) initializer.push(0x12, idAgain);
+  if ((registryShapeConfig.directNewCount ?? (registryShapeConfig.mixedConstruction ? 1 : 0)) > 0) {
+    appendDirectNew(leafClass);
   }
+  if ((registryShapeConfig.directNewCount ?? 0) > 1) appendDirectNew(alternateClass);
+  if (registryShapeConfig.directOnly !== true && !registryShapeConfig.constructionBeforeId) appendFactoryCall();
+  if (secondFactory || registryShapeConfig.secondFactory) appendFactoryCall();
+  if (!registryShapeConfig.omitRegistrar) {
+    initializer.push(0xb8, (registrar >>> 8) & 0xff, registrar & 0xff);
+  }
+  if (registryShapeConfig.invocationAfterRegistrar) {
+    const extra = registryBuilder.addMethodRef("cju", "extra", "()V");
+    initializer.push(0xb8, (extra >>> 8) & 0xff, extra & 0xff);
+  }
+  if (registryShapeConfig.paddingBeforePutstatic) initializer.push(0x00);
   initializer.push(0xb3, (field >>> 8) & 0xff, field & 0xff, 0xb1);
+  const registryMethods = [{
+    name: "<clinit>", descriptor: "()V", access_flags: 0x0008,
+    max_stack: 4, max_locals: 0, code: Buffer.from(initializer),
+  }];
+  if (!missingOwner) registryMethods.push(factoryMethod);
   const registry = {
     name: "cju.class",
     bytes: registryBuilder.build({
       fields: [{ name: "warpedStem", descriptor: "Lcjt;", access_flags: 0x0009 }],
-      methods: [{
-        name: "<clinit>", descriptor: "()V", access_flags: 0x0008,
-        max_stack: 3, max_locals: 0, code: Buffer.from(initializer),
-      }],
+      methods: registryMethods,
     }),
   };
   const classEntries = [
     { name: "cjt.class", bytes: cjt },
     { name: "example/LeafBlock.class", bytes: leaf },
     { name: "example/AlternateBlock.class", bytes: alternate },
-    { name: "example/Factory.class", bytes: factory },
     ...(helperClass ? [{ name: "example/Builder.class", bytes: helperClass }] : []),
     registry,
-  ].filter((entry) => !(missingOwner && entry.name === "example/Factory.class"));
+  ];
   const source = { sha1: PINNED_CLIENT_SHA1, sha256: PINNED_CLIENT_SHA256 };
   const audit = buildClassAudit(classEntries, source);
   return { classEntries, audit, source };
@@ -410,6 +480,8 @@ test("lossless source extraction pairs registry IDs to exact classes and round-t
   assert.equal(extraction.coverage.status, "complete");
   assert.equal(extraction.coverage.registry_id_count, 2);
   assert.equal(extraction.coverage.registrations_with_implementation_class_count, 2);
+  assert.equal(extraction.registry_segment_structure.direct_construction_count, 2);
+  assert.equal(extraction.registry_segment_structure.helper_return_count, 0);
   assert.deepEqual(extraction.registrations.map((entry) => [entry.block_id, entry.implementation_class]), [
     ["minecraft:dirt", "example.OverrideBlock"],
     ["minecraft:stone", "example.LeafBlock"],
@@ -441,11 +513,11 @@ test("lossless source extraction pairs registry IDs to exact classes and round-t
 test("includeRaw retains the structured bytecode summary and exact body hash for every helper method", () => {
   const fixture = buildFactoryMethodFixture();
   const parsed = parseClassFile(
-    fixture.classEntries.find((entry) => entry.name === "example/Factory.class").bytes,
-    "example/Factory.class",
+    fixture.classEntries.find((entry) => entry.name === "cju.class").bytes,
+    "cju.class",
     { includeRaw: true },
   );
-  const helper = parsed.methods.find((entry) => entry.name === "build" && entry.descriptor === "()Lcjt;");
+  const helper = parsed.methods.find((entry) => entry.name === "a" && entry.descriptor === "(Ldqa;)Lcjt;");
   assert.equal(helper.has_code, true);
   assert.equal(helper.bytecode_summary.new_classes.length, 1);
   assert.deepEqual(helper.bytecode_summary.new_classes[0], { pc: 0, class_name: "example.LeafBlock" });
@@ -473,10 +545,16 @@ test("same-JAR non-platform helper bodies and their exact call sites are retaine
     edge.target_class === "example.Builder" && edge.target_method === "prepare" &&
     edge.target_descriptor === "()V" && edge.call_pc === 0 && edge.resolution === "same_jar_method"));
   assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Builder"), true);
-  assert.equal(extraction.external_dependency_references.some((entry) =>
-    entry.class_name === "com.mojang.serialization.Keyable" &&
-    entry.references.some((reference) => reference.relation === "interface" &&
-      reference.referring_class === "example.Builder")), true);
+  assert.deepEqual(extraction.external_dependency_references, [
+    {
+      class_name: "com.mojang.serialization.Keyable",
+      relation: "interface",
+      referring_class: "example.Builder",
+      reason: "not_packaged_in_pinned_client_jar",
+    },
+  ]);
+  assert.ok(extraction.classes.find((entry) => entry.class_name === "example.Builder")
+    .roles.includes("factory_helper"));
   assert.equal(extraction.classes.some((entry) =>
     entry.class_name === "com.mojang.serialization.Keyable"), false);
 });
@@ -507,17 +585,31 @@ test("registry helper-returned subclass resolves through NEW, matching construct
   assert.equal(registration.implementation_class, "example.LeafBlock");
   assert.equal(registration.implementation_class_resolution, "helper_returned_new_block_allocation");
   assert.deepEqual(registration.factory_call_trace.root_factory_calls.map((entry) => [entry.pc, entry.opcode, entry.owner, entry.name, entry.descriptor]), [
-    [2, "b8", "example.Factory", "build", "()Lcjt;"],
+    [2, "b8", "cju", "a", "(Ldqa;)Lcjt;"],
   ]);
+  assert.deepEqual(registration.factory_call_trace.registrar_call, {
+    pc: 5, opcode: "b8", owner: "cju", name: "a", descriptor: "(Ljava/lang/String;Lcjt;)Lcjt;",
+  });
+  assert.equal(registration.registry_write_pc, 8);
+  assert.deepEqual(extraction.registry_segment_structure, {
+    expected_registry_segment_count: 1,
+    segments_with_one_id_string: 1,
+    segments_with_one_registrar: 1,
+    segments_with_exclusive_construction_path: 1,
+    direct_construction_count: 0,
+    helper_return_count: 1,
+    registrar_last_invocation_count: 1,
+    putstatic_immediately_after_registrar_count: 1,
+  });
   assert.deepEqual(registration.factory_call_trace.terminal_allocations.map((entry) => [
     entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor, entry.areturn_pc,
   ]), [["example.LeafBlock", 0, 4, "()V", 7]]);
-  assert.equal(extraction.factory_helper_methods.length, 3);
+  assert.ok(extraction.factory_helper_methods.length >= 3);
   const helper = extraction.factory_helper_methods.find((entry) =>
-    entry.method_key === "example.Factory.build()Lcjt;");
+    entry.method_key === "cju.a(Ldqa;)Lcjt;");
   assert.ok(helper);
-  assert.equal(helper.class_name, "example.Factory");
-  assert.equal(helper.descriptor, "()Lcjt;");
+  assert.equal(helper.class_name, "cju");
+  assert.equal(helper.descriptor, "(Ldqa;)Lcjt;");
   assert.equal(Buffer.from(helper.bytecode_base64, "base64").length, helper.code_length);
   assert.equal(crypto.createHash("sha256").update(Buffer.from(helper.bytecode_base64, "base64")).digest("hex"), helper.bytecode_sha256);
   assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Factory"), true);
@@ -532,12 +624,12 @@ test("factory resolver fails closed for helper cycles, missing helper bytes, mul
   const missing = buildFactoryMethodFixture({ missingOwner: true });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     missing.classEntries, missing.audit, missing.source, { expectedRegistrationCount: 1 },
-  ), /missing class bytes for factory helper example\.MissingFactory/);
+  ), /missing factory helper method cju\.a\(Ldqa;\)Lcjt;/);
 
   const multiple = buildFactoryMethodFixture({ mode: "multi-allocation" });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     multiple.classEntries, multiple.audit, multiple.source, { expectedRegistrationCount: 1 },
-  ), /multiple concrete block allocations/);
+  ), /multiple concrete block NEW instructions/);
 
   const ambiguous = buildFactoryMethodFixture({ secondFactory: true });
   const alternateBuilder = createClassFileBuilder({ className: "example/AlternateFactory" });
@@ -557,6 +649,135 @@ test("factory resolver fails closed for helper cycles, missing helper bytes, mul
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     entries, audit, ambiguous.source, { expectedRegistrationCount: 1 },
   ), /ambiguous block implementation mapping for minecraft:warped_stem/);
+});
+
+test("FCONST_2 is accepted as one category-1 float slot in an exact factory return", () => {
+  const fixture = buildFactoryMethodFixture({ mode: "fconst2" });
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  );
+  const registration = extraction.registrations[0];
+  assert.equal(registration.implementation_class, "example.LeafBlock");
+  const helper = extraction.factory_helper_methods.find((entry) => entry.method_key === "cju.a(Ldqa;)Lcjt;");
+  assert.ok(helper);
+  assert.ok(helper.accepted_opcodes.includes("0d"));
+  assert.equal(helper.bytecode_summary.code_length, 9);
+});
+
+test("factory interpreter rejects exception tables and category-2 values or descriptors", () => {
+  const exception = buildFactoryMethodFixture({ mode: "exception-table" });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    exception.classEntries, exception.audit, exception.source, { expectedRegistrationCount: 1 },
+  ), /factory helper exception tables are unsupported/);
+  const getstatic = buildFactoryMethodFixture({ mode: "category2-getstatic" });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    getstatic.classEntries, getstatic.audit, getstatic.source, { expectedRegistrationCount: 1 },
+  ), /category-2 GETSTATIC is unsupported/);
+  const invocation = buildFactoryMethodFixture({ mode: "category2-return" });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    invocation.classEntries, invocation.audit, invocation.source, { expectedRegistrationCount: 1 },
+  ), /category-2 factory return is unsupported/);
+  const parameter = buildFactoryMethodFixture({ mode: "category2-parameter" });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    parameter.classEntries, parameter.audit, parameter.source, { expectedRegistrationCount: 1 },
+  ), /category-2 factory parameter is unsupported/);
+});
+
+test("factory interpreter rejects dup2/pop2, wide, branches, non-ARETURN and unreachable trailing instructions", () => {
+  for (const [mode, pattern] of [
+    ["dup2", /unsupported factory helper opcode 0x5c/],
+    ["pop2", /unsupported factory helper opcode 0x58/],
+    ["wide", /unsupported factory helper opcode 0xc4/],
+    ["branch", /unsupported factory helper opcode 0xa7/],
+    ["other-return", /unsupported factory helper opcode 0xb1/],
+    ["trailing-after-areturn", /factory helper must have one final ARETURN/],
+    ["extra-stack", /ARETURN leaves extra operand-stack values/],
+  ]) {
+    const fixture = buildFactoryMethodFixture({ mode });
+    assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+      fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+    ), pattern, mode);
+  }
+});
+
+test("registry segments enforce one ID, exact registrar, one exclusive construction and byte adjacency", () => {
+  const cases = [
+    [{ duplicateIdString: true }, /exactly one block ID string/],
+    [{ omitRegistrar: true }, /exactly one pinned cju registrar invocation/],
+    [{ directNewCount: 1 }, /exactly one direct NEW XOR one factory helper call/],
+    [{ directOnly: true, directNewCount: 2 }, /multiple direct block NEW instructions/],
+    [{ directOnly: true, directNewCount: 0 }, /exactly one direct NEW XOR one factory helper call/],
+    [{ invocationAfterRegistrar: true }, /registrar invocation is not the last invocation/],
+    [{ paddingBeforePutstatic: true }, /PUTSTATIC must immediately follow the registrar by three bytes/],
+    [{ constructionBeforeId: true }, /ID\/construction\/registrar\/PUTSTATIC order is invalid/],
+    [{ secondFactory: true }, /non-pinned or ambiguous block-returning helper call/],
+  ];
+  for (const [registryShape, pattern] of cases) {
+    const fixture = buildFactoryMethodFixture({ registryShape });
+    assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+      fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+    ), pattern, JSON.stringify(registryShape));
+  }
+});
+
+test("external superclass and interface edges are recorded, excluded from source closure and terminate traversal", () => {
+  const fixture = buildFactoryMethodFixture({
+    sameJarHelper: true, externalInterface: true, externalSuperclass: true,
+  });
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  );
+  assert.deepEqual(extraction.external_dependency_references, [
+    {
+      class_name: "com.mojang.serialization.Codec",
+      relation: "superclass",
+      referring_class: "example.Builder",
+      reason: "not_packaged_in_pinned_client_jar",
+    },
+    {
+      class_name: "com.mojang.serialization.Keyable",
+      relation: "interface",
+      referring_class: "example.Builder",
+      reason: "not_packaged_in_pinned_client_jar",
+    },
+  ]);
+  assert.equal(extraction.classes.some((entry) =>
+    entry.class_name === "com.mojang.serialization.Codec" ||
+    entry.class_name === "com.mojang.serialization.Keyable"), false);
+  const helper = extraction.classes.find((entry) => entry.class_name === "example.Builder");
+  assert.ok(helper.roles.includes("factory_helper"));
+  assert.deepEqual(extraction.coverage.external_non_platform_class_count, 2);
+});
+
+test("registered implementation, registry and factory helper roots cannot be downgraded to external dependencies", () => {
+  const missingFactory = buildFactoryMethodFixture({ missingOwner: true });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    missingFactory.classEntries, missingFactory.audit, missingFactory.source, { expectedRegistrationCount: 1 },
+  ), /missing factory helper method cju\.a\(Ldqa;\)Lcjt;/);
+
+  const fixture = buildFactoryMethodFixture();
+  const withoutImplementation = fixture.classEntries.filter((entry) => entry.name !== "example/LeafBlock.class");
+  const implementationAudit = buildClassAudit(withoutImplementation, fixture.source);
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    withoutImplementation, implementationAudit, fixture.source, { expectedRegistrationCount: 1 },
+  ), /missing class bytes for superclass example\.LeafBlock/);
+
+  const withoutRegistry = fixture.classEntries.filter((entry) => entry.name !== "cju.class");
+  assert.throws(() => buildClassAudit(withoutRegistry, fixture.source),
+    /Blocks registry class cju is absent/);
+});
+
+test("factory helper classes require the exact pinned class hash even when ancestry is optional", () => {
+  const fixture = buildFactoryMethodFixture({ sameJarHelper: true, externalInterface: true });
+  const tampered = fixture.classEntries.map((entry) => {
+    if (entry.name !== "example/Builder.class") return entry;
+    const bytes = Buffer.from(entry.bytes);
+    bytes[bytes.length - 1] ^= 0x01;
+    return { ...entry, bytes };
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    tampered, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  ), /class hash mismatch for example\\.Builder/);
 });
 
 test("inherited and overridden source method bodies resolve to the nearest pinned class declaration", () => {

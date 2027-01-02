@@ -279,6 +279,7 @@ export function summarizeBytecode(code, pool, label = "method bytecode") {
   if (!Buffer.isBuffer(code)) code = Buffer.from(code);
   const field_accesses = [];
   const string_loads = [];
+  const constant_loads = [];
   const new_classes = [];
   const method_invocations = [];
   let instructions = 0;
@@ -286,13 +287,21 @@ export function summarizeBytecode(code, pool, label = "method bytecode") {
     const opcode = code[pc];
     const end = checkedInstructionEnd(code, pc, label);
     instructions++;
-    if (opcode === 0x12 || opcode === 0x13) {
+    if (opcode === 0x12 || opcode === 0x13 || opcode === 0x14) {
       const index = opcode === 0x12 ? code[pc + 1] : code.readUInt16BE(pc + 1);
       const constant = cpEntry(pool, index, null, label + " ldc");
+      const descriptor = constant.tag === 17
+        ? cpNameAndType(pool, constant.second, label + " dynamic constant").descriptor
+        : null;
+      constant_loads.push({
+        pc, opcode: opcode.toString(16).padStart(2, "0"),
+        constant_pool_index: index, constant_pool_tag: constant.tag, descriptor,
+      });
       if (constant.tag === 8) {
         string_loads.push({ pc, value: cpUtf8(pool, constant.index, label + " string constant") });
       }
-    } else if (opcode === 0xbb) {
+    }
+    if (opcode === 0xbb) {
       new_classes.push({ pc, class_name: cpClassName(pool, code.readUInt16BE(pc + 1), label + " new") });
     } else if (opcode >= 0xb2 && opcode <= 0xb5) {
       const field = cpMemberReference(pool, code.readUInt16BE(pc + 1), 9, label + " field access");
@@ -319,7 +328,7 @@ export function summarizeBytecode(code, pool, label = "method bytecode") {
     }
     pc = end;
   }
-  return { code_length: code.length, instruction_count: instructions, field_accesses, string_loads, new_classes, method_invocations };
+  return { code_length: code.length, instruction_count: instructions, field_accesses, string_loads, constant_loads, new_classes, method_invocations };
 }
 
 function parseCodeAttribute(bytes, pool, label) {
@@ -329,8 +338,8 @@ function parseCodeAttribute(bytes, pool, label) {
   const code_length = cursor.u4("Code code_length");
   if (code_length > 65535) throw new Error(label + ": JVM Code code_length exceeds 65535");
   const code = cursor.bytes(code_length, "Code bytecode");
-  const exception_count = cursor.u2("Code exception_table_length");
-  cursor.skip(exception_count * 8, "Code exception table");
+  const exception_table_count = cursor.u2("Code exception_table_length");
+  cursor.skip(exception_table_count * 8, "Code exception table");
   const nestedAttributeCount = cursor.u2("Code attributes_count");
   for (let index = 0; index < nestedAttributeCount; index++) {
     cpUtf8(pool, cursor.u2("Code nested attribute name"), label + " nested attribute");
@@ -338,7 +347,7 @@ function parseCodeAttribute(bytes, pool, label) {
     cursor.skip(length, "Code nested attribute body");
   }
   cursor.done("Code attribute");
-  return { max_stack, max_locals, code };
+  return { max_stack, max_locals, code, exception_table_count };
 }
 
 export function parseClassFile(buffer, entryName = "<class-file>", options = {}) {
@@ -411,6 +420,7 @@ export function parseClassFile(buffer, entryName = "<class-file>", options = {})
       method.bytecode_base64 = bytecode === null ? null : bytecode.toString("base64");
       method.bytecode_sha256 = bytecode === null ? null : crypto.createHash("sha256").update(bytecode).digest("hex");
       method.instruction_count = completeBytecodeSummary?.instruction_count ?? 0;
+      method.exception_table_count = code?.exception_table_count ?? null;
       if (completeBytecodeSummary) method.bytecode_summary = completeBytecodeSummary;
     }
     if (this_class === BLOCKS_REGISTRY_CLASS && name === "<clinit>" && descriptor === "()V") {
@@ -501,7 +511,21 @@ export function buildClassAudit(classEntries, source = {}) {
 
 export const BLOCK_BASE_CLASS = "cjt";
 export const EXPECTED_VANILLA_BLOCK_REGISTRATIONS = 933;
-export const BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION = "1.1.0";
+export const BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION = "1.2.0";
+export const EXPECTED_CJU_BLOCK_FACTORY_METHODS = Object.freeze([
+  "cju.a(Lbzq;)Lcjm;",
+  "cju.a(Lbzq;Lcvn$c;)Lcqj;",
+  "cju.a(Lcqw;)Lcnt;",
+  "cju.a(Ldqa;)Lcjt;",
+  "cju.a(Ldqa;Ldqa;)Lcpv;",
+  "cju.a(Z)Lcvh;",
+  "cju.b(Lbzq;)Lcrb;",
+]);
+const EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET = new Set(EXPECTED_CJU_BLOCK_FACTORY_METHODS);
+const FACTORY_HELPER_OPCODE_ALLOWLIST = new Set([
+  0xbb, 0x59, 0x2a, 0x2b, 0x2c, 0xb2, 0xba, 0xb8, 0xb6,
+  0x13, 0x0d, 0xb7, 0xb0, 0x4c, 0x4d, 0x1a,
+]);
 
 function isExternalPlatformClass(className) {
   return /^(?:java|javax|jdk|sun|com\.sun)\./.test(className);
@@ -547,6 +571,14 @@ function factoryMethodKey(owner, name, descriptor) {
   return owner + "." + name + descriptor;
 }
 
+function descriptorCategory(descriptor) {
+  if (descriptor === "V") return "void";
+  const first = descriptor?.[0];
+  if (first === "J" || first === "D") return "category2";
+  if (first === "L" || first === "[" || "BCFISZ".includes(first ?? "")) return "category1";
+  throw new Error("unsupported JVM value descriptor " + descriptor);
+}
+
 function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, extendsBlock, options = {}) {
   const maxDepth = options.maxFactoryDepth ?? 12;
   const maxMethods = options.maxFactoryMethods ?? 96;
@@ -560,8 +592,25 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
     return stack.pop();
   }
 
+  function invocationShape(invocation, label) {
+    const shape = descriptorTypes(invocation.descriptor);
+    for (const parameter of shape.parameters) {
+      if (descriptorCategory(parameter) !== "category1") {
+        throw new Error("category-2 factory parameter is unsupported in " + label + ": " + parameter);
+      }
+    }
+    const returnCategory = descriptorCategory(shape.returnType);
+    if (returnCategory === "category2") {
+      throw new Error("category-2 factory return is unsupported in " + label + ": " + shape.returnType);
+    }
+    return { ...shape, returnCategory };
+  }
+
   function analyze(call, depth, callChain) {
     const key = factoryMethodKey(call.owner, call.name, call.descriptor);
+    if (call.owner !== BLOCKS_REGISTRY_CLASS || !EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET.has(key)) {
+      throw new Error("factory call is outside the seven pinned cju factory methods: " + key);
+    }
     if (depth > maxDepth) throw new Error("factory helper depth limit exceeded at " + key);
     if (activeMethods.has(key)) throw new Error("cyclic factory helper call graph at " + key);
     if (!helperMethods.has(key)) {
@@ -575,207 +624,166 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
     if (!method.has_code || !method.bytecode_base64 || !method.bytecode_summary) {
       throw new Error("factory helper has no complete Code/bytecode summary: " + key);
     }
+    if (method.exception_table_count !== 0) {
+      throw new Error("factory helper exception tables are unsupported in " + key +
+        ": " + method.exception_table_count);
+    }
+
+    const code = Buffer.from(method.bytecode_base64, "base64");
+    const instructions = [];
+    const opcodeCounts = new Map();
+    for (let pc = 0; pc < code.length;) {
+      const opcode = code[pc];
+      if (!FACTORY_HELPER_OPCODE_ALLOWLIST.has(opcode)) {
+        throw new Error("unsupported factory helper opcode 0x" +
+          opcode.toString(16).padStart(2, "0") + " in " + key + " at pc " + pc);
+      }
+      const end = checkedInstructionEnd(code, pc, key);
+      instructions.push({ pc, opcode, end });
+      opcodeCounts.set(opcode, (opcodeCounts.get(opcode) ?? 0) + 1);
+      pc = end;
+    }
+    const areturns = instructions.filter((entry) => entry.opcode === 0xb0);
+    if (areturns.length !== 1 || areturns[0].end !== code.length) {
+      throw new Error("factory helper must have one final ARETURN and no trailing instructions in " + key);
+    }
+    const blockAllocations = method.bytecode_summary.new_classes
+      .filter((entry) => extendsBlock(entry.class_name) && entry.class_name !== BLOCK_BASE_CLASS);
+    if (blockAllocations.length > 1) {
+      throw new Error("factory helper has multiple concrete block NEW instructions in " + key +
+        ": " + blockAllocations.map((entry) => entry.class_name + "@" + entry.pc).join(","));
+    }
+
     helperMethods.set(key, {
-      method_key: key,
-      class_name: call.owner,
+      method_key: key, class_name: call.owner,
       class_file_entry: rawClass.auditEntry.class_file_entry,
       class_file_sha256: rawClass.class_file_sha256,
       constant_pool_sha256: rawClass.parsed.constant_pool_bytes.sha256,
-      name: method.name,
-      descriptor: method.descriptor,
-      access_flags: method.access_flags,
-      code_length: method.code_length,
-      instruction_count: method.instruction_count,
-      bytecode_sha256: method.bytecode_sha256,
-      bytecode_base64: method.bytecode_base64,
+      name: method.name, descriptor: method.descriptor, access_flags: method.access_flags,
+      has_code: method.has_code, code_length: method.code_length,
+      instruction_count: method.instruction_count, exception_table_count: method.exception_table_count,
+      bytecode_sha256: method.bytecode_sha256, bytecode_base64: method.bytecode_base64,
       bytecode_summary: method.bytecode_summary,
+      accepted_opcodes: [...opcodeCounts.keys()].sort((a,b)=>a-b)
+        .map((opcode)=>opcode.toString(16).padStart(2,"0")),
     });
     activeMethods.add(key);
     try {
-      const code = Buffer.from(method.bytecode_base64, "base64");
-      const summaryByPc = new Map(method.bytecode_summary.method_invocations.map((entry) => [entry.pc, entry]));
-      const allocationEvents = method.bytecode_summary.new_classes
-        .filter((entry) => extendsBlock(entry.class_name));
-      if (allocationEvents.length > 1) {
-        throw new Error("multiple concrete block allocations in " + key + ": " +
-          allocationEvents.map((entry) => entry.class_name + "@pc" + entry.pc).join(","));
-      }
-
+      const invocationByPc = new Map(method.bytecode_summary.method_invocations.map((entry) => [entry.pc, entry]));
+      const fieldByPc = new Map(method.bytecode_summary.field_accesses.map((entry) => [entry.pc, entry]));
+      const constantByPc = new Map((method.bytecode_summary.constant_loads ?? []).map((entry) => [entry.pc, entry]));
       const stack = [];
       const locals = [];
       const returnedAllocations = [];
-      const label = key;
-      for (let pc = 0; pc < code.length;) {
-        const opcode = code[pc];
-        const end = checkedInstructionEnd(code, pc, label);
-        if ((opcode >= 0x99 && opcode <= 0xab) || opcode === 0xc6 || opcode === 0xc7 ||
-            opcode === 0xc8 || opcode === 0xc9) {
-          throw new Error("factory helper control flow is not statically unique in " + key +
-            " at pc " + pc + " opcode " + opcode.toString(16).padStart(2, "0"));
-        }
-
-        if (opcode === 0x00) {
-          // nop
-        } else if (opcode >= 0x01 && opcode <= 0x14) {
-          stack.push({ kind: "unknown" });
-        } else if (opcode >= 0x15 && opcode <= 0x19) {
-          stack.push(locals[code[pc + 1]] ?? { kind: "unknown" });
-        } else if (opcode >= 0x1a && opcode <= 0x2d) {
-          const group = Math.floor((opcode - 0x1a) / 4);
-          const local = (opcode - 0x1a) % 4;
-          stack.push(locals[local] ?? { kind: "unknown", load_group: group });
-        } else if (opcode >= 0x2e && opcode <= 0x35) {
-          pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode >= 0x36 && opcode <= 0x3a) {
-          locals[code[pc + 1]] = pop(stack, label);
-        } else if (opcode >= 0x3b && opcode <= 0x4e) {
-          const local = (opcode - 0x3b) % 4;
-          locals[local] = pop(stack, label);
-        } else if (opcode >= 0x4f && opcode <= 0x56) {
-          pop(stack, label); pop(stack, label); pop(stack, label);
-        } else if (opcode === 0x57) {
-          pop(stack, label);
-        } else if (opcode === 0x58) {
-          pop(stack, label); pop(stack, label);
-        } else if (opcode === 0x59) {
-          const value = pop(stack, label); stack.push(value, value);
-        } else if (opcode === 0x5a) {
-          const a = pop(stack, label), b = pop(stack, label); stack.push(a, b, a);
-        } else if (opcode === 0x5b) {
-          const a = pop(stack, label), b = pop(stack, label), c = pop(stack, label); stack.push(a, c, b, a);
-        } else if (opcode === 0x5c) {
-          const a = pop(stack, label), b = pop(stack, label); stack.push(b, a, b, a);
-        } else if (opcode === 0x5d) {
-          const a = pop(stack, label), b = pop(stack, label), c = pop(stack, label); stack.push(b, a, c, b, a);
-        } else if (opcode === 0x5e) {
-          const a = pop(stack, label), b = pop(stack, label), c = pop(stack, label), d = pop(stack, label);
-          stack.push(b, a, d, c, b, a);
-        } else if (opcode === 0x5f) {
-          const a = pop(stack, label), b = pop(stack, label); stack.push(a, b);
-        } else if (opcode >= 0x60 && opcode <= 0x73) {
-          pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode >= 0x74 && opcode <= 0x77) {
-          pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode >= 0x78 && opcode <= 0x83) {
-          pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode === 0x84) {
-          // iinc mutates an integer local without changing the operand stack.
-        } else if (opcode >= 0x85 && opcode <= 0x93) {
-          pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode >= 0x94 && opcode <= 0x98) {
-          pop(stack, label); pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode >= 0xac && opcode <= 0xaf) {
-          pop(stack, label);
-        } else if (opcode === 0xb0) {
-          const returned = pop(stack, label);
-          if (returned?.kind === "allocation") {
-            if (!returned.initialized || !returned.constructor_pc) {
-              throw new Error("ARETURN does not reference a constructor-initialized NEW in " + key +
-                " at pc " + pc);
-            }
-            returnedAllocations.push({
-              class_name: returned.class_name,
-              allocation_pc: returned.allocation_pc,
-              constructor_pc: returned.constructor_pc,
-              constructor_descriptor: returned.constructor_descriptor,
-              areturn_pc: pc,
-              allocating_method: key,
-              call_chain: callChain,
-            });
-          } else if (returned?.kind === "call") {
-            const nestedCall = returned.call;
-            const edge = {
-              caller_class: call.owner,
-              caller_method: call.name,
-              caller_descriptor: call.descriptor,
-              call_pc: nestedCall.pc,
-              opcode: nestedCall.opcode,
-              target_class: nestedCall.owner,
-              target_method: nestedCall.name,
-              target_descriptor: nestedCall.descriptor,
-            };
-            callEdges.push(edge);
-            const nested = analyze(nestedCall, depth + 1, [...callChain, edge]);
-            returnedAllocations.push(...nested);
-          }
-        } else if (opcode === 0xb1) {
-          // return
-        } else if (opcode === 0xbb) {
-          const cpIndex = code.readUInt16BE(pc + 1);
+      for (const instruction of instructions) {
+        const { pc, opcode, end } = instruction;
+        if (opcode === 0xbb) {
           const allocation = method.bytecode_summary.new_classes.find((entry) => entry.pc === pc);
-          if (!allocation) throw new Error("NEW instruction is absent from parsed helper summary at " + key + " pc " + pc);
+          if (!allocation) throw new Error("NEW is absent from exact helper summary at " + key + " pc " + pc);
           stack.push({
-            kind: "allocation",
-            class_name: allocation.class_name,
-            allocation_pc: pc,
-            initialized: false,
-            constructor_pc: null,
-            constructor_descriptor: null,
-            constant_pool_index: cpIndex,
+            kind: "allocation", class_name: allocation.class_name, allocation_pc: pc,
+            initialized: false, constructor_pc: null, constructor_descriptor: null,
           });
-        } else if (opcode >= 0xb2 && opcode <= 0xb5) {
-          if (opcode === 0xb2) stack.push({ kind: "unknown" });
-          else if (opcode === 0xb3) pop(stack, label);
-          else if (opcode === 0xb4) { pop(stack, label); stack.push({ kind: "unknown" }); }
-          else { pop(stack, label); pop(stack, label); }
-        } else if (opcode >= 0xb6 && opcode <= 0xba) {
-          const invocation = summaryByPc.get(pc);
-          if (!invocation) throw new Error("invocation is absent from parsed helper summary at " + key + " pc " + pc);
-          const shape = descriptorTypes(invocation.descriptor);
-          for (let index = shape.parameters.length - 1; index >= 0; index--) pop(stack, label);
-          const receiver = opcode === 0xb8 || opcode === 0xba ? null : pop(stack, label);
-          if (invocation.name === "<init>" && opcode === 0xb7 && receiver?.kind === "allocation") {
+        } else if (opcode === 0x59) {
+          const value = pop(stack, key);
+          stack.push(value, value);
+        } else if (opcode >= 0x2a && opcode <= 0x2c) {
+          const local = opcode - 0x2a;
+          stack.push(locals[local] ?? { kind: "unknown", category: "category1", local });
+        } else if (opcode === 0x4c || opcode === 0x4d) {
+          locals[opcode === 0x4c ? 1 : 2] = pop(stack, key);
+        } else if (opcode === 0x1a) {
+          stack.push({ kind: "primitive", category: "category1", primitive: "int" });
+        } else if (opcode === 0x0d) {
+          // FCONST_2 is a category-1 float constant: exactly one operand-stack slot.
+          stack.push({ kind: "primitive", category: "category1", primitive: "float" });
+        } else if (opcode === 0xb2) {
+          const field = fieldByPc.get(pc);
+          if (!field) throw new Error("GETSTATIC lacks exact field evidence in " + key + " pc " + pc);
+          if (descriptorCategory(field.descriptor) !== "category1") {
+            throw new Error("category-2 GETSTATIC is unsupported in " + key + " pc " + pc);
+          }
+          stack.push({ kind: "unknown", category: "category1" });
+        } else if (opcode === 0x13) {
+          const constant = constantByPc.get(pc);
+          if (!constant) throw new Error("LDC_W lacks constant-pool evidence in " + key + " pc " + pc);
+          if (constant.constant_pool_tag === 5 || constant.constant_pool_tag === 6 ||
+              (constant.constant_pool_tag === 17 && descriptorCategory(constant.descriptor) === "category2")) {
+            throw new Error("category-2 LDC_W constant is unsupported in " + key + " pc " + pc);
+          }
+          stack.push({ kind: "unknown", category: "category1" });
+        } else if (opcode === 0xba || opcode === 0xb8 || opcode === 0xb6 || opcode === 0xb7) {
+          const invocation = invocationByPc.get(pc);
+          if (!invocation) throw new Error("invoke instruction lacks exact constant-pool evidence in " + key + " pc " + pc);
+          const shape = invocationShape(invocation, key + " pc " + pc);
+          for (let index = shape.parameters.length - 1; index >= 0; index--) pop(stack, key);
+          const receiver = opcode === 0xb8 || opcode === 0xba ? null : pop(stack, key);
+          if (invocation.name === "<init>") {
+            if (opcode !== 0xb7 || receiver?.kind !== "allocation") {
+              throw new Error("invokespecial constructor does not match a NEW receiver in " + key + " pc " + pc);
+            }
             if (receiver.class_name !== invocation.owner) {
               throw new Error("NEW/constructor owner mismatch in " + key + " at pc " + pc +
                 ": allocated " + receiver.class_name + " but initialized " + invocation.owner);
             }
+            if (receiver.initialized) throw new Error("NEW receiver initialized more than once in " + key + " pc " + pc);
             receiver.initialized = true;
             receiver.constructor_pc = pc;
             receiver.constructor_descriptor = invocation.descriptor;
+          } else if (opcode === 0xb7) {
+            throw new Error("non-constructor invokespecial is unsupported in " + key + " pc " + pc);
           }
-          if (shape.returnType !== "V") {
+          if (shape.returnCategory !== "void") {
             const returnClass = descriptorObjectClass(invocation.descriptor);
-            if (returnClass && invocation.owner && extendsBlock(returnClass)) {
+            const nestedFactoryKey = invocation.owner
+              ? factoryMethodKey(invocation.owner, invocation.name, invocation.descriptor)
+              : null;
+            if (returnClass && extendsBlock(returnClass) && nestedFactoryKey &&
+                EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET.has(nestedFactoryKey)) {
               stack.push({
-                kind: "call",
-                call: {
-                  pc,
-                  opcode: invocation.opcode,
-                  owner: invocation.owner,
-                  name: invocation.name,
-                  descriptor: invocation.descriptor,
-                },
+                kind: "helper_call", category: "category1",
+                call: { pc, opcode: invocation.opcode, owner: invocation.owner,
+                  name: invocation.name, descriptor: invocation.descriptor },
               });
             } else {
-              stack.push({ kind: "unknown" });
+              stack.push({ kind: "unknown", category: "category1" });
             }
           }
-        } else if (opcode === 0xbc || opcode === 0xbd) {
-          pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode === 0xbe) {
-          pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode === 0xbf || opcode === 0xc2 || opcode === 0xc3) {
-          pop(stack, label);
-        } else if (opcode === 0xc0) {
-          // checkcast preserves the exact reference token on the stack.
-        } else if (opcode === 0xc1) {
-          pop(stack, label); stack.push({ kind: "unknown" });
-        } else if (opcode === 0xc4) {
-          const wideOpcode = code[pc + 1];
-          const local = code.readUInt16BE(pc + 2);
-          if (wideOpcode >= 0x15 && wideOpcode <= 0x19) stack.push(locals[local] ?? { kind: "unknown" });
-          else if (wideOpcode >= 0x36 && wideOpcode <= 0x3a) locals[local] = pop(stack, label);
-          else if (wideOpcode === 0x84) { /* wide iinc */ }
-          else throw new Error("unsupported wide opcode in factory helper " + key + " pc " + pc);
-        } else if (opcode === 0xc5) {
-          const dimensions = code[pc + 3];
-          for (let index = 0; index < dimensions; index++) pop(stack, label);
-          stack.push({ kind: "unknown" });
-        } else {
-          throw new Error("unsupported dataflow opcode in factory helper " + key + " pc " + pc +
-            " opcode " + opcode.toString(16).padStart(2, "0"));
+        } else if (opcode === 0xb0) {
+          if (end !== code.length || pc !== instructions.at(-1).pc) {
+            throw new Error("ARETURN must be the final factory helper instruction in " + key + " pc " + pc);
+          }
+          const returned = pop(stack, key);
+          if (stack.length !== 0) throw new Error("ARETURN leaves extra operand-stack values in " + key + " pc " + pc);
+          if (returned?.kind === "allocation") {
+            if (!returned.initialized || returned.constructor_pc === null) {
+              throw new Error("ARETURN does not reference a constructor-initialized NEW in " + key + " at pc " + pc);
+            }
+            returnedAllocations.push({
+              class_name: returned.class_name, allocation_pc: returned.allocation_pc,
+              constructor_pc: returned.constructor_pc, constructor_descriptor: returned.constructor_descriptor,
+              areturn_pc: pc, allocating_method: key, call_chain: callChain,
+            });
+          } else if (returned?.kind === "helper_call") {
+            const nestedCall = returned.call;
+            const edge = {
+              caller_class: call.owner, caller_method: call.name, caller_descriptor: call.descriptor,
+              call_pc: nestedCall.pc, opcode: nestedCall.opcode, target_class: nestedCall.owner,
+              target_method: nestedCall.name, target_descriptor: nestedCall.descriptor,
+            };
+            callEdges.push(edge);
+            const nested = analyze(nestedCall, depth + 1, [...callChain, edge]);
+            if (nested.length !== 1) throw new Error("factory helper return did not resolve to one unique helper result in " + key);
+            returnedAllocations.push(...nested);
+          } else {
+            throw new Error("ARETURN has no statically known registered block result in " + key + " pc " + pc);
+          }
+          break;
         }
-        pc = end;
+      }
+      if (returnedAllocations.length !== 1) {
+        throw new Error("factory helper must resolve to one unique ARETURN block allocation in " + key +
+          ": found " + returnedAllocations.length);
       }
       return returnedAllocations;
     } finally {
@@ -784,24 +792,19 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
   }
 
   const callerEdge = {
-    caller_class: "cju",
-    caller_method: "<clinit>",
-    caller_descriptor: "()V",
-    call_pc: rootCall.pc,
-    opcode: rootCall.opcode,
-    target_class: rootCall.owner,
-    target_method: rootCall.name,
-    target_descriptor: rootCall.descriptor,
+    caller_class: BLOCKS_REGISTRY_CLASS, caller_method: "<clinit>", caller_descriptor: "()V",
+    call_pc: rootCall.pc, opcode: rootCall.opcode, target_class: rootCall.owner,
+    target_method: rootCall.name, target_descriptor: rootCall.descriptor,
   };
   callEdges.push(callerEdge);
   const snapshot = () => ({
-    helper_methods: [...helperMethods.values()].sort((left, right) => lexical(left.method_key, right.method_key)),
+    helper_methods: [...helperMethods.values()].sort((left,right)=>lexical(left.method_key,right.method_key)),
     call_edges: [...callEdges],
     limits: { max_depth: maxDepth, max_methods: maxMethods, visited_methods: methodVisitCount },
   });
   try {
-    const returnedAllocations = analyze(rootCall, 1, [callerEdge]);
-    return { returned_allocations: returnedAllocations, ...snapshot() };
+    const returned_allocations = analyze(rootCall, 1, [callerEdge]);
+    return { returned_allocations, ...snapshot() };
   } catch (error) {
     if (error && typeof error === "object") error.factory_trace = snapshot();
     throw error;
@@ -884,6 +887,7 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
       access_flags: method.access_flags,
       has_code: method.has_code,
       code_length: method.code_length,
+      exception_table_count: method.exception_table_count,
       instruction_count: method.instruction_count,
       bytecode_sha256: method.bytecode_sha256,
       bytecode_base64: method.bytecode_base64,
@@ -960,6 +964,23 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     throw new Error("registry mapping coverage mismatch: expected " + expectedCount +
       " object-field writes, found " + writes.length);
   }
+  getRawClass(BLOCKS_REGISTRY_CLASS, "registry");
+
+  const registrations = [];
+  const helperEvidence = new Map();
+  const seenIds = new Set();
+  const seenFields = new Set();
+  let previousPc = -1;
+  const structure = {
+    expected_registry_segment_count: expectedCount,
+    segments_with_one_id_string: 0,
+    segments_with_one_registrar: 0,
+    segments_with_exclusive_construction_path: 0,
+    direct_construction_count: 0,
+    helper_return_count: 0,
+    registrar_last_invocation_count: 0,
+    putstatic_immediately_after_registrar_count: 0,
+  };
 
   function extendsBlock(className, active = []) {
     if (className === BLOCK_BASE_CLASS) return true;
@@ -973,17 +994,18 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     return extendsBlock(entry.superclass, [...active, className]);
   }
 
-  const registrations = [];
-  const helperEvidence = new Map();
-  const seenIds = new Set();
-  const seenFields = new Set();
-  let previousPc = -1;
   for (const field of writes) {
     if (seenFields.has(field.name)) throw new Error("duplicate registry static field mapping " + field.name);
+    if (field.pc <= previousPc) throw new Error("registry PUTSTATIC instructions are not in strict ascending order");
     seenFields.add(field.name);
     const strings = initializer.bytecode_summary.string_loads
       .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
-    const selectedString = strings.at(-1);
+    if (strings.length !== 1) {
+      throw new Error("registry segment must contain exactly one block ID string before cju." +
+        field.name + " at pc " + field.pc + ": found " + strings.length);
+    }
+    structure.segments_with_one_id_string++;
+    const selectedString = strings[0];
     if (!selectedString || typeof selectedString.value !== "string" || selectedString.value.length === 0) {
       throw new Error("missing registry block ID string before cju." + field.name + " at pc " + field.pc);
     }
@@ -995,35 +1017,74 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     seenIds.add(blockId);
 
     const segmentInvocations = initializer.bytecode_summary.method_invocations
-      .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
-    const registrarCall = segmentInvocations.filter((entry) =>
-      entry.owner === BLOCKS_REGISTRY_CLASS &&
-      entry.descriptor.startsWith("(Ljava/lang/String;Lcjt;)Lcjt;"))
-      .at(-1) ?? null;
-    const factoryCalls = segmentInvocations
-      .filter((entry) => entry !== registrarCall)
-      .filter((entry) => {
-        const returnClass = descriptorObjectClass(entry.descriptor);
-        return returnClass !== null && extendsBlock(returnClass);
-      })
-      .sort((left, right) => left.pc - right.pc);
-
-    const directAllocations = initializer.bytecode_summary.new_classes
       .filter((entry) => entry.pc > previousPc && entry.pc < field.pc)
-      .filter((entry) => extendsBlock(entry.class_name));
+      .sort((left, right) => left.pc - right.pc);
+    const registrarCalls = segmentInvocations.filter((entry) =>
+      entry.opcode === "b8" && entry.owner === BLOCKS_REGISTRY_CLASS &&
+      entry.name === "a" && entry.descriptor === "(Ljava/lang/String;Lcjt;)Lcjt;");
+    if (registrarCalls.length !== 1) {
+      throw new Error("registry segment must contain exactly one pinned cju registrar invocation for " +
+        blockId + ": found " + registrarCalls.length);
+    }
+    structure.segments_with_one_registrar++;
+    const registrarCall = registrarCalls[0];
+    if (segmentInvocations.at(-1) !== registrarCall) {
+      throw new Error("pinned registry registrar invocation is not the last invocation for " + blockId);
+    }
+    structure.registrar_last_invocation_count++;
+    if (registrarCall.pc + 3 !== field.pc) {
+      throw new Error("registry PUTSTATIC must immediately follow the registrar by three bytes for " +
+        blockId + ": registrar@" + registrarCall.pc + " PUTSTATIC@" + field.pc);
+    }
+    structure.putstatic_immediately_after_registrar_count++;
+
+    const nonRegistrarInvocations = segmentInvocations.filter((entry) => entry !== registrarCall);
+    const blockReturningInvocations = nonRegistrarInvocations.filter((entry) => {
+      const returnClass = descriptorObjectClass(entry.descriptor);
+      return returnClass !== null && extendsBlock(returnClass);
+    });
+    const rootFactoryCalls = blockReturningInvocations.filter((entry) =>
+      entry.owner === BLOCKS_REGISTRY_CLASS &&
+      EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET.has(factoryMethodKey(entry.owner, entry.name, entry.descriptor)));
+    if (blockReturningInvocations.length !== rootFactoryCalls.length || rootFactoryCalls.length > 1) {
+      throw new Error("registry segment contains a non-pinned or ambiguous block-returning helper call for " + blockId);
+    }
+
+    const allNewInstructions = initializer.bytecode_summary.new_classes
+      .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
+    const directAllocations = allNewInstructions.filter((entry) => extendsBlock(entry.class_name));
+    if (allNewInstructions.length !== directAllocations.length) {
+      throw new Error("registry segment contains a non-block NEW allocation for " + blockId);
+    }
     const directClasses = [...new Set(directAllocations.map((entry) => entry.class_name))];
+    const hasDirect = directAllocations.length === 1;
+    const hasHelper = rootFactoryCalls.length === 1;
+    if (directAllocations.length > 1) {
+      throw new Error("registry segment contains multiple direct block NEW instructions for " + blockId);
+    }
+    if (hasDirect === hasHelper) {
+      throw new Error("registry segment must contain exactly one direct NEW XOR one factory helper call for " +
+        blockId + " (direct=" + directAllocations.length + ", helper=" + rootFactoryCalls.length + ")");
+    }
+    structure.segments_with_exclusive_construction_path++;
+    if (hasDirect) structure.direct_construction_count++;
+    if (hasHelper) structure.helper_return_count++;
+    const constructionPc = hasDirect ? directAllocations[0].pc : rootFactoryCalls[0].pc;
+    if (!(selectedString.pc < constructionPc && constructionPc < registrarCall.pc && registrarCall.pc < field.pc)) {
+      throw new Error("registry ID/construction/registrar/PUTSTATIC order is invalid for " + blockId);
+    }
+
     const tracedAllocations = [];
     const traceMethods = new Map();
-    const callEdges = [];
     const sameJarCallEdges = [];
     const traceLimits = [];
     let traceFailure = null;
-    for (const call of factoryCalls) {
+    if (hasHelper) {
+      const call = rootFactoryCalls[0];
       try {
         const trace = traceReturnedBlockAllocations(call, getRawClass, classByName, extendsBlock, options);
         tracedAllocations.push(...trace.returned_allocations);
         for (const method of trace.helper_methods) traceMethods.set(method.method_key, method);
-        callEdges.push(...trace.call_edges);
         traceLimits.push(trace.limits);
         const callGraph = traceSameJarHelperCallGraph(call, getRawClass, classByName, options);
         for (const method of callGraph.helper_methods) traceMethods.set(method.method_key, method);
@@ -1031,57 +1092,49 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
         traceLimits.push(callGraph.limits);
       } catch (error) {
         traceFailure = String(error?.message ?? error);
-        for (const method of error?.factory_trace?.helper_methods ?? []) {
-          traceMethods.set(method.method_key, method);
-        }
-        for (const method of error?.same_jar_factory_trace?.helper_methods ?? []) {
-          traceMethods.set(method.method_key, method);
-        }
-        callEdges.push(...(error?.factory_trace?.call_edges ?? []));
-        sameJarCallEdges.push(...(error?.same_jar_factory_trace?.call_edges ?? []));
+        for (const method of error?.factory_trace?.helper_methods ?? []) traceMethods.set(method.method_key, method);
+        for (const method of error?.same_jar_factory_trace?.helper_methods ?? []) traceMethods.set(method.method_key, method);
         if (error?.factory_trace?.limits) traceLimits.push(error.factory_trace.limits);
         if (error?.same_jar_factory_trace?.limits) traceLimits.push(error.same_jar_factory_trace.limits);
-        break;
+        sameJarCallEdges.push(...(error?.same_jar_factory_trace?.call_edges ?? []));
       }
     }
-    const helperClasses = [...new Set([...traceMethods.values()].map((entry) => entry.class_name))];
+
+    const helperClasses = [...new Set([...traceMethods.values()].map((entry) => entry.class_name))].sort(lexical);
     const helperMethodKeys = [...traceMethods.keys()].sort(lexical);
     const terminalClasses = [...new Set(tracedAllocations.map((entry) => entry.class_name))];
     const candidateClasses = [...new Set([...directClasses, ...terminalClasses])];
     const traceSummary = {
-      registry_class: BLOCKS_REGISTRY_CLASS,
-      initializer: "<clinit>()V",
-      segment_start_pc_exclusive: previousPc,
-      segment_end_pc_exclusive: field.pc,
-      root_factory_calls: factoryCalls.map((entry) => ({
+      registry_class: BLOCKS_REGISTRY_CLASS, initializer: "<clinit>()V",
+      segment_start_pc_exclusive: previousPc, segment_end_pc_exclusive: field.pc,
+      registry_id_string_pc: selectedString.pc,
+      construction_kind: hasDirect ? "direct_new" : "factory_helper", construction_pc: constructionPc,
+      root_factory_calls: rootFactoryCalls.map((entry) => ({
         pc: entry.pc, opcode: entry.opcode, owner: entry.owner, name: entry.name, descriptor: entry.descriptor,
       })),
-      registrar_call: registrarCall ? {
+      registrar_call: {
         pc: registrarCall.pc, opcode: registrarCall.opcode, owner: registrarCall.owner,
         name: registrarCall.name, descriptor: registrarCall.descriptor,
-      } : null,
-      helper_method_keys: helperMethodKeys,
-      call_edges: callEdges.slice(0, 48),
-      same_jar_helper_call_edges: sameJarCallEdges,
-      same_jar_helper_method_keys: [...traceMethods.keys()].sort(lexical),
-      terminal_allocations: tracedAllocations,
-      helper_classes: helperClasses,
-      helper_trace_limits: traceLimits,
+      },
+      helper_method_keys: helperMethodKeys, same_jar_helper_call_edges: sameJarCallEdges,
+      same_jar_helper_method_keys: helperMethodKeys, terminal_allocations: tracedAllocations,
+      helper_classes: helperClasses, helper_trace_limits: traceLimits,
     };
-    if (traceFailure || candidateClasses.length !== 1 || (tracedAllocations.length > 1)) {
+    if (traceFailure || candidateClasses.length !== 1 || (hasHelper && tracedAllocations.length !== 1)) {
       const diagnostic = {
         block_id: blockId,
         reason: traceFailure ?? (candidateClasses.length === 0 ? "no returned concrete block allocation" :
-          tracedAllocations.length > 1 ? "multiple returned block allocation paths" : "multiple concrete implementation classes"),
+          "multiple concrete implementation classes or helper results"),
         registry_segment: traceSummary,
-        helper_method_diagnostics: [...traceMethods.values()].slice(0, 16).map((entry) => ({
-          method_key: entry.method_key, code_length: entry.code_length, bytecode_sha256: entry.bytecode_sha256,
+        helper_method_diagnostics: [...traceMethods.values()].slice(0, 24).map((entry) => ({
+          method_key: entry.method_key, code_length: entry.code_length,
+          exception_table_count: entry.exception_table_count, bytecode_sha256: entry.bytecode_sha256,
           bytecode_base64: entry.bytecode_base64, bytecode_summary: entry.bytecode_summary,
         })),
       };
       process.stderr.write("[vanilla-block-class-audit] FACTORY_TRACE " + JSON.stringify(diagnostic) + "\n");
       throw new Error("ambiguous block implementation mapping for " + blockId + ": " + diagnostic.reason +
-        " (new=" + directClasses.join(",") + "; factory_calls=" + factoryCalls.map((entry) =>
+        " (new=" + directClasses.join(",") + "; factory_calls=" + rootFactoryCalls.map((entry) =>
           entry.owner + "." + entry.name + entry.descriptor + "@pc" + entry.pc).join(",") +
         "; terminal=" + terminalClasses.join(",") + ")");
     }
@@ -1089,42 +1142,47 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     const implementationClass = candidateClasses[0];
     for (const method of traceMethods.values()) helperEvidence.set(method.method_key, method);
     registrations.push({
-      block_id: blockId,
-      registry_static_field: field.name,
-      registry_field_descriptor: field.descriptor,
-      registry_write_pc: field.pc,
-      registry_id_string_pc: selectedString.pc,
-      registry_id_literal: selectedString.value,
+      block_id: blockId, registry_static_field: field.name, registry_field_descriptor: field.descriptor,
+      registry_write_pc: field.pc, registry_id_string_pc: selectedString.pc, registry_id_literal: selectedString.value,
       implementation_class: implementationClass,
       implementation_class_resolution: terminalClasses.includes(implementationClass)
-        ? "helper_returned_new_block_allocation"
-        : "new_block_subclass_instruction",
-      direct_new_class_candidates: directClasses,
-      factory_return_class_candidates: terminalClasses,
+        ? "helper_returned_new_block_allocation" : "new_block_subclass_instruction",
+      direct_new_class_candidates: directClasses, factory_return_class_candidates: terminalClasses,
       factory_call_trace: traceSummary,
       resolution_evidence: {
-        registry_class: BLOCKS_REGISTRY_CLASS,
-        initializer: "<clinit>()V",
-        registry_write_opcode: field.opcode,
-        registry_write_owner: field.owner,
-        registry_write_descriptor: field.descriptor,
-        registry_write_pc: field.pc,
-        id_string_pc: selectedString.pc,
-        segment_start_pc_exclusive: previousPc,
-        root_factory_call_pcs: factoryCalls.map((entry) => entry.pc),
-        registrar_call_pc: registrarCall?.pc ?? null,
+        registry_class: BLOCKS_REGISTRY_CLASS, initializer: "<clinit>()V",
+        registry_write_opcode: field.opcode, registry_write_owner: field.owner,
+        registry_write_descriptor: field.descriptor, registry_write_pc: field.pc,
+        id_string_pc: selectedString.pc, segment_start_pc_exclusive: previousPc,
+        root_factory_call_pcs: rootFactoryCalls.map((entry) => entry.pc), registrar_call_pc: registrarCall.pc,
       },
     });
     previousPc = field.pc;
   }
+
   if (seenIds.size !== expectedCount || registrations.length !== expectedCount) {
     throw new Error("incomplete registry pairing: " + registrations.length + " writes, " + seenIds.size + " unique IDs");
   }
+  if (structure.direct_construction_count + structure.helper_return_count !== expectedCount ||
+      structure.segments_with_one_id_string !== expectedCount ||
+      structure.segments_with_one_registrar !== expectedCount ||
+      structure.segments_with_exclusive_construction_path !== expectedCount ||
+      structure.registrar_last_invocation_count !== expectedCount ||
+      structure.putstatic_immediately_after_registrar_count !== expectedCount) {
+    throw new Error("registry segment structural count invariant failed");
+  }
+  const observedFactoryMethods = [...helperEvidence.values()]
+    .filter((entry) => entry.class_name === BLOCKS_REGISTRY_CLASS &&
+      EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET.has(entry.method_key))
+    .map((entry) => entry.method_key).sort(lexical);
+  if (expectedCount === EXPECTED_VANILLA_BLOCK_REGISTRATIONS &&
+      JSON.stringify(observedFactoryMethods) !== JSON.stringify([...EXPECTED_CJU_BLOCK_FACTORY_METHODS].sort(lexical))) {
+    throw new Error("pinned registry extraction did not exercise all seven expected cju factory methods");
+  }
   return {
-    registrations: registrations.sort((left, right) =>
-      left.block_id < right.block_id ? -1 : left.block_id > right.block_id ? 1 : 0),
-    factory_helper_methods: [...helperEvidence.values()].sort((left, right) =>
-      lexical(left.method_key, right.method_key)),
+    registrations: registrations.sort((left,right)=>left.block_id<right.block_id?-1:left.block_id>right.block_id?1:0),
+    factory_helper_methods: [...helperEvidence.values()].sort((left,right)=>lexical(left.method_key,right.method_key)),
+    registry_segment_structure: structure, observed_cju_factory_methods: observedFactoryMethods,
   };
 }
 
@@ -1136,6 +1194,9 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
   const classByName = new Map(classAudit.classes.map((entry) => [entry.class_name, entry]));
   if (classByName.size !== classAudit.classes.length) throw new Error("duplicate class names in class audit");
   const rawEntryByPath = new Map(classEntries.map((entry) => [entry.name,entry.bytes]));
+  const pinnedJarClassNames = new Set(classEntries
+    .filter((entry) => entry.name.endsWith(".class") && !entry.name.startsWith("META-INF/versions/"))
+    .map((entry) => entry.name.replaceAll("\\", "/").replace(/\.class$/, "").replaceAll("/", ".")));
   const rawClassByName = new Map();
   function getRawClass(className, relation = "source") {
     if (rawClassByName.has(className)) return rawClassByName.get(className);
@@ -1170,9 +1231,25 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
   const roles = new Map();
   const externalReferences = new Map();
   const externalDependencyReferences = new Map();
+  const externalClassNames = new Set();
+  const externalDependencyEdgeKeys = new Set();
   function addRole(className,role) {
     if(!roles.has(className)) roles.set(className,new Set());
     roles.get(className).add(role);
+  }
+  function recordExternalDependency(className, relation, referringClass) {
+    if (relation !== "superclass" && relation !== "interface") {
+      throw new Error("non-ancestry source root cannot be external: " + relation + " " + className);
+    }
+    externalClassNames.add(className);
+    const key = className + "\u0000" + relation + "\u0000" + referringClass;
+    if (!externalDependencyEdgeKeys.has(key)) {
+      externalDependencyEdgeKeys.add(key);
+      if (!externalDependencyReferences.has(className)) externalDependencyReferences.set(className, []);
+      externalDependencyReferences.get(className).push({
+        relation, referring_class: referringClass, reason: "not_packaged_in_pinned_client_jar",
+      });
+    }
   }
   function includeClass(className,relation,referringClass) {
     if(isExternalPlatformClass(className)) {
@@ -1180,41 +1257,39 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
       externalReferences.get(className).push({relation,referring_class:referringClass});
       return;
     }
-    const referencedClass=classByName.get(className);
-    if(relation==="interface" &&
-       (!referencedClass?.class_file_entry || !rawEntryByPath.has(referencedClass.class_file_entry))) {
-      if(!externalDependencyReferences.has(className)) externalDependencyReferences.set(className,[]);
-      externalDependencyReferences.get(className).push({relation,referring_class:referringClass});
+    const auditEntry=classByName.get(className);
+    const presentInJar=pinnedJarClassNames.has(className);
+    if(!auditEntry && !presentInJar) {
+      recordExternalDependency(className,relation,referringClass);
       return;
     }
+    if(!auditEntry && presentInJar) {
+      throw new Error("pinned JAR class is missing from the class audit: "+className+
+        " (relation="+relation+", referring="+referringClass+")");
+    }
+    if(auditEntry && !presentInJar) {
+      throw new Error("class audit claims a class absent from the pinned JAR: "+className+
+        " (relation="+relation+", referring="+referringClass+")");
+    }
     if(activeClasses.has(className)) throw new Error("cyclic superclass/interface resolution involving "+className);
+    addRole(className,relation==="implementation"?"registered_block_implementation":
+      relation==="registry"?"registry_and_factory_evidence":
+      relation==="factory_helper"?"factory_helper":"superclass_or_interface_closure");
     if(extractedClasses.has(className)) return;
     const rawClass=getRawClass(className,relation);
-    const auditEntry=rawClass.auditEntry;
     const classBytes=rawClass.bytes;
     const actualHash=rawClass.class_file_sha256;
     const parsed=rawClass.parsed;
     activeClasses.add(className);
     const rawRecord={
-      class_name:parsed.class_name,
-      class_file_entry:auditEntry.class_file_entry,
-      class_file_byte_length:classBytes.length,
-      class_file_sha256:actualHash,
-      class_bytes_encoding:"base64",
-      class_bytes_base64:classBytes.toString("base64"),
-      constant_pool_bytes:parsed.constant_pool_bytes,
-      access_flags:parsed.access_flags,
-      major_version:parsed.major_version,
-      minor_version:parsed.minor_version,
-      superclass:parsed.superclass,
-      interfaces:parsed.interfaces,
-      fields:parsed.fields,
-      methods:parsed.methods,
+      class_name:parsed.class_name,class_file_entry:rawClass.auditEntry.class_file_entry,
+      class_file_byte_length:classBytes.length,class_file_sha256:actualHash,
+      class_bytes_encoding:"base64",class_bytes_base64:classBytes.toString("base64"),
+      constant_pool_bytes:parsed.constant_pool_bytes,access_flags:parsed.access_flags,
+      major_version:parsed.major_version,minor_version:parsed.minor_version,
+      superclass:parsed.superclass,interfaces:parsed.interfaces,fields:parsed.fields,methods:parsed.methods,
     };
     extractedClasses.set(className,rawRecord);
-    if(relation==="implementation") addRole(className,"registered_block_implementation");
-    else if(relation==="registry") addRole(className,"registry_and_factory_evidence");
-    else addRole(className,"superclass_or_interface_closure");
     if(parsed.superclass) includeClass(parsed.superclass,"superclass",className);
     for(const interfaceName of parsed.interfaces) includeClass(interfaceName,"interface",className);
     activeClasses.delete(className);
@@ -1232,7 +1307,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     while(current) {
       if(seen.has(current)) throw new Error("cyclic superclass chain for "+startClass);
       seen.add(current); chain.push(current);
-      if(isExternalPlatformClass(current)) break;
+      if(isExternalPlatformClass(current) || externalClassNames.has(current)) break;
       const entry=extractedByName.get(current);
       if(!entry) throw new Error("incomplete superclass resolution for "+startClass+": "+current);
       current=entry.superclass;
@@ -1242,7 +1317,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
   function interfaceClosure(startClass) {
     const result=new Set(),visited=new Set();
     const visit=(name)=>{
-      if(isExternalPlatformClass(name) || externalDependencyReferences.has(name)) { result.add(name); return; }
+      if(isExternalPlatformClass(name) || externalClassNames.has(name)) { result.add(name); return; }
       if(visited.has(name)) return;
       visited.add(name);
       const entry=extractedByName.get(name);
@@ -1251,14 +1326,14 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
       result.add(name);
       for(const parent of entry.interfaces) visit(parent);
     };
-    for(const owner of superclassChain(startClass).filter((name)=>!isExternalPlatformClass(name))) {
+    for(const owner of superclassChain(startClass).filter((name)=>!isExternalPlatformClass(name)&&!externalClassNames.has(name))) {
       for(const iface of extractedByName.get(owner).interfaces) visit(iface);
     }
     return [...result].sort();
   }
   const implementationClasses=[...new Set(registrations.map((entry)=>entry.implementation_class))].sort().map((className)=>{
     const chain=superclassChain(className),declaredMethods=new Map();
-    for(const declaringClass of chain.filter((name)=>!isExternalPlatformClass(name))) {
+    for(const declaringClass of chain.filter((name)=>!isExternalPlatformClass(name)&&!externalClassNames.has(name))) {
       for(const method of extractedByName.get(declaringClass).methods) {
         const key=method.name+"\u0000"+method.descriptor;
         if(!declaredMethods.has(key)) declaredMethods.set(key,{
@@ -1270,7 +1345,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
       }
     }
     const interfaces=interfaceClosure(className),classMethodKeys=new Set(declaredMethods.keys()),defaults=[];
-    for(const interfaceName of interfaces.filter((name)=>!isExternalPlatformClass(name))) {
+    for(const interfaceName of interfaces.filter((name)=>!isExternalPlatformClass(name)&&!externalClassNames.has(name))) {
       for(const method of extractedByName.get(interfaceName).methods) {
         const key=method.name+"\u0000"+method.descriptor;
         const abstract=(method.access_flags&0x0400)!==0,staticMethod=(method.access_flags&0x0008)!==0,privateMethod=(method.access_flags&0x0002)!==0;
@@ -1298,7 +1373,13 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
       a.relation<b.relation?-1:a.relation>b.relation?1:0)}))
     .sort((a,b)=>a.class_name<b.class_name?-1:a.class_name>b.class_name?1:0);
   const externalPlatformReferences=sortExternalReferences(externalReferences);
-  const externalNonPlatformReferences=sortExternalReferences(externalDependencyReferences);
+  const externalNonPlatformReferences=[...externalDependencyReferences.entries()]
+    .flatMap(([className,references])=>references.map((reference)=>({
+      class_name:className,relation:reference.relation,referring_class:reference.referring_class,reason:reference.reason,
+    })))
+    .sort((left,right)=>left.class_name<right.class_name?-1:left.class_name>right.class_name?1:
+      left.relation<right.relation?-1:left.relation>right.relation?1:
+      left.referring_class<right.referring_class?-1:left.referring_class>right.referring_class?1:0);
   const methodDeclarations=classes.reduce((n,entry)=>n+entry.methods.length,0);
   const methodBodies=classes.reduce((n,entry)=>n+entry.methods.filter((method)=>method.has_code).length,0);
   const methodBodyBytes=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.code_length??0),0),0);
@@ -1317,6 +1398,11 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     class_bytes_and_hashes_verified_count:classes.length,superclass_edges_resolved_count:superclassEdges,
     interface_edges_resolved_count:interfaceEdges,external_platform_reference_count:externalPlatformReferences.length,
     external_non_platform_reference_count:externalNonPlatformReferences.length,
+    external_non_platform_class_count:externalClassNames.size,
+    registry_segments_structurally_validated_count:registrationResult.registry_segment_structure.segments_with_exclusive_construction_path,
+    direct_registry_construction_count:registrationResult.registry_segment_structure.direct_construction_count,
+    helper_registry_construction_count:registrationResult.registry_segment_structure.helper_return_count,
+    cju_factory_method_count:registrationResult.observed_cju_factory_methods.length,
     method_declaration_count:methodDeclarations,method_body_count:methodBodies,method_without_code_count:methodDeclarations-methodBodies,
     method_body_bytes:methodBodyBytes,method_instruction_count:instructionCount,
     class_file_bytes:classes.reduce((n,entry)=>n+entry.class_file_byte_length,0),
@@ -1339,6 +1425,9 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     schema_version:1,artifact_kind:"minecraft_1_19_2_registered_vanilla_block_implementation_source_manifest",
     extractor_version:BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION,source_jar:sourceJar,coverage,
     source_classes:manifestClasses,
+    registry_segment_structure:registrationResult.registry_segment_structure,
+    observed_cju_factory_methods:registrationResult.observed_cju_factory_methods,
+    external_dependency_references:externalNonPlatformReferences,
     registrations:registrations.map((entry)=>({block_id:entry.block_id,implementation_class:entry.implementation_class,
       registry_static_field:entry.registry_static_field,registry_write_pc:entry.registry_write_pc})),
   };
@@ -1347,6 +1436,8 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     generated_by:"scripts/generate_vanilla_block_class_audit.mjs",extractor_version:BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION,
     evidence_boundary:"lossless pinned class-file, constant-pool and method bytecode evidence; no gameplay semantics are inferred",
     source_jar:sourceJar,coverage,registrations,implementation_classes:implementationClasses,
+    registry_segment_structure:registrationResult.registry_segment_structure,
+    observed_cju_factory_methods:registrationResult.observed_cju_factory_methods,
     external_platform_references:externalPlatformReferences,
     external_dependency_references:externalNonPlatformReferences,
     factory_helper_methods:factoryHelperMethods,classes,manifest,
