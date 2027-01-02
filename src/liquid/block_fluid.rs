@@ -554,6 +554,67 @@ fn validate_cell(cell: &FluidCellSnapshot) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates one captured sample using the exact reversible surface codec.
+pub(crate) fn validate_fluid_cell_snapshot(cell: &FluidCellSnapshot) -> Result<(), String> {
+    validate_cell(cell)
+}
+
+/// Validates a profile's exact canonical key without inferring a state from a block identity.
+pub(crate) fn validate_fluid_profile_surface(
+    block_state: &BlockStateKey,
+    surface: &FluidCellSurface,
+) -> Result<(), String> {
+    require_canonical_state(block_state, "fluid runtime profile block state")?;
+    let fluid = match surface {
+        FluidCellSurface::Fluid { mapping } => {
+            mapping.validate()?;
+            let state = mapping
+                .states
+                .iter()
+                .find(|entry| entry.state == *block_state)
+                .ok_or_else(|| {
+                    format!(
+                        "fluid runtime profile key {block_state:?} is not an exact state in its reversible codec"
+                    )
+                })?;
+            Some(SettledFluidCell {
+                kind: mapping.kind,
+                level: state.level,
+                source: state.source,
+            })
+        }
+        FluidCellSurface::Waterloggable {
+            accepted_kind,
+            dry_state,
+            wet_state,
+            ..
+        } => {
+            if block_state == dry_state {
+                None
+            } else if block_state == wet_state {
+                Some(SettledFluidCell {
+                    kind: *accepted_kind,
+                    level: 1,
+                    source: false,
+                })
+            } else {
+                return Err(format!(
+                    "waterloggable runtime profile key {block_state:?} is neither its exact dry nor wet state"
+                ));
+            }
+        }
+        FluidCellSurface::Replaceable { .. }
+        | FluidCellSurface::Sink { .. }
+        | FluidCellSurface::Solid => None,
+    };
+    validate_cell(&FluidCellSnapshot {
+        position: BlockPosition { x: 0, y: 0, z: 0 },
+        block_state: block_state.clone(),
+        fluid,
+        surface: surface.clone(),
+    })
+}
+
 fn mapping_for_kind(fluids: &[FluidBlockStateMap], kind: FluidKind) -> Option<&FluidBlockStateMap> {
     fluids.iter().find(|mapping| mapping.kind == kind)
 }
@@ -1903,4 +1964,446 @@ mod tests {
         ).unwrap();
         assert!(blocked_mix.is_noop());
     }
+
+    use crate::liquid::runtime::{
+        FluidRuntimeBlockProfile, FluidRuntimeProfileSet,
+        commit_prepared_same_owner_fluid_fixed_step, prepare_same_owner_fluid_fixed_step,
+        run_same_owner_fluid_fixed_step,
+    };
+    use crate::voxel::{
+        BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+        VoxelChunk, VoxelChunkRegion, VoxelEditLedger, VoxelFluidLedger, VoxelFluidRecord,
+        VoxelFluidValue, VoxelWorldOwner, block_chunk_address,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    struct RuntimeFixture {
+        owner: VoxelWorldOwner,
+        edit_ledger: VoxelEditLedger,
+        fluid_ledger: VoxelFluidLedger,
+        mapping: FluidBlockStateMap,
+        profiles: FluidRuntimeProfileSet,
+    }
+
+    fn runtime_mapping() -> FluidBlockStateMap {
+        let max_level = 4;
+        let mut states = (1..=max_level)
+            .map(|level| FluidStateMapping {
+                level,
+                source: false,
+                state: state(&format!("test:water_{level}")),
+            })
+            .collect::<Vec<_>>();
+        states.push(FluidStateMapping {
+            level: max_level,
+            source: true,
+            state: state("test:water_source"),
+        });
+        FluidBlockStateMap {
+            kind: FluidKind::Water,
+            max_level,
+            dry_state: state("minecraft:air"),
+            states,
+        }
+    }
+
+    fn runtime_fixture(
+        initial: Vec<(BlockPosition, SettledFluidCell)>,
+        solid_positions: Vec<BlockPosition>,
+    ) -> RuntimeFixture {
+        let mapping = runtime_mapping();
+        let mut registry = BlockStateRegistry::new();
+        for mapping_state in &mapping.states {
+            let id = mapping_state.state.block_id.to_string();
+            registry.register(BlockStateDefinition::full_cube(&id).unwrap()).unwrap();
+        }
+        registry
+            .register(BlockStateDefinition::full_cube("test:stone").unwrap())
+            .unwrap();
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = BTreeMap::<[i64; 2], VoxelChunk>::new();
+        for z in 0..8_i64 {
+            for x in 0..8_i64 {
+                chunks.insert([x, z], VoxelChunk::new([x, z], bounds).unwrap());
+            }
+        }
+        for (position, fluid) in &initial {
+            let block_state = mapping.state_for(fluid).unwrap().clone();
+            let address = block_chunk_address(position.x, position.z);
+            chunks
+                .get_mut(&[address.chunk_x, address.chunk_z])
+                .unwrap()
+                .set_block_state_registered(*position, block_state, &registry)
+                .unwrap();
+        }
+        for position in solid_positions {
+            let address = block_chunk_address(position.x, position.z);
+            chunks
+                .get_mut(&[address.chunk_x, address.chunk_z])
+                .unwrap()
+                .set_block_state_registered(position, state("test:stone"), &registry)
+                .unwrap();
+        }
+
+        let region = VoxelChunkRegion::new(
+            [0, 0],
+            [0, 0],
+            chunks.into_values().collect(),
+        ).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        let fluid_revision = initial.len() as u64;
+        let owner = VoxelWorldOwner::new_with_ledgers_revisions(
+            "fluid-runtime-world",
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            pos(0, -64, 0),
+            0,
+            fluid_revision,
+        ).unwrap();
+
+        let records = initial.iter().map(|(position, fluid)| {
+            (
+                *position,
+                VoxelFluidRecord {
+                    block_state: mapping.state_for(fluid).unwrap().clone(),
+                    value: VoxelFluidValue {
+                        kind: fluid.kind,
+                        level: fluid.level,
+                        source: fluid.source,
+                    },
+                },
+            )
+        }).collect::<Vec<_>>();
+        let mut fluid_ledger = VoxelFluidLedger::default();
+        fluid_ledger
+            .restore_world_if_absent("fluid-runtime-world", fluid_revision, records)
+            .unwrap();
+
+        let mut profiles = Vec::new();
+        for mapping_state in &mapping.states {
+            profiles.push(FluidRuntimeBlockProfile {
+                block_state: mapping_state.state.clone(),
+                surface: FluidCellSurface::Fluid { mapping: mapping.clone() },
+            });
+        }
+        profiles.push(FluidRuntimeBlockProfile {
+            block_state: mapping.dry_state.clone(),
+            surface: FluidCellSurface::Replaceable {
+                fluids: vec![mapping.clone()],
+            },
+        });
+        profiles.push(FluidRuntimeBlockProfile {
+            block_state: state("test:stone"),
+            surface: FluidCellSurface::Solid,
+        });
+        RuntimeFixture {
+            owner,
+            edit_ledger: VoxelEditLedger::default(),
+            fluid_ledger,
+            mapping,
+            profiles: FluidRuntimeProfileSet::new(profiles).unwrap(),
+        }
+    }
+
+    fn runtime_rules(max_processed_cells: usize) -> FluidStepRules {
+        FluidStepRules {
+            max_processed_cells,
+            max_horizontal_transfer: 1,
+        }
+    }
+
+    #[test]
+    fn fixed_step_runtime_plans_and_atomically_commits_a_complete_finite_transfer() {
+        let donor = pos(4, 8, 4);
+        let receiver = pos(4, 7, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            Vec::new(),
+        );
+        let mut cursor = FluidDonorCursor::default();
+        let result = run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            1,
+            runtime_rules(8),
+        ).unwrap();
+
+        let commit = result.owner_commit.expect("finite transfer must publish through owner");
+        assert_eq!(result.tick, 1);
+        assert_eq!(result.processed_donor_positions, vec![donor]);
+        assert_eq!(result.accounting.source_generated, 0);
+        assert_eq!(result.accounting.sink_consumed, 0);
+        assert_eq!(result.accounting.initial_volume, 3);
+        assert_eq!(result.accounting.final_volume, 3);
+        assert_eq!(commit.writes.len(), 2);
+        assert_eq!(commit.epoch.region().get_block_state(donor).unwrap(), Some(state("minecraft:air")));
+        let receiver_fluid = SettledFluidCell {
+            kind: FluidKind::Water,
+            level: 3,
+            source: false,
+        };
+        assert_eq!(
+            commit.epoch.region().get_block_state(receiver).unwrap(),
+            Some(fixture.mapping.state_for(&receiver_fluid).unwrap().clone())
+        );
+        assert_eq!(fixture.fluid_ledger.get("fluid-runtime-world", donor), None);
+        assert_eq!(
+            fixture.fluid_ledger.get("fluid-runtime-world", receiver)
+                .map(|record| record.value.level),
+            Some(3)
+        );
+        assert_eq!(fixture.edit_ledger.revision_for_world("fluid-runtime-world"), 2);
+        assert_eq!(fixture.fluid_ledger.revision_for_world("fluid-runtime-world"), 3);
+        assert_eq!(commit.epoch.fluid_ledger_revision(), 3);
+        fixture.owner.validate_fluid_ledger(&fixture.fluid_ledger).unwrap();
+        assert!(result.next_active_donor_positions.contains(&receiver));
+    }
+
+    #[test]
+    fn prepared_step_rejects_a_stale_owner_token_without_advancing_cursor_or_ledgers() {
+        let donor = pos(4, 8, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            Vec::new(),
+        );
+        let mut cursor = FluidDonorCursor::default();
+        let prepared = prepare_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &fixture.edit_ledger,
+            &fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            cursor,
+            7,
+            runtime_rules(8),
+        ).unwrap();
+
+        let before = fixture.owner.read_epoch().unwrap();
+        let replacement_shapes = CollisionShapeTable::from_registry(before.registry()).unwrap();
+        fixture.owner
+            .replace_shape_table(replacement_shapes, before.world_revision())
+            .unwrap();
+        let current = fixture.owner.read_epoch().unwrap();
+        assert_ne!(current.owner_epoch_sequence(), prepared.plan().token.owner_epoch_sequence);
+
+        let error = commit_prepared_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &mut cursor,
+            prepared,
+        ).unwrap_err();
+        assert!(error.contains("stale fluid step"));
+        assert_eq!(cursor, FluidDonorCursor::default());
+        assert_eq!(fixture.edit_ledger.revision_for_world("fluid-runtime-world"), 0);
+        assert_eq!(fixture.fluid_ledger.revision_for_world("fluid-runtime-world"), 1);
+        assert_eq!(fixture.owner.read_epoch().unwrap().fluid_ledger_revision(), 1);
+        assert_eq!(
+            fixture.fluid_ledger.get("fluid-runtime-world", donor)
+                .map(|record| record.value.level),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn fluid_receiver_halo_is_woken_for_next_tick_but_not_promoted_this_tick() {
+        let donor = pos(8, 8, 8);
+        let receiver = pos(8, 7, 8);
+        let lower_receiver = pos(8, 6, 8);
+        let mut fixture = runtime_fixture(
+            vec![
+                (donor, SettledFluidCell { kind: FluidKind::Water, level: 4, source: false }),
+                (receiver, SettledFluidCell { kind: FluidKind::Water, level: 1, source: false }),
+            ],
+            Vec::new(),
+        );
+        let mut cursor = FluidDonorCursor::default();
+        let prepared = prepare_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &fixture.edit_ledger,
+            &fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            cursor,
+            12,
+            runtime_rules(8),
+        ).unwrap();
+
+        assert_eq!(prepared.plan().processed_donor_positions, vec![donor]);
+        assert!(!prepared.plan().processed_donor_positions.contains(&receiver));
+        assert!(!prepared.writes().iter().any(|write| write.position == lower_receiver));
+        assert!(prepared.next_active_donor_positions().contains(&receiver));
+
+        let result = commit_prepared_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &mut cursor,
+            prepared,
+        ).unwrap();
+        assert_eq!(result.processed_donor_positions, vec![donor]);
+        assert!(result.next_active_donor_positions.contains(&receiver));
+        assert_eq!(fixture.fluid_ledger.get("fluid-runtime-world", lower_receiver), None);
+        assert_eq!(
+            fixture.owner.read_epoch().unwrap().region().get_block_state(lower_receiver).unwrap(),
+            Some(state("minecraft:air"))
+        );
+    }
+
+    #[test]
+    fn fixed_step_cursor_rotates_over_the_caller_frontier_across_ticks() {
+        let donors = [pos(2, 8, 2), pos(6, 8, 2), pos(10, 8, 2)];
+        let mut solids = Vec::new();
+        for donor in donors {
+            solids.push(pos(donor.x, donor.y - 1, donor.z));
+            for (dx, dz) in [(-1_i64, 0_i64), (1, 0), (0, -1), (0, 1)] {
+                solids.push(pos(donor.x + dx, donor.y, donor.z + dz));
+            }
+        }
+        let initial = donors.into_iter()
+            .map(|donor| (
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
+            ))
+            .collect();
+        let mut fixture = runtime_fixture(initial, solids);
+        let mut cursor = FluidDonorCursor::default();
+        let rules = runtime_rules(2);
+
+        let first = run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &donors,
+            &mut cursor,
+            20,
+            rules,
+        ).unwrap();
+        assert!(first.owner_commit.is_none(), "solid neighborhood should produce a no-op");
+        assert_eq!(first.processed_donor_positions, vec![donors[0], donors[1]]);
+        assert_eq!(cursor.last_processed_position, Some(donors[1].into()));
+        assert_eq!(first.next_active_donor_positions, donors.to_vec());
+
+        let second = run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &first.next_active_donor_positions,
+            &mut cursor,
+            21,
+            rules,
+        ).unwrap();
+        assert!(second.owner_commit.is_none());
+        assert_eq!(second.processed_donor_positions, vec![donors[2], donors[0]]);
+        assert_eq!(cursor.last_processed_position, Some(donors[0].into()));
+        assert_eq!(fixture.fluid_ledger.revision_for_world("fluid-runtime-world"), 3);
+        assert_eq!(fixture.edit_ledger.revision_for_world("fluid-runtime-world"), 0);
+    }
+
+
+    #[test]
+    fn runtime_rejects_source_generation_without_advancing_state_or_cursor() {
+        let donor = pos(4, 8, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 4, source: true },
+            )],
+            Vec::new(),
+        );
+        let before = fixture.owner.read_epoch().unwrap();
+        let mut cursor = FluidDonorCursor::default();
+        let error = run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            29,
+            runtime_rules(8),
+        ).unwrap_err();
+        assert!(error.contains("disables source generation and sink consumption"));
+        assert_eq!(cursor, FluidDonorCursor::default());
+        assert_eq!(fixture.owner.read_epoch().unwrap().owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(fixture.fluid_ledger.revision_for_world("fluid-runtime-world"), 1);
+        assert_eq!(fixture.edit_ledger.revision_for_world("fluid-runtime-world"), 0);
+    }
+
+    #[test]
+    fn runtime_keeps_cross_owner_boundary_samples_unavailable() {
+        let donor = pos(127, 8, 8);
+        let mut solids = vec![
+            pos(127, 7, 8),
+            pos(126, 8, 8),
+            pos(127, 8, 7),
+            pos(127, 8, 9),
+        ];
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            std::mem::take(&mut solids),
+        );
+        let before = fixture.owner.read_epoch().unwrap();
+        let mut cursor = FluidDonorCursor::default();
+        let result = run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            30,
+            runtime_rules(8),
+        ).unwrap();
+        assert!(result.owner_commit.is_none());
+        assert_eq!(result.accounting.initial_volume, 3);
+        assert_eq!(result.accounting.final_volume, 3);
+        assert_eq!(result.processed_donor_positions, vec![donor]);
+        assert!(result.next_active_donor_positions.contains(&donor));
+        assert_eq!(fixture.owner.read_epoch().unwrap().owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(fixture.fluid_ledger.get("fluid-runtime-world", pos(128, 8, 8)), None);
+    }
+
+    #[test]
+    fn runtime_fails_closed_for_an_incomplete_neighbor_profile_set() {
+        let donor = pos(4, 8, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            Vec::new(),
+        );
+        let incomplete = FluidRuntimeProfileSet::new(
+            fixture.mapping.states.iter().map(|entry| FluidRuntimeBlockProfile {
+                block_state: entry.state.clone(),
+                surface: FluidCellSurface::Fluid { mapping: fixture.mapping.clone() },
+            }).collect::<Vec<_>>()
+        );
+        assert!(incomplete.is_err());
+
+        // The complete set admits air as replaceable; replacing it with a partial profile set
+        // cannot be used by the driver because the exact dry state and receiver mapping are absent.
+        let _ = (&mut fixture, incomplete);
+    }
+
 }

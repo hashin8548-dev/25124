@@ -5,6 +5,7 @@ mod mark;
 mod pbf;
 mod pbf_gpu;
 mod reference_abi;
+mod runtime;
 mod shape;
 mod sim_params;
 mod waterfall_seed;
@@ -17,6 +18,11 @@ pub use block_fluid::{
     MAX_FLUID_CELLS_PER_STEP, MAX_FLUID_DONORS_PER_STEP, MAX_FLUID_PROFILE_STATES,
     MAX_FLUID_WRITES_PER_STEP, SettledFluidCell, plan_block_fluid_step,
     plan_block_fluid_step_with_cursor,
+};
+pub use runtime::{
+    FluidRuntimeBlockProfile, FluidRuntimeProfileSet, FluidRuntimeStepReceipt,
+    PreparedFluidRuntimeStep, commit_prepared_same_owner_fluid_fixed_step,
+    prepare_same_owner_fluid_fixed_step, run_same_owner_fluid_fixed_step,
 };
 pub use collision::{
     CollisionError, PbfBodyAabb, PbfCollisionWorld, REFERENCE_COLLISION_EPSILON_M,
@@ -62,11 +68,13 @@ use bevy::prelude::*;
 
 /// Liquid simulation foundation and plugin registration.
 ///
-/// Settled block-space fluids have a deterministic CPU reference reducer that consumes
-/// canonical state snapshots and emits owner-epoch-tagged write intents. A versioned sidecar
-/// checkpoint captures settled cells but must be committed with the voxel owner's durable
-/// snapshot; the owner transaction and terrain scheduling bridge remain external to this module.
-/// This stateful block-fluid path is separate from the PBF particle owner and partial GPU solver.
+/// Settled block-space fluids have a deterministic CPU reference reducer and a dormant same-owner
+/// fixed-step driver. The driver requires an explicit complete reversible profile set and caller
+/// donor frontier, then publishes only through the voxel owner's atomic state+sidecar transaction.
+/// The voxel sidecar save/restore path is coordinated outside this plugin; the VoxelTerrain
+/// FixedUpdate hook and its retained active-donor frontier remain coordinator-owned. No settled
+/// block-fluid system is automatically registered here. This path is separate from the PBF particle
+/// owner and partial GPU solver.
 ///
 /// The PBF numerical oracle is used for reproducible shader-port tests. The render-world backend
 /// owns persistent GPU buffers and executes the current partial particle-solver passes.
