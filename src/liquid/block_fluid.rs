@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::voxel::{BlockPosition, BlockStateKey, FluidKind};
+use crate::voxel::{BlockPosition, BlockStateKey, FluidKind, VoxelWorldEpoch};
 
 pub const MAX_FLUID_CELLS_PER_STEP: usize = 16_384;
 pub const MAX_FLUID_DONORS_PER_STEP: usize = 4_096;
@@ -365,6 +365,25 @@ impl FluidPersistenceCheckpoint {
         self.validate_structure()?;
         if &self.token != current {
             return Err("fluid persistence checkpoint belongs to a stale voxel owner epoch".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Validate both the full captured revision token and the stable identity of the embedded
+    /// owner-event wake frontier before restoring or acknowledging scheduler state.
+    pub fn validate_for_owner_epoch(&self, epoch: &VoxelWorldEpoch) -> Result<(), String> {
+        let current = FluidWorldEpochToken {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            owner_epoch_sequence: epoch.owner_epoch_sequence(),
+            shape_table_revision: epoch.shape_table_revision(),
+            event_feed_sequence: epoch.event_feed_sequence(),
+            edit_ledger_revision: epoch.edit_ledger_revision(),
+            fluid_ledger_revision: epoch.fluid_ledger_revision(),
+        };
+        self.validate_current_epoch(&current)?;
+        if let Some(wakes) = &self.owner_event_wake_frontier {
+            wakes.validate_for_epoch(epoch)?;
         }
         Ok(())
     }
@@ -2769,7 +2788,10 @@ mod tests {
         let promoted = wakes.promote_active_donor_wakes(
             &fixture.owner, &fixture.fluid_ledger, &fixture.profiles,
         ).unwrap();
-        assert_eq!(promoted.active_donor_positions, vec![receiver, donor]);
+        assert_eq!(promoted.active_donor_positions, vec![receiver]);
+        assert!(!wakes.pending_wakes.is_empty());
+        let acknowledged = wakes.acknowledge_resolved_wakes(&promoted).unwrap();
+        assert!(acknowledged > 0);
         assert!(wakes.pending_wakes.is_empty());
     }
 
@@ -2778,6 +2800,7 @@ mod tests {
         use super::super::wake::{FluidOwnerEventWakeFrontier, FluidWakeCandidate};
 
         let donor = pos(4, 8, 4);
+        let receiver = pos(4, 7, 4);
         let mut fixture = runtime_fixture(
             vec![(donor, SettledFluidCell { kind: FluidKind::Water, level: 3, source: false })],
             Vec::new(),
@@ -2823,7 +2846,7 @@ mod tests {
             &mut fixture.edit_ledger,
             &mut fixture.fluid_ledger,
             &fixture.profiles,
-            &[donor],
+            &[receiver],
             &mut cursor,
             3,
             runtime_rules(8),
@@ -2890,12 +2913,12 @@ mod tests {
         let world = FluidWorldSnapshot {
             token,
             tick: 4,
-            donor_positions: vec![donor],
+            donor_positions: vec![pos(4, 7, 4)],
             cells,
         };
         let checkpoint = FluidPersistenceCheckpoint::capture_with_runtime_state_and_wakes(
             &world,
-            Some(&[donor]),
+            Some(&[pos(4, 7, 4)]),
             cursor,
             Some(&wakes),
         ).unwrap();
@@ -2904,15 +2927,13 @@ mod tests {
         let bytes = serde_json::to_vec(&checkpoint).unwrap();
         let restored: FluidPersistenceCheckpoint = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored, checkpoint);
-        restored.owner_event_wake_frontier.as_ref().unwrap()
-            .validate_for_epoch(&epoch).unwrap();
+        restored.validate_for_owner_epoch(&epoch).unwrap();
 
         let mut wrong_owner = restored;
         wrong_owner.owner_event_wake_frontier.as_mut().unwrap()
             .owner_identity.terrain_coord[0] += 1;
         assert!(wrong_owner.validate_structure().is_ok());
-        assert!(wrong_owner.owner_event_wake_frontier.as_ref().unwrap()
-            .validate_for_epoch(&epoch).is_err());
+        assert!(wrong_owner.validate_for_owner_epoch(&epoch).is_err());
     }
 
 }

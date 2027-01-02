@@ -109,15 +109,25 @@ pub struct FluidOwnerEventWakeIngestReceipt {
     pub has_more_events: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidWakeAcknowledgement {
+    pub position: FluidPersistentPosition,
+    pub last_event_sequence: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FluidWakePromotionReceipt {
+    pub owner_identity: FluidOwnerIdentity,
     pub owner_epoch_sequence: u64,
     pub event_cursor: u64,
-    /// Exact active fluid donors transferred to the coordinator's next-tick donor frontier.
+    /// Exact active fluid donors to merge into the coordinator's next-tick donor frontier.
     pub active_donor_positions: Vec<BlockPosition>,
-    /// Candidates retained because their owner-local source chunk is currently unloaded.
+    /// Explicit acknowledgement tokens for all loaded candidates resolved by this snapshot.
+    /// The coordinator acknowledges them only after its next-tick frontier has accepted the
+    /// returned active donors. Event sequence guards prevent a stale ack deleting a newer wake.
+    pub resolved_candidates: Vec<FluidWakeAcknowledgement>,
     pub retained_unloaded_candidates: usize,
-    /// Loaded candidates that were not current, finite fluid donors under the explicit profiles.
     pub discarded_non_donor_candidates: usize,
 }
 
@@ -375,7 +385,7 @@ impl FluidOwnerEventWakeFrontier {
     /// candidates remain queued. The mutation is committed only after a second epoch/revision
     /// check. No sidecar-wide scan or fabricated donor seed is performed.
     pub fn promote_active_donor_wakes(
-        &mut self,
+        &self,
         owner: &VoxelWorldOwner,
         fluid_ledger: &VoxelFluidLedger,
         profiles: &FluidRuntimeProfileSet,
@@ -390,26 +400,35 @@ impl FluidOwnerEventWakeFrontier {
             return Err("fluid wake promotion rejected a stale world fluid-ledger revision".to_owned());
         }
 
-        let mut retained = Vec::new();
         let mut active = Vec::new();
+        let mut resolved = Vec::new();
+        let mut retained_unloaded = 0usize;
         let mut discarded = 0usize;
         for candidate in &self.pending_wakes {
             let position = BlockPosition::from(candidate.position);
             let address = block_chunk_address(position.x, position.z);
             if !epoch.is_chunk_loaded([address.chunk_x, address.chunk_z]) {
-                retained.push(*candidate);
+                retained_unloaded += 1;
                 continue;
             }
             let Some(block_state) = epoch.region().get_block_state(position)
                 .map_err(|error| format!("could not inspect fluid wake candidate {position:?}: {error}"))?
             else {
                 discarded += 1;
+                resolved.push(FluidWakeAcknowledgement {
+                    position: candidate.position,
+                    last_event_sequence: candidate.last_event_sequence,
+                });
                 continue;
             };
             let canonical_state = epoch.registry().canonicalize(&block_state)
                 .map_err(|error| format!("fluid wake candidate {position:?} has an invalid canonical state: {error}"))?;
             let Some(record) = fluid_ledger.get(&token.world_id, position) else {
                 discarded += 1;
+                resolved.push(FluidWakeAcknowledgement {
+                    position: candidate.position,
+                    last_event_sequence: candidate.last_event_sequence,
+                });
                 continue;
             };
             record.validate()?;
@@ -442,6 +461,10 @@ impl FluidOwnerEventWakeFrontier {
                 }
                 _ => discarded += 1,
             }
+            resolved.push(FluidWakeAcknowledgement {
+                position: candidate.position,
+                last_event_sequence: candidate.last_event_sequence,
+            });
         }
 
         let current = owner.read_epoch()?;
@@ -453,13 +476,67 @@ impl FluidOwnerEventWakeFrontier {
 
         active.sort_unstable_by_key(|position| position_key(*position));
         active.dedup_by_key(|position| position_key(*position));
-        self.pending_wakes = retained;
+        resolved.sort_unstable_by_key(|candidate| (
+            candidate.position.x, candidate.position.y, candidate.position.z
+        ));
         Ok(FluidWakePromotionReceipt {
+            owner_identity: self.owner_identity.clone(),
             owner_epoch_sequence: token.owner_epoch_sequence,
             event_cursor: self.event_cursor,
             active_donor_positions: active,
-            retained_unloaded_candidates: self.pending_wakes.len(),
+            resolved_candidates: resolved,
+            retained_unloaded_candidates: retained_unloaded,
             discarded_non_donor_candidates: discarded,
         })
+    }
+
+    /// Acknowledge only the exact resolved candidates carried by a promotion receipt. Call this
+    /// after merging active_donor_positions into the coordinator's retained next-tick frontier.
+    /// Replays are idempotent; a candidate touched by a newer event rejects a stale acknowledgement.
+    pub fn acknowledge_resolved_wakes(
+        &mut self,
+        receipt: &FluidWakePromotionReceipt,
+    ) -> Result<usize, String> {
+        if self.owner_identity != receipt.owner_identity || receipt.event_cursor > self.event_cursor {
+            return Err("fluid wake acknowledgement belongs to a different or newer owner frontier".to_owned());
+        }
+        let mut acknowledgements = BTreeMap::<PositionKey, u64>::new();
+        for acknowledgement in &receipt.resolved_candidates {
+            let key = (
+                acknowledgement.position.x,
+                acknowledgement.position.y,
+                acknowledgement.position.z,
+            );
+            if acknowledgement.last_event_sequence == 0
+                || acknowledgements.insert(key, acknowledgement.last_event_sequence).is_some()
+            {
+                return Err("fluid wake acknowledgement contains duplicate or invalid candidates".to_owned());
+            }
+        }
+
+        let current = self.pending_wakes.iter().map(|candidate| (
+            (candidate.position.x, candidate.position.y, candidate.position.z),
+            candidate.last_event_sequence,
+        )).collect::<BTreeMap<_, _>>();
+        for (key, sequence) in &acknowledgements {
+            if current.get(key).is_some_and(|current_sequence| current_sequence != sequence) {
+                return Err(format!(
+                    "stale fluid wake acknowledgement for {:?}; a newer owner event is pending",
+                    BlockPosition { x: key.0, y: key.1, z: key.2 }
+                ));
+            }
+        }
+
+        let before = self.pending_wakes.len();
+        self.pending_wakes.retain(|candidate| {
+            let key = (
+                candidate.position.x,
+                candidate.position.y,
+                candidate.position.z,
+            );
+            !acknowledgements.contains_key(&key)
+        });
+        self.validate_structure()?;
+        Ok(before - self.pending_wakes.len())
     }
 }
