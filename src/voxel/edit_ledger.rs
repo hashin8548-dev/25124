@@ -87,6 +87,12 @@ impl VoxelEditLedger {
         world_id: &str,
         entries: impl IntoIterator<Item = ([i64; 3], BlockStateKey)>,
     ) -> Result<(), String> {
+        if world_id.trim().is_empty() {
+            return Err("voxel edit restoration requires a non-empty world identity".to_owned());
+        }
+        if self.by_world.contains_key(world_id) || self.world_revisions.contains_key(world_id) {
+            return Ok(());
+        }
         let entries = entries.into_iter().collect::<Vec<_>>();
         let legacy_revision = u64::try_from(entries.len())
             .map_err(|_| "voxel edit restoration record count exceeds u64".to_owned())?;
@@ -108,6 +114,9 @@ impl VoxelEditLedger {
         if world_id.trim().is_empty() {
             return Err("voxel edit restoration requires a non-empty world identity".to_owned());
         }
+        if self.by_world.contains_key(world_id) || self.world_revisions.contains_key(world_id) {
+            return Ok(());
+        }
         let entries = entries.into_iter().collect::<Vec<_>>();
         let minimum_revision = u64::try_from(entries.len())
             .map_err(|_| "voxel edit restoration record count exceeds u64".to_owned())?;
@@ -116,10 +125,6 @@ impl VoxelEditLedger {
                 "persisted voxel edit revision {persisted_revision} is below its {minimum_revision} saved records"
             ));
         }
-        if self.by_world.contains_key(world_id) || self.world_revisions.contains_key(world_id) {
-            return Ok(());
-        }
-
         let mut staged = Self::default();
         for (encoded_position, state) in entries {
             let y = i32::try_from(encoded_position[1]).map_err(|_| {
@@ -583,6 +588,41 @@ mod tests {
             .unwrap();
         assert_eq!(next, 8);
         assert_eq!(ledger.revision_for_world("overworld"), 8);
+    }
+
+    #[test]
+    fn exact_edit_restore_keeps_existing_unsaved_world_before_validating_disk_cursor() {
+        let position = BlockPosition { x: 3, y: 4, z: 5 };
+        let mut ledger = VoxelEditLedger::default();
+        ledger
+            .restore_world_with_revision_if_absent(
+                "overworld",
+                9,
+                [(
+                    [position.x, i64::from(position.y), position.z],
+                    BlockStateKey::simple("minecraft:oak_planks").unwrap(),
+                )],
+            )
+            .unwrap();
+
+        // The process already owns this world's newer in-memory view. A stale disk cursor
+        // must not replace it or turn a world revisit into a restore failure.
+        ledger
+            .restore_world_with_revision_if_absent(
+                "overworld",
+                0,
+                [(
+                    [position.x, i64::from(position.y), position.z],
+                    BlockStateKey::air(),
+                )],
+            )
+            .unwrap();
+
+        assert_eq!(ledger.revision_for_world("overworld"), 9);
+        assert_eq!(
+            ledger.entries_for_world("overworld")[0].1,
+            BlockStateKey::simple("minecraft:oak_planks").unwrap()
+        );
     }
 
     #[test]
