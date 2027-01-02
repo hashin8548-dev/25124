@@ -1154,6 +1154,148 @@ impl BlockBehaviorWrite {
     }
 }
 
+/// Exact registry identities whose pinned Minecraft 1.19.2 implementation class is
+/// `net.minecraft.block.PillarBlock` (official class name `cpv`). This is a registry
+/// identity map, not a superclass/model/property heuristic.
+///
+/// Source closure: Minecraft 1.19.2 client JAR SHA-256
+/// `e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db`.
+/// The raw `cpv` class is SHA-256
+/// `9077c01fc8987863a8234e457bce3c6301410932a4f214d4886dcbe23ac8d591`;
+/// `cpv.a(Lccx;)Lcvo;` (the PillarBlock override of `Block.getPlacementState`) is SHA-256
+/// `505f105bf16cc2bc18ea0f4d4656e131356b978117a1f9a75c64d95d818982ee`.
+/// Official Yarn 1.19.2+build.28 maps the override to
+/// `Block.getPlacementState(ItemPlacementContext)`; its body reads
+/// `PillarBlock.AXIS`, then `ItemUsageContext.getSide().getAxis()`, and writes that
+/// value with `BlockState.with`.
+const PINNED_PILLAR_BLOCK_PATHS: &[&str] = &[
+    "acacia_log",
+    "acacia_wood",
+    "basalt",
+    "birch_log",
+    "birch_wood",
+    "bone_block",
+    "crimson_hyphae",
+    "crimson_stem",
+    "dark_oak_log",
+    "dark_oak_wood",
+    "deepslate",
+    "jungle_log",
+    "jungle_wood",
+    "mangrove_log",
+    "mangrove_wood",
+    "muddy_mangrove_roots",
+    "oak_log",
+    "oak_wood",
+    "ochre_froglight",
+    "pearlescent_froglight",
+    "polished_basalt",
+    "purpur_pillar",
+    "quartz_pillar",
+    "spruce_log",
+    "spruce_wood",
+    "stripped_acacia_log",
+    "stripped_acacia_wood",
+    "stripped_birch_log",
+    "stripped_birch_wood",
+    "stripped_crimson_hyphae",
+    "stripped_crimson_stem",
+    "stripped_dark_oak_log",
+    "stripped_dark_oak_wood",
+    "stripped_jungle_log",
+    "stripped_jungle_wood",
+    "stripped_mangrove_log",
+    "stripped_mangrove_wood",
+    "stripped_oak_log",
+    "stripped_oak_wood",
+    "stripped_spruce_log",
+    "stripped_spruce_wood",
+    "stripped_warped_hyphae",
+    "stripped_warped_stem",
+    "verdant_froglight",
+    "warped_hyphae",
+    "warped_stem",
+];
+
+fn is_pinned_pillar_identity(block_id: &NamespacedId) -> bool {
+    block_id.namespace() == "minecraft" && PINNED_PILLAR_BLOCK_PATHS.contains(&block_id.path())
+}
+
+/// Returns false only for the deliberate generic-placement fallback. A registered PillarBlock
+/// behavior must be exactly one complete axis reducer; this class has no source-proven lifecycle
+/// behavior beyond getPlacementState in the selected slice.
+fn validate_pinned_pillar_placement_handler(
+    definition: &BlockStateDefinition,
+) -> Result<bool, String> {
+    let handler = &definition.capabilities.behavior;
+    if matches!(handler, BlockBehaviorHandler::Unclassified) {
+        return Ok(false);
+    }
+
+    if !handler.is_registerable() || handler.has_blocker() {
+        return Err(format!(
+            "{} has an incomplete or blocked PillarBlock placement handler",
+            definition.block_id
+        ));
+    }
+
+    let (axis_property, allowed_axes) = match handler {
+        BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property,
+            allowed_axes,
+        } => (axis_property.as_str(), allowed_axes),
+        BlockBehaviorHandler::Composite { handlers } if handlers.len() == 1 => {
+            match &handlers[0] {
+                BlockBehaviorHandler::AxisOrientedPlacement {
+                    axis_property,
+                    allowed_axes,
+                } => (axis_property.as_str(), allowed_axes),
+                _ => {
+                    return Err(format!(
+                        "{} PillarBlock composite must contain only one axis placement reducer",
+                        definition.block_id
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(format!(
+                "{} requires one source-equivalent PillarBlock axis placement reducer",
+                definition.block_id
+            ));
+        }
+    };
+
+    let expected_axes = ["x", "y", "z"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    if axis_property != "axis" || allowed_axes != &expected_axes {
+        return Err(format!(
+            "{} PillarBlock placement must reduce the complete axis property",
+            definition.block_id
+        ));
+    }
+
+    if definition.properties.len() != 1 {
+        return Err(format!(
+            "{} PillarBlock source schema must contain only the axis property",
+            definition.block_id
+        ));
+    }
+    let property = definition.properties.get("axis").ok_or_else(|| {
+        format!("{} is missing its canonical PillarBlock axis property", definition.block_id)
+    })?;
+    if property.allowed_values != expected_axes || property.default_value.as_deref() != Some("y") {
+        return Err(format!(
+            "{} PillarBlock axis schema must be x/y/z with default y",
+            definition.block_id
+        ));
+    }
+
+    Ok(true)
+}
+
 /// Collects axis-oriented placement rules from one registered behavior tree.
 fn collect_axis_placement_rules<'a>(
     handler: &'a BlockBehaviorHandler,
@@ -1190,6 +1332,14 @@ pub fn resolve_block_placement_state(
             canonical.block_id
         )
     })?;
+    if is_pinned_pillar_identity(&canonical.block_id)
+        && !validate_pinned_pillar_placement_handler(definition)?
+    {
+        // The catalogue's Unclassified placement-only fallback remains a generic placeable
+        // block; source-derived orientation is intentionally dormant until behavior admission.
+        return Ok(canonical);
+    }
+
     let mut rules = Vec::new();
     collect_axis_placement_rules(&definition.capabilities.behavior, &mut rules);
 
@@ -2197,6 +2347,193 @@ mod tests {
             assert_eq!(placed.property("axis"), Some(expected_axis));
             assert_eq!(placed.property("waterlogged"), Some("true"));
         }
+    }
+
+    fn pinned_pillar_definition(block_id: &str) -> BlockStateDefinition {
+        let mut definition = BlockStateDefinition::full_cube(block_id).unwrap();
+        definition.properties.insert(
+            "axis".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        definition.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
+        };
+        definition
+    }
+
+    #[test]
+    fn axis_oriented_placement_resolves_clicked_face_and_preserves_other_state_for_pinned_pillar_cohort() {
+        assert_eq!(PINNED_PILLAR_BLOCK_PATHS.len(), 46);
+        let mut seen = BTreeSet::new();
+        let mut registry = BlockStateRegistry::new();
+        for path in PINNED_PILLAR_BLOCK_PATHS {
+            assert!(seen.insert(*path), "duplicate pinned PillarBlock path {path}");
+            let block_id = format!("minecraft:{path}");
+            registry.register(pinned_pillar_definition(&block_id)).unwrap();
+        }
+
+        let faces = [
+            (BlockFace::Down, "y"),
+            (BlockFace::Up, "y"),
+            (BlockFace::North, "z"),
+            (BlockFace::South, "z"),
+            (BlockFace::West, "x"),
+            (BlockFace::East, "x"),
+        ];
+        for path in PINNED_PILLAR_BLOCK_PATHS {
+            let block_id = format!("minecraft:{path}");
+            let selected = BlockStateKey::simple(&block_id).unwrap();
+            for (face, expected_axis) in faces {
+                let placed = resolve_block_placement_state(&selected, face, &registry).unwrap();
+                assert_eq!(
+                    placed.property("axis"),
+                    Some(expected_axis),
+                    "{block_id} on {face:?}"
+                );
+            }
+        }
+
+        // A non-vanilla fixture verifies preservation of unrelated canonical state. The
+        // pinned PillarBlock schema itself consists of only the AXIS property.
+        let mut generic_definition =
+            BlockStateDefinition::full_cube("test:axis_extension").unwrap();
+        generic_definition.properties.insert(
+            "axis".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        generic_definition.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        generic_definition.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
+        };
+        let mut generic_registry = BlockStateRegistry::new();
+        generic_registry.register(generic_definition).unwrap();
+        let selected_with_waterlogged = BlockStateKey::new(
+            NamespacedId::parse("test:axis_extension").unwrap(),
+            [("waterlogged".to_owned(), "true".to_owned())],
+        )
+        .unwrap();
+        for (face, expected_axis) in faces {
+            let placed = resolve_block_placement_state(
+                &selected_with_waterlogged,
+                face,
+                &generic_registry,
+            )
+            .unwrap();
+            assert_eq!(placed.property("axis"), Some(expected_axis));
+            assert_eq!(placed.property("waterlogged"), Some("true"));
+        }
+
+        // The unresolved catalogue uses an Unclassified definition for generic placement.
+        // That fallback is not a source-backed PillarBlock handler and must not gain axis logic.
+        let mut fallback = BlockStateDefinition::full_cube("minecraft:oak_log").unwrap();
+        fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        let mut fallback_registry = BlockStateRegistry::new();
+        fallback_registry.register_placeable_unclassified(fallback).unwrap();
+        let generic = BlockStateKey::simple("minecraft:oak_log").unwrap();
+        assert_eq!(
+            resolve_block_placement_state(&generic, BlockFace::West, &fallback_registry).unwrap(),
+            generic
+        );
+    }
+
+    #[test]
+    fn axis_oriented_placement_fails_closed_for_restricted_or_ambiguous_rules_for_pinned_pillar_cohort() {
+        let selected = BlockStateKey::simple("minecraft:oak_log").unwrap();
+
+        let mut static_definition = pinned_pillar_definition("minecraft:oak_log");
+        static_definition.capabilities.behavior = BlockBehaviorHandler::Static;
+        let mut static_registry = BlockStateRegistry::new();
+        static_registry.register(static_definition).unwrap();
+        assert!(
+            resolve_block_placement_state(&selected, BlockFace::West, &static_registry).is_err(),
+            "a source PillarBlock must not silently accept a static behavior annotation"
+        );
+
+        let axis_rule = BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
+        };
+        let mut blocked_definition = pinned_pillar_definition("minecraft:oak_log");
+        blocked_definition.capabilities.behavior = BlockBehaviorHandler::Composite {
+            handlers: vec![
+                axis_rule.clone(),
+                BlockBehaviorHandler::Blocked {
+                    dependencies: vec!["source lifecycle remains incomplete".to_owned()],
+                },
+            ],
+        };
+        assert!(
+            validate_pinned_pillar_placement_handler(&blocked_definition).is_err(),
+            "a blocked composite must not execute only its axis child"
+        );
+
+        let mut restricted_definition = pinned_pillar_definition("minecraft:oak_log");
+        restricted_definition.capabilities.behavior =
+            BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "axis".to_owned(),
+            allowed_axes: ["y"].into_iter().map(str::to_owned).collect(),
+        };
+        let mut restricted_registry = BlockStateRegistry::new();
+        restricted_registry.register(restricted_definition).unwrap();
+        assert!(
+            resolve_block_placement_state(
+                &selected,
+                BlockFace::West,
+                &restricted_registry,
+            ).is_err(),
+            "the source axis property must permit all three direction axes"
+        );
+
+        let mut wrong_property_definition = pinned_pillar_definition("minecraft:oak_log");
+        wrong_property_definition.properties.remove("axis");
+        wrong_property_definition.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["x".to_owned(), "y".to_owned(), "z".to_owned()],
+                Some("y".to_owned()),
+            )
+            .unwrap(),
+        );
+        wrong_property_definition.capabilities.behavior =
+            BlockBehaviorHandler::AxisOrientedPlacement {
+            axis_property: "facing".to_owned(),
+            allowed_axes: ["x", "y", "z"].into_iter().map(str::to_owned).collect(),
+        };
+        assert!(
+            validate_pinned_pillar_placement_handler(&wrong_property_definition).is_err(),
+            "the exact PillarBlock callback writes AXIS rather than a facing property"
+        );
+
+        let mut extra_property_definition = pinned_pillar_definition("minecraft:oak_log");
+        extra_property_definition.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false".to_owned(), "true".to_owned()],
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        assert!(
+            validate_pinned_pillar_placement_handler(&extra_property_definition).is_err(),
+            "PillarBlock's source class adds only the AXIS property"
+        );
     }
 
     #[test]
