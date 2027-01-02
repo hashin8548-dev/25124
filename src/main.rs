@@ -29,7 +29,7 @@ use crate::{
     engine::{AppMode, EnginePlugin},
     persistence::WorldStateFile,
     ui::HumanSmokeTestMenuOverride,
-    voxel::VoxelEditLedger,
+    voxel::{VoxelEditLedger, VoxelFluidLedger},
     world::{WorldOrigin, parse_voxel_instance_id},
 };
 
@@ -67,6 +67,7 @@ fn run() -> Result<()> {
         state
     };
     let mut voxel_edit_ledger = VoxelEditLedger::default();
+    let mut voxel_fluid_ledger = VoxelFluidLedger::default();
     if !start_in_library {
         voxel_edit_ledger
             .restore_world_if_absent(
@@ -76,6 +77,9 @@ fn run() -> Result<()> {
                     .iter()
                     .map(|edit| (edit.position, edit.state.clone())),
             )
+            .map_err(Error::msg)?;
+        world_state
+            .restore_voxel_fluid_ledger(&mut voxel_fluid_ledger)
             .map_err(Error::msg)?;
     }
     let world_origin = WorldOrigin(DVec3::from_array(world_state.origin_m));
@@ -90,6 +94,7 @@ fn run() -> Result<()> {
         .insert_resource(library)
         .insert_resource(world_state)
         .insert_resource(voxel_edit_ledger)
+        .insert_resource(voxel_fluid_ledger)
         .insert_resource(world_origin)
         .add_plugins(DefaultPlugins.set(AssetPlugin {
             file_path: asset_root,
