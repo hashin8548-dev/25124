@@ -1385,6 +1385,140 @@ pub fn resolve_block_placement_state(
     registry.canonicalize(&oriented)
 }
 
+
+/// Horizontal player orientation supplied by the placement context.
+///
+/// This is deliberately distinct from BlockFace: GlazedTerracottaBlock reads
+/// ItemUsageContext::getPlayerFacing(), not the clicked block-hit face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockPlacementFacing {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl BlockPlacementFacing {
+    fn opposite(self) -> &'static str {
+        match self {
+            Self::North => "south",
+            Self::East => "west",
+            Self::South => "north",
+            Self::West => "east",
+        }
+    }
+}
+
+const PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS: &[&str] = &[
+    "black_glazed_terracotta",
+    "blue_glazed_terracotta",
+    "brown_glazed_terracotta",
+    "cyan_glazed_terracotta",
+    "gray_glazed_terracotta",
+    "green_glazed_terracotta",
+    "light_blue_glazed_terracotta",
+    "light_gray_glazed_terracotta",
+    "lime_glazed_terracotta",
+    "magenta_glazed_terracotta",
+    "orange_glazed_terracotta",
+    "pink_glazed_terracotta",
+    "purple_glazed_terracotta",
+    "red_glazed_terracotta",
+    "white_glazed_terracotta",
+    "yellow_glazed_terracotta",
+];
+
+pub(crate) fn is_pinned_glazed_terracotta_identity(block_id: &NamespacedId) -> bool {
+    block_id.namespace() == "minecraft"
+        && PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS.contains(&block_id.path())
+}
+
+/// Applies the exact Minecraft 1.19.2 GlazedTerracottaBlock placement transform.
+///
+/// Pinned source: registered class cms (GlazedTerracottaBlock), superclass
+/// cnf (HorizontalFacingBlock); class SHA-256
+/// 89d7ec446351f2f35ad595d8836aaa29d59ae7d4e0309fd79ee218fe77e846b2.
+/// The registered method cms#a(Lccx;)Lcvo; SHA-256 is
+/// d351c08211de5dc4ba0021d6759b4e6a4344f070df24510a44613dac1783809e.
+/// Its nine instructions read inherited FACING, call
+/// ItemUsageContext.getPlayerFacing(), call Direction.getOpposite(), and
+/// write the result with BlockState.with. No other class behavior is admitted.
+///
+/// The checked-in catalogue currently supplies no runtime properties for this
+/// unresolved family. An empty Unclassified placement fallback therefore stays
+/// unchanged; only a loader-provided, exact single-property facing schema can
+/// activate this reducer. This function never synthesizes missing properties,
+/// alters behavior admission, or enables lifecycle triggers.
+pub fn resolve_glazed_terracotta_placement_state(
+    state: &BlockStateKey,
+    player_facing: BlockPlacementFacing,
+    registry: &BlockStateRegistry,
+) -> Result<BlockStateKey, String> {
+    let canonical = registry.canonicalize(state)?;
+    if !is_pinned_glazed_terracotta_identity(&canonical.block_id) {
+        return Ok(canonical);
+    }
+
+    let definition = registry
+        .definition(&canonical.block_id)
+        .ok_or_else(|| {
+            format!(
+                "glazed terracotta placement '{}' has no registered definition",
+                canonical.block_id
+            )
+        })?;
+    if !matches!(
+        &definition.capabilities.behavior,
+        BlockBehaviorHandler::Unclassified
+    ) {
+        return Err(format!(
+            "{} glazed terracotta placement fallback must remain Unclassified",
+            canonical.block_id
+        ));
+    }
+
+    // The live production loader still installs an empty Unclassified full-cube
+    // fallback for this cohort. Keep it inert until the shared loader propagates
+    // the decoded canonical property; do not infer it from the block identity.
+    if definition.properties.is_empty() {
+        return Ok(canonical);
+    }
+    if definition.properties.len() != 1 {
+        return Err(format!(
+            "{} glazed terracotta source schema must contain only facing",
+            canonical.block_id
+        ));
+    }
+
+    let expected_facings = BTreeSet::from([
+        "east".to_owned(),
+        "north".to_owned(),
+        "south".to_owned(),
+        "west".to_owned(),
+    ]);
+    let facing = definition.properties.get("facing").ok_or_else(|| {
+        format!(
+            "{} glazed terracotta source schema is missing facing",
+            canonical.block_id
+        )
+    })?;
+    if facing.allowed_values != expected_facings
+        || facing.default_value.as_deref() != Some("north")
+    {
+        return Err(format!(
+            "{} glazed terracotta facing schema must be north/east/south/west with default north",
+            canonical.block_id
+        ));
+    }
+
+    let oriented = BlockStateKey::new(
+        canonical.block_id,
+        [("facing".to_owned(), player_facing.opposite().to_owned())],
+    )?;
+    registry.canonicalize(&oriented)
+}
+
 /// Evaluate a data-driven handler against one immutable owner snapshot. Returned writes are
 /// proposals only; the owner must validate the expected state and commit them transactionally.
 pub fn evaluate_block_behavior(
@@ -2580,6 +2714,196 @@ mod tests {
             )
             .is_err(),
             "multiple axis reducers must be rejected rather than choosing one"
+        );
+    }
+
+
+    fn pinned_glazed_terracotta_definition(block_id: &str) -> BlockStateDefinition {
+        let mut definition = BlockStateDefinition::full_cube(block_id).unwrap();
+        definition.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "east", "south", "west"].map(str::to_owned),
+                Some("north".to_owned()),
+            )
+            .unwrap(),
+        );
+        definition.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        definition
+    }
+
+    fn pinned_glazed_terracotta_registry() -> BlockStateRegistry {
+        let mut registry = BlockStateRegistry::new();
+        for path in PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS {
+            let block_id = format!("minecraft:{path}");
+            registry
+                .register_placeable_unclassified(pinned_glazed_terracotta_definition(&block_id))
+                .unwrap();
+        }
+        registry
+    }
+
+    #[test]
+    fn glazed_terracotta_placement_reverses_horizontal_player_facing_for_pinned_cohort() {
+        assert_eq!(PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS.len(), 16);
+        let registry = pinned_glazed_terracotta_registry();
+        let facings = [
+            (BlockPlacementFacing::North, "south"),
+            (BlockPlacementFacing::East, "west"),
+            (BlockPlacementFacing::South, "north"),
+            (BlockPlacementFacing::West, "east"),
+        ];
+
+        let mut seen = BTreeSet::new();
+        for path in PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS {
+            assert!(seen.insert(*path), "duplicate glazed terracotta path {path}");
+            let block_id = format!("minecraft:{path}");
+            let selected = BlockStateKey::simple(&block_id).unwrap();
+            for (player_facing, expected_facing) in facings {
+                let placed = resolve_glazed_terracotta_placement_state(
+                    &selected,
+                    player_facing,
+                    &registry,
+                )
+                .unwrap();
+                assert_eq!(
+                    placed.property("facing"),
+                    Some(expected_facing),
+                    "{block_id} for player facing {player_facing:?}"
+                );
+                assert_eq!(placed.block_id, selected.block_id);
+            }
+        }
+    }
+
+    #[test]
+    fn glazed_terracotta_placement_keeps_current_empty_loader_fallback_inert() {
+        let mut fallback =
+            BlockStateDefinition::full_cube("minecraft:black_glazed_terracotta").unwrap();
+        fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(fallback).unwrap();
+
+        let selected = state("minecraft:black_glazed_terracotta");
+        for player_facing in [
+            BlockPlacementFacing::North,
+            BlockPlacementFacing::East,
+            BlockPlacementFacing::South,
+            BlockPlacementFacing::West,
+        ] {
+            assert_eq!(
+                resolve_glazed_terracotta_placement_state(
+                    &selected,
+                    player_facing,
+                    &registry
+                )
+                .unwrap(),
+                selected,
+                "the current generic loader fallback must not synthesize facing"
+            );
+        }
+    }
+
+    #[test]
+    fn glazed_terracotta_placement_rejects_inexact_schema_or_non_unclassified_handler() {
+        let mut invalid_domain =
+            pinned_glazed_terracotta_definition("minecraft:red_glazed_terracotta");
+        invalid_domain.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "south", "west"].map(str::to_owned),
+                Some("north".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(invalid_domain).unwrap();
+        assert!(
+            resolve_glazed_terracotta_placement_state(
+                &state("minecraft:red_glazed_terracotta"),
+                BlockPlacementFacing::North,
+                &registry,
+            )
+            .is_err(),
+            "a truncated cardinal direction domain must fail closed"
+        );
+
+        let mut invalid_default =
+            pinned_glazed_terracotta_definition("minecraft:blue_glazed_terracotta");
+        invalid_default.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "east", "south", "west"].map(str::to_owned),
+                Some("east".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(invalid_default).unwrap();
+        assert!(
+            resolve_glazed_terracotta_placement_state(
+                &state("minecraft:blue_glazed_terracotta"),
+                BlockPlacementFacing::West,
+                &registry,
+            )
+            .is_err(),
+            "a non-canonical default must fail closed"
+        );
+
+        let mut extra_property =
+            pinned_glazed_terracotta_definition("minecraft:white_glazed_terracotta");
+        extra_property.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false", "true"].map(str::to_owned),
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(extra_property).unwrap();
+        assert!(
+            resolve_glazed_terracotta_placement_state(
+                &state("minecraft:white_glazed_terracotta"),
+                BlockPlacementFacing::South,
+                &registry,
+            )
+            .is_err(),
+            "additional undeclared source properties must fail closed"
+        );
+
+        let mut static_definition =
+            pinned_glazed_terracotta_definition("minecraft:yellow_glazed_terracotta");
+        static_definition.capabilities.behavior = BlockBehaviorHandler::Static;
+        let mut registry = BlockStateRegistry::new();
+        registry.register(static_definition).unwrap();
+        assert!(
+            resolve_glazed_terracotta_placement_state(
+                &state("minecraft:yellow_glazed_terracotta"),
+                BlockPlacementFacing::East,
+                &registry,
+            )
+            .is_err(),
+            "the placement-only fallback cannot overwrite a non-Unclassified behavior"
+        );
+    }
+
+    #[test]
+    fn glazed_terracotta_placement_does_not_transform_other_identities() {
+        let mut definition = BlockStateDefinition::full_cube("minecraft:stone").unwrap();
+        definition.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(definition).unwrap();
+
+        let selected = state("minecraft:stone");
+        assert_eq!(
+            resolve_glazed_terracotta_placement_state(
+                &selected,
+                BlockPlacementFacing::West,
+                &registry,
+            )
+            .unwrap(),
+            selected
         );
     }
 
