@@ -702,6 +702,52 @@ mod tests {
             edit.position == [-128, -64, 127] && edit.state == BlockStateKey::air()
         }));
 
+        // Startup restoration must retain the exact overwrite history, not just the two
+        // latest-value position records. The next edit therefore advances from revision 3.
+        let mut restored_ledger = VoxelEditLedger::default();
+        saved.restore_voxel_edit_ledger(&mut restored_ledger).unwrap();
+        assert_eq!(restored_ledger.edited_block_count(&world_id), 2);
+        assert_eq!(restored_ledger.revision_for_world(&world_id), 3);
+        assert_eq!(
+            restored_ledger
+                .record(
+                    &world_id,
+                    BlockPosition { x: 32, y: -8, z: -16 },
+                    BlockStateKey::simple("minecraft:stone").unwrap(),
+                )
+                .unwrap(),
+            4
+        );
+
+        // Schema v1 had no durable cursor. Migration can recover only the number of
+        // unique saved records; it must not claim to reconstruct overwritten edit history.
+        let legacy_path = unique_save_path("f5-voxel-edits-schema-v1-migration");
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy["voxel_edit_overlay_schema_version"] = serde_json::json!(1);
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
+        std::fs::write(&legacy_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        let migrated = WorldStateFile::load_or_default(&legacy_path, &world_id).unwrap();
+        assert_eq!(
+            migrated.voxel_edit_overlay_schema_version,
+            CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+        );
+        assert_eq!(migrated.voxel_edit_ledger_revision, 2);
+        assert_eq!(migrated.voxel_edits.len(), 2);
+
+        // A schema-v2 cursor is authoritative and therefore cannot be silently repaired.
+        let invalid_path = unique_save_path("f5-voxel-edits-invalid-schema-v2-cursor");
+        let mut invalid = serde_json::to_value(&saved).unwrap();
+        invalid["voxel_edit_ledger_revision"] = serde_json::json!(1);
+        std::fs::write(&invalid_path, serde_json::to_vec_pretty(&invalid).unwrap()).unwrap();
+        assert!(
+            WorldStateFile::load_or_default(&invalid_path, &world_id)
+                .unwrap_err()
+                .to_string()
+                .contains("below its 2 saved records")
+        );
+
+        cleanup_save_files(&legacy_path);
+        cleanup_save_files(&invalid_path);
         cleanup_save_files(&save_path);
     }
 
