@@ -7,7 +7,7 @@ mod voxel_mesh_source_state_tests;
 mod settled_fluid_coordinator_tests {
     use super::{
         SettledFluidCoordinatorRuntime, SettledFluidOwnerRuntimeState,
-        settled_fluid_owner_key, settled_fluid_profile_gate,
+        SettledFluidProfileAdmission, settled_fluid_owner_key, settled_fluid_profile_gate,
     };
     use crate::liquid::{
         FLUID_OWNER_WAKE_SCHEMA_VERSION, FluidDonorCursor, FluidOwnerEventWakeFrontier,
@@ -68,11 +68,13 @@ mod settled_fluid_coordinator_tests {
             },
         );
         let before = coordinator.clone();
+        let admission = SettledFluidProfileAdmission::default();
 
         // The registered system returns at this exact gate before event intake, promotion,
         // run_same_owner_fluid_fixed_step, or acknowledge_resolved_wakes can be reached.
-        assert!(!settled_fluid_profile_gate(None));
-        if settled_fluid_profile_gate(None) {
+        assert!(admission.admitted_profiles().is_none());
+        assert!(!settled_fluid_profile_gate(admission.admitted_profiles()));
+        if admission.admitted_profiles().is_some() {
             panic!("absent profiles must not enter the coordinator mutation path");
         }
         assert_eq!(coordinator, before);
@@ -1431,6 +1433,26 @@ struct SettledFluidOwnerRuntimeState {
     pending_acknowledgements: Vec<FluidWakePromotionReceipt>,
 }
 
+/// Single explicit admission slot for the coordinator. It is empty in production until
+/// source-backed, complete reversible block profiles have been independently approved.
+/// FluidRuntimeProfileSet itself is intentionally a plain immutable value, not a Bevy Resource.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct SettledFluidProfileAdmission {
+    profiles: Option<FluidRuntimeProfileSet>,
+}
+
+impl SettledFluidProfileAdmission {
+    /// The caller must provide a profile set that already passed its exact-state/reversible
+    /// codec validation in FluidRuntimeProfileSet::new.
+    pub(crate) fn with_admitted_profiles(profiles: FluidRuntimeProfileSet) -> Self {
+        Self { profiles: Some(profiles) }
+    }
+
+    fn admitted_profiles(&self) -> Option<&FluidRuntimeProfileSet> {
+        self.profiles.as_ref().filter(|profiles| !profiles.is_empty())
+    }
+}
+
 #[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SettledFluidCoordinatorRuntime {
     /// Retained by stable owner identity, not by the currently streamed owner handle.
@@ -2044,6 +2066,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<VoxelChunkReadStore>()
             .init_resource::<TerrainVoxelOwnerRuntime>()
             .init_resource::<SettledFluidCoordinatorRuntime>()
+            .init_resource::<SettledFluidProfileAdmission>()
             .init_resource::<crate::voxel::BlockBehaviorScheduler>()
             .init_resource::<crate::voxel::BlockBehaviorOwnerEventCursor>()
             .init_resource::<VoxelChunkProductRegistry>()
@@ -2101,7 +2124,7 @@ fn coordinate_settled_fluid_fixed_step(
     config: Res<RuntimeConfig>,
     owner_runtime: Res<TerrainVoxelOwnerRuntime>,
     world_state: Res<WorldStateFile>,
-    profiles: Option<Res<FluidRuntimeProfileSet>>,
+    profile_admission: Res<SettledFluidProfileAdmission>,
     mut coordinator: ResMut<SettledFluidCoordinatorRuntime>,
     mut edit_ledger: ResMut<VoxelEditLedger>,
     mut fluid_ledger: ResMut<VoxelFluidLedger>,
@@ -2141,7 +2164,7 @@ fn coordinate_settled_fluid_fixed_step(
         owner_snapshots.push((owner.clone(), epoch));
     }
 
-    let Some(profiles) = profiles.as_deref() else {
+    let Some(profiles) = profile_admission.admitted_profiles() else {
         // No sidecar-wide seeding, event intake, candidate acknowledgement or fixed tick without
         // a complete explicitly admitted reversible profile set.
         return;
