@@ -2505,7 +2505,66 @@ fn validate_region(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::{BlockStateDefinition, BlockStateKey, DimensionBounds, NamespacedId};
+    use crate::voxel::{
+        BlockStateDefinition, BlockStateKey, DimensionBounds, FluidKind, NamespacedId,
+        VoxelFluidRecord, VoxelFluidValue,
+    };
+    #[test]
+    fn owner_fluid_ledger_revision_sync_publishes_a_causal_epoch_event() {
+        let owner = owner_at([0, 0]);
+        let mut fluid_ledger = VoxelFluidLedger::default();
+        fluid_ledger
+            .restore_world_if_absent(
+                "world-owner-test",
+                4,
+                std::iter::empty::<(BlockPosition, VoxelFluidRecord)>(),
+            )
+            .unwrap();
+
+        let before = owner.read_epoch().unwrap();
+        let after = owner.publish_fluid_ledger_revision(&fluid_ledger).unwrap();
+        assert_eq!(after.fluid_ledger_revision(), 4);
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence() + 1);
+        let events = after.events_after(before.owner_epoch_sequence()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, VoxelOwnerEpochChangeKind::FluidLedgerSynchronized);
+        assert_eq!(events[0].fluid_ledger_revision, Some(4));
+        assert_eq!(events[0].edit_ledger_revision, None);
+    }
+
+    #[test]
+    fn owner_fluid_ledger_revision_sync_rejects_loaded_state_pin_mismatch_without_publish() {
+        let owner = owner_at([0, 0]);
+        let mut fluid_ledger = VoxelFluidLedger::default();
+        fluid_ledger
+            .restore_world_if_absent(
+                "world-owner-test",
+                1,
+                [(
+                    BlockPosition { x: 0, y: 0, z: 0 },
+                    VoxelFluidRecord {
+                        block_state: BlockStateKey::simple("minecraft:stone").unwrap(),
+                        value: VoxelFluidValue {
+                            kind: FluidKind::Water,
+                            level: 3,
+                            source: false,
+                        },
+                    },
+                )],
+            )
+            .unwrap();
+
+        let before = owner.read_epoch().unwrap();
+        let error = owner
+            .publish_fluid_ledger_revision(&fluid_ledger)
+            .expect_err("a fluid sidecar pinned to stone must not attach to the owner's air cell");
+        assert!(error.contains("pinned to"));
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), before.owner_epoch_sequence());
+        assert_eq!(after.fluid_ledger_revision(), before.fluid_ledger_revision());
+        assert_eq!(after.events_after(before.owner_epoch_sequence()).unwrap().len(), 0);
+    }
+
     #[test]
     fn multi_target_interaction_state_changes_publish_in_one_epoch() {
         let mut registry = BlockStateRegistry::new();
