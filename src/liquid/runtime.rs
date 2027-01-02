@@ -46,7 +46,9 @@ pub struct FluidRuntimeProfileSet {
 }
 
 impl FluidRuntimeProfileSet {
-    pub fn new(profiles: Vec<FluidRuntimeBlockProfile>) -> Result<Self, String> {
+    pub fn new(
+        profiles: impl IntoIterator<Item = FluidRuntimeBlockProfile>,
+    ) -> Result<Self, String> {
         let mut by_state = BTreeMap::new();
         for profile in profiles {
             let canonical = profile.block_state.canonicalized()?;
@@ -705,6 +707,6 @@ mod tests {
 
     #[test]
     fn profile_set_must_be_non_empty() {
-        assert!(FluidRuntimeProfileSet::new(Vec::new()).is_err());
+        assert!(FluidRuntimeProfileSet::new([]).is_err());
     }
 }
