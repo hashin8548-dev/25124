@@ -2720,6 +2720,7 @@ fn handle_create_world(
     mut config: ResMut<RuntimeConfig>,
     mut world_state: ResMut<WorldStateFile>,
     mut voxel_edit_ledger: ResMut<crate::voxel::VoxelEditLedger>,
+    mut voxel_fluid_ledger: ResMut<crate::voxel::VoxelFluidLedger>,
     mut save_target: ResMut<WorldSaveTarget>,
     mut journal: ResMut<DestructionJournal>,
     mut gravity: ResMut<Gravity>,
