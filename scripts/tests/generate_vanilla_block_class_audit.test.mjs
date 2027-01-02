@@ -612,7 +612,7 @@ test("registry helper-returned subclass resolves through NEW, matching construct
   assert.equal(helper.descriptor, "(Ldqa;)Lcjt;");
   assert.equal(Buffer.from(helper.bytecode_base64, "base64").length, helper.code_length);
   assert.equal(crypto.createHash("sha256").update(Buffer.from(helper.bytecode_base64, "base64")).digest("hex"), helper.bytecode_sha256);
-  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Factory"), true);
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "cju"), true);
 });
 
 test("factory resolver fails closed for helper cycles, missing helper bytes, multiple allocations and ambiguous root calls", () => {
@@ -648,7 +648,7 @@ test("factory resolver fails closed for helper cycles, missing helper bytes, mul
   const audit = buildClassAudit(entries, ambiguous.source);
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     entries, audit, ambiguous.source, { expectedRegistrationCount: 1 },
-  ), /ambiguous block implementation mapping for minecraft:warped_stem/);
+  ), /registry segment contains a non-pinned or ambiguous block-returning helper call/);
 });
 
 test("FCONST_2 is accepted as one category-1 float slot in an exact factory return", () => {
@@ -777,7 +777,7 @@ test("factory helper classes require the exact pinned class hash even when ances
   });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     tampered, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
-  ), /class hash mismatch for example\\.Builder/);
+  ), /class hash mismatch for example\.Builder/);
 });
 
 test("inherited and overridden source method bodies resolve to the nearest pinned class declaration", () => {
@@ -812,7 +812,7 @@ test("implementation extraction fails closed for ambiguous mappings, missing anc
   const ambiguous = buildImplementationFixture({ ambiguous: true });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     ambiguous.classEntries, ambiguous.audit, ambiguous.source, { expectedRegistrationCount: 2 },
-  ), /ambiguous block implementation mapping for minecraft:stone/);
+  ), /registry segment contains multiple direct block NEW instructions for minecraft:stone/);
 
   const missing = buildImplementationFixture();
   const missingEntries = missing.classEntries.filter((entry) => entry.name !== "example/BaseBlock.class");

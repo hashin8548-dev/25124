@@ -1087,7 +1087,12 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
         for (const method of trace.helper_methods) traceMethods.set(method.method_key, method);
         traceLimits.push(trace.limits);
         const callGraph = traceSameJarHelperCallGraph(call, getRawClass, classByName, options);
-        for (const method of callGraph.helper_methods) traceMethods.set(method.method_key, method);
+        for (const method of callGraph.helper_methods) {
+          const prior = traceMethods.get(method.method_key);
+          traceMethods.set(method.method_key, prior?.accepted_opcodes
+            ? { ...method, accepted_opcodes: prior.accepted_opcodes }
+            : method);
+        }
         sameJarCallEdges.push(...callGraph.call_edges);
         traceLimits.push(callGraph.limits);
       } catch (error) {
