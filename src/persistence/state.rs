@@ -962,6 +962,7 @@ mod tests {
             position: [-1, -17, 4],
             state: BlockStateKey::simple("minecraft:stone").unwrap(),
         });
+        state.voxel_edit_ledger_revision = state.voxel_edits.len() as u64;
         state.bodies.insert(
             "body-a".to_owned(),
             PersistedBodyState {
@@ -1046,6 +1047,7 @@ mod tests {
             .unwrap()
             .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
         legacy["block_cells"].as_array_mut().unwrap().push(
             serde_json::to_value(PersistedBlockCell {
                 coordinate_xz: [-3, -4],
@@ -1402,6 +1404,7 @@ mod tests {
             .unwrap()
             .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
@@ -1446,6 +1449,7 @@ mod tests {
             .unwrap()
             .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
@@ -1469,6 +1473,7 @@ mod tests {
             .unwrap()
             .remove("voxel_edit_overlay_schema_version");
         legacy.as_object_mut().unwrap().remove("voxel_edits");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
