@@ -4573,7 +4573,7 @@ mod tests {
             .ordered_entries
             .iter()
             .filter(|entry| {
-                super::behavior::is_pinned_glazed_terracotta_identity(
+                crate::voxel::behavior::is_pinned_glazed_terracotta_identity(
                     &NamespacedId::parse(&entry.block_id).unwrap()
                 )
             })
@@ -4660,8 +4660,8 @@ mod tests {
         // separate C110 Pillar bridge keeps its existing axis-only path.
         for entry in loaded.ordered_entries.iter().filter(|entry| entry.status == MappingStatus::Unresolved) {
             let id = NamespacedId::parse(&entry.block_id).unwrap();
-            if super::behavior::is_pinned_glazed_terracotta_identity(&id)
-                || super::behavior::is_pinned_pillar_identity(&id)
+            if crate::voxel::behavior::is_pinned_glazed_terracotta_identity(&id)
+                || crate::voxel::behavior::is_pinned_pillar_identity(&id)
             {
                 continue;
             }
