@@ -88,6 +88,7 @@ jobs:
           set -euo pipefail
           node --version
           node --test scripts/tests/build_voxel_block_preview_candidates.test.mjs
+          node --test scripts/tests/generate_vanilla_block_class_audit.test.mjs
           node --test scripts/tests/*.test.mjs
 
       - name: Build pinned Minecraft 1.19.2 block model closure index
@@ -110,14 +111,19 @@ jobs:
           node scripts/generate_vanilla_block_class_audit.mjs \
             "$MINECRAFT_JAR" \
             target/voxel-catalogue-reference/vanilla-block-classes-full.json \
-            target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json
+            target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json \
+            target/voxel-catalogue-reference/vanilla-block-implementation-source.json
           node scripts/generate_vanilla_block_class_audit.mjs \
             "$MINECRAFT_JAR" \
             target/voxel-catalogue-reference/vanilla-block-classes-full.json \
             target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json \
+            target/voxel-catalogue-reference/vanilla-block-implementation-source.json \
             --check
           test -s target/voxel-catalogue-reference/vanilla-block-classes-full.json
           test -s target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json
+          test -s target/voxel-catalogue-reference/vanilla-block-implementation-source.json
+          sha256sum target/voxel-catalogue-reference/vanilla-block-implementation-source.json
+          wc -c target/voxel-catalogue-reference/vanilla-block-implementation-source.json
 
       - name: Acquire and report vanilla behavior source inputs
         run: |
@@ -145,6 +151,16 @@ jobs:
           path: |
             target/voxel-catalogue-reference/vanilla-block-classes-full.json
             target/voxel-catalogue-reference/vanilla-block-class-extraction-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload lossless pinned vanilla block implementation source
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minecraft-1.19.2-block-implementation-source-${{ github.sha }}
+          path: target/voxel-catalogue-reference/vanilla-block-implementation-source.json
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

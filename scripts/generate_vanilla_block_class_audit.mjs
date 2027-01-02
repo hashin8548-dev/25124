@@ -341,7 +341,8 @@ function parseCodeAttribute(bytes, pool, label) {
   return { max_stack, max_locals, code };
 }
 
-export function parseClassFile(buffer, entryName = "<class-file>") {
+export function parseClassFile(buffer, entryName = "<class-file>", options = {}) {
+  const includeRaw = options?.includeRaw === true;
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer);
   const cursor = new ByteCursor(buffer, entryName);
   if (cursor.u4("class-file magic") !== 0xcafebabe) throw new Error(entryName + ": invalid class-file magic");
@@ -350,7 +351,9 @@ export function parseClassFile(buffer, entryName = "<class-file>") {
   if (major_version < 45 || major_version > 70) {
     throw new Error(entryName + ": unsupported class-file major version " + major_version);
   }
+  const constantPoolStart = cursor.offset;
   const pool = readConstantPool(cursor);
+  const constantPoolEnd = cursor.offset;
   const access_flags = cursor.u2("class access_flags");
   const this_class = cpClassName(pool, cursor.u2("this_class"), entryName);
   const superIndex = cursor.u2("super_class");
@@ -399,9 +402,20 @@ export function parseClassFile(buffer, entryName = "<class-file>") {
       access_flags: flags,
       code_length: code?.code.length ?? 0,
     };
+    const completeBytecodeSummary = includeRaw && code
+      ? summarizeBytecode(code.code, pool, entryName + " " + this_class + "." + name + descriptor)
+      : null;
+    if (includeRaw) {
+      const bytecode = code?.code ?? null;
+      method.has_code = bytecode !== null;
+      method.bytecode_base64 = bytecode === null ? null : bytecode.toString("base64");
+      method.bytecode_sha256 = bytecode === null ? null : crypto.createHash("sha256").update(bytecode).digest("hex");
+      method.instruction_count = completeBytecodeSummary?.instruction_count ?? 0;
+    }
     if (this_class === BLOCKS_REGISTRY_CLASS && name === "<clinit>" && descriptor === "()V") {
       if (!code) throw new Error(entryName + ": Blocks.<clinit> has no Code attribute");
-      method.bytecode_summary = summarizeBytecode(code.code, pool, entryName + " cju.<clinit>");
+      method.bytecode_summary = completeBytecodeSummary ??
+        summarizeBytecode(code.code, pool, entryName + " cju.<clinit>");
     }
     methods.push(method);
   }
@@ -418,7 +432,7 @@ export function parseClassFile(buffer, entryName = "<class-file>") {
       throw new Error(entryName + ": path/internal-name mismatch (" + expected + " != " + this_class + ")");
     }
   }
-  return {
+  const parsed = {
     class_name: this_class,
     superclass,
     interfaces: interfaces.sort(),
@@ -428,6 +442,16 @@ export function parseClassFile(buffer, entryName = "<class-file>") {
     fields,
     methods,
   };
+  if (includeRaw) {
+    const constantPoolBytes = buffer.subarray(constantPoolStart, constantPoolEnd);
+    parsed.constant_pool_bytes = {
+      encoding: "base64",
+      byte_length: constantPoolBytes.length,
+      sha256: crypto.createHash("sha256").update(constantPoolBytes).digest("hex"),
+      bytes_base64: constantPoolBytes.toString("base64"),
+    };
+  }
+  return parsed;
 }
 
 function lexical(left, right) {
@@ -473,6 +497,339 @@ export function buildClassAudit(classEntries, source = {}) {
   };
 }
 
+
+export const BLOCK_BASE_CLASS = "cjt";
+export const EXPECTED_VANILLA_BLOCK_REGISTRATIONS = 933;
+export const BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION = "1.0.0";
+
+function isExternalPlatformClass(className) {
+  return /^(?:java|javax|jdk|sun|com\.sun)\./.test(className);
+}
+
+function descriptorObjectClass(descriptor) {
+  if (typeof descriptor !== "string") return null;
+  const match = descriptor.match(/\)L([^;]+);$/);
+  return match ? match[1].replaceAll("/", ".") : null;
+}
+
+function sourceClassHash(bytes) {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function extractRegistryRegistrations(classAudit, classByName, expectedCount) {
+  const registry = classByName.get(BLOCKS_REGISTRY_CLASS);
+  if (!registry) throw new Error("missing class bytes for registry class " + BLOCKS_REGISTRY_CLASS);
+  const initializer = registry.methods.find((method) => method.name === "<clinit>" && method.descriptor === "()V");
+  if (!initializer?.bytecode_summary) throw new Error("missing parsed registry initializer cju.<clinit>");
+  const writes = initializer.bytecode_summary.field_accesses
+    .filter((field) => field.opcode === "b3" && field.owner === BLOCKS_REGISTRY_CLASS &&
+      typeof field.descriptor === "string" && /^L[^;]+;$/.test(field.descriptor))
+    .sort((left, right) => left.pc - right.pc);
+  if (writes.length !== expectedCount) {
+    throw new Error("registry mapping coverage mismatch: expected " + expectedCount +
+      " object-field writes, found " + writes.length);
+  }
+
+  function extendsBlock(className, active = []) {
+    if (className === BLOCK_BASE_CLASS) return true;
+    if (!className || isExternalPlatformClass(className)) return false;
+    if (active.includes(className)) {
+      throw new Error("cyclic superclass resolution for " + [...active, className].join(" -> "));
+    }
+    const entry = classByName.get(className);
+    if (!entry) throw new Error("missing class bytes for superclass " + className);
+    if (!entry.superclass) return false;
+    return extendsBlock(entry.superclass, [...active, className]);
+  }
+
+  const registrations = [];
+  const seenIds = new Set();
+  const seenFields = new Set();
+  let previousPc = -1;
+  for (const field of writes) {
+    if (seenFields.has(field.name)) throw new Error("duplicate registry static field mapping " + field.name);
+    seenFields.add(field.name);
+    const strings = initializer.bytecode_summary.string_loads
+      .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
+    const selectedString = strings.at(-1);
+    if (!selectedString || typeof selectedString.value !== "string" || selectedString.value.length === 0) {
+      throw new Error("missing registry block ID string before cju." + field.name + " at pc " + field.pc);
+    }
+    const blockId = selectedString.value.includes(":") ? selectedString.value : "minecraft:" + selectedString.value;
+    if (!/^minecraft:[a-z0-9_.-]+$/.test(blockId)) {
+      throw new Error("unsupported or ambiguous vanilla registry ID string " + JSON.stringify(selectedString.value));
+    }
+    if (seenIds.has(blockId)) throw new Error("duplicate registry block ID " + blockId);
+    seenIds.add(blockId);
+
+    const constructors = initializer.bytecode_summary.new_classes
+      .filter((entry) => entry.pc > previousPc && entry.pc < field.pc)
+      .filter((entry) => extendsBlock(entry.class_name));
+    const factoryInvocations = initializer.bytecode_summary.method_invocations
+      .filter((entry) => entry.owner === BLOCKS_REGISTRY_CLASS && entry.pc > previousPc && entry.pc < field.pc)
+      .filter((entry) => entry.descriptor !== "(Ljava/lang/String;Lcjt;)Lcjt;")
+      .map((entry) => ({ ...entry, returnClass: descriptorObjectClass(entry.descriptor) }))
+      .filter((entry) => entry.returnClass && entry.returnClass !== BLOCK_BASE_CLASS)
+      .filter((entry) => extendsBlock(entry.returnClass));
+
+    const constructorClasses = [...new Set(constructors.map((entry) => entry.class_name))];
+    const factoryClasses = [...new Set(factoryInvocations.map((entry) => entry.returnClass))];
+    const candidateClasses = [...new Set([...constructorClasses, ...factoryClasses])];
+    if (candidateClasses.length !== 1) {
+      const reason = candidateClasses.length === 0 ? "no concrete allocation/factory class evidence" : "multiple concrete class candidates";
+      throw new Error("ambiguous block implementation mapping for " + blockId + ": " + reason +
+        " (new=" + constructorClasses.join(",") + "; factories=" + factoryClasses.join(",") + ")");
+    }
+    const implementationClass = candidateClasses[0];
+    registrations.push({
+      block_id: blockId,
+      registry_static_field: field.name,
+      registry_field_descriptor: field.descriptor,
+      registry_write_pc: field.pc,
+      registry_id_string_pc: selectedString.pc,
+      registry_id_literal: selectedString.value,
+      implementation_class: implementationClass,
+      implementation_class_resolution: constructorClasses.includes(implementationClass)
+        ? "new_block_subclass_instruction"
+        : "block_factory_return_type",
+      direct_new_class_candidates: constructorClasses,
+      factory_return_class_candidates: factoryClasses,
+      resolution_evidence: {
+        registry_class: BLOCKS_REGISTRY_CLASS,
+        initializer: "<clinit>()V",
+        registry_write_opcode: field.opcode,
+        registry_write_owner: field.owner,
+        registry_write_descriptor: field.descriptor,
+        registry_write_pc: field.pc,
+        id_string_pc: selectedString.pc,
+        segment_start_pc_exclusive: previousPc,
+      },
+    });
+    previousPc = field.pc;
+  }
+  if (seenIds.size !== expectedCount || registrations.length !== expectedCount) {
+    throw new Error("incomplete registry pairing: " + registrations.length + " writes, " + seenIds.size + " unique IDs");
+  }
+  return registrations.sort((left, right) =>
+    left.block_id < right.block_id ? -1 : left.block_id > right.block_id ? 1 : 0);
+}
+
+export function extractRegisteredVanillaBlockImplementationSource(classEntries,classAudit,source={},options={}) {
+  const expectedRegistrationCount = options.expectedRegistrationCount ?? EXPECTED_VANILLA_BLOCK_REGISTRATIONS;
+  if (!Array.isArray(classEntries) || !classAudit || !Array.isArray(classAudit.classes)) {
+    throw new Error("registered block extraction requires class entries and a parsed class audit");
+  }
+  const classByName = new Map(classAudit.classes.map((entry) => [entry.class_name, entry]));
+  if (classByName.size !== classAudit.classes.length) throw new Error("duplicate class names in class audit");
+  const registrations = extractRegistryRegistrations(classAudit,classByName,expectedRegistrationCount);
+  const rawEntryByPath = new Map(classEntries.map((entry) => [entry.name,entry.bytes]));
+  const extractedClasses = new Map();
+  const activeClasses = new Set();
+  const roles = new Map();
+  const externalReferences = new Map();
+  function addRole(className,role) {
+    if(!roles.has(className)) roles.set(className,new Set());
+    roles.get(className).add(role);
+  }
+  function includeClass(className,relation,referringClass) {
+    if(isExternalPlatformClass(className)) {
+      if(!externalReferences.has(className)) externalReferences.set(className,[]);
+      externalReferences.get(className).push({relation,referring_class:referringClass});
+      return;
+    }
+    if(activeClasses.has(className)) throw new Error("cyclic superclass/interface resolution involving "+className);
+    if(extractedClasses.has(className)) return;
+    const auditEntry=classByName.get(className);
+    if(!auditEntry) throw new Error("missing class bytes for "+relation+" "+className);
+    if(typeof auditEntry.class_file_entry!=="string") throw new Error("missing class-file entry for source class "+className);
+    const classBytes=rawEntryByPath.get(auditEntry.class_file_entry);
+    if(!classBytes) throw new Error("missing class bytes for "+relation+" "+className);
+    const actualHash=sourceClassHash(classBytes);
+    if(actualHash!==auditEntry.class_file_sha256) {
+      throw new Error("class hash mismatch for "+className+": audit="+auditEntry.class_file_sha256+" extracted="+actualHash);
+    }
+    activeClasses.add(className);
+    const parsed=parseClassFile(classBytes,auditEntry.class_file_entry,{includeRaw:true});
+    if(parsed.class_name!==className || parsed.superclass!==auditEntry.superclass ||
+       JSON.stringify(parsed.interfaces)!==JSON.stringify(auditEntry.interfaces)) {
+      throw new Error("class metadata mismatch between audit and raw bytes for "+className);
+    }
+    const rawRecord={
+      class_name:parsed.class_name,
+      class_file_entry:auditEntry.class_file_entry,
+      class_file_byte_length:classBytes.length,
+      class_file_sha256:actualHash,
+      class_bytes_encoding:"base64",
+      class_bytes_base64:classBytes.toString("base64"),
+      constant_pool_bytes:parsed.constant_pool_bytes,
+      access_flags:parsed.access_flags,
+      major_version:parsed.major_version,
+      minor_version:parsed.minor_version,
+      superclass:parsed.superclass,
+      interfaces:parsed.interfaces,
+      fields:parsed.fields,
+      methods:parsed.methods,
+    };
+    extractedClasses.set(className,rawRecord);
+    if(relation==="implementation") addRole(className,"registered_block_implementation");
+    else if(relation==="registry") addRole(className,"registry_and_factory_evidence");
+    else addRole(className,"superclass_or_interface_closure");
+    if(parsed.superclass) includeClass(parsed.superclass,"superclass",className);
+    for(const interfaceName of parsed.interfaces) includeClass(interfaceName,"interface",className);
+    activeClasses.delete(className);
+  }
+  for(const registration of registrations) includeClass(registration.implementation_class,"implementation",registration.block_id);
+  includeClass(BLOCKS_REGISTRY_CLASS,"registry","registry_static_initializers");
+
+  const classes=[...extractedClasses.values()]
+    .map((entry)=>({...entry,roles:[...(roles.get(entry.class_name)??[])].sort()}))
+    .sort((left,right)=>left.class_name<right.class_name?-1:left.class_name>right.class_name?1:0);
+  const extractedByName=new Map(classes.map((entry)=>[entry.class_name,entry]));
+  function superclassChain(startClass) {
+    const chain=[],seen=new Set(); let current=startClass;
+    while(current) {
+      if(seen.has(current)) throw new Error("cyclic superclass chain for "+startClass);
+      seen.add(current); chain.push(current);
+      if(isExternalPlatformClass(current)) break;
+      const entry=extractedByName.get(current);
+      if(!entry) throw new Error("incomplete superclass resolution for "+startClass+": "+current);
+      current=entry.superclass;
+    }
+    return chain;
+  }
+  function interfaceClosure(startClass) {
+    const result=new Set(),visited=new Set();
+    const visit=(name)=>{
+      if(isExternalPlatformClass(name)) { result.add(name); return; }
+      if(visited.has(name)) return;
+      visited.add(name);
+      const entry=extractedByName.get(name);
+      if(!entry) throw new Error("incomplete interface resolution for "+startClass+": "+name);
+      if((entry.access_flags&0x0200)===0) throw new Error("interface lineage references non-interface class "+name+" from "+startClass);
+      result.add(name);
+      for(const parent of entry.interfaces) visit(parent);
+    };
+    for(const owner of superclassChain(startClass).filter((name)=>!isExternalPlatformClass(name))) {
+      for(const iface of extractedByName.get(owner).interfaces) visit(iface);
+    }
+    return [...result].sort();
+  }
+  const implementationClasses=[...new Set(registrations.map((entry)=>entry.implementation_class))].sort().map((className)=>{
+    const chain=superclassChain(className),declaredMethods=new Map();
+    for(const declaringClass of chain.filter((name)=>!isExternalPlatformClass(name))) {
+      for(const method of extractedByName.get(declaringClass).methods) {
+        const key=method.name+"\u0000"+method.descriptor;
+        if(!declaredMethods.has(key)) declaredMethods.set(key,{
+          name:method.name,descriptor:method.descriptor,declaring_class:declaringClass,
+          resolution:declaringClass===className?"declared":"inherited",access_flags:method.access_flags,
+          has_code:method.has_code,code_length:method.code_length,instruction_count:method.instruction_count,
+          bytecode_sha256:method.bytecode_sha256,
+        });
+      }
+    }
+    const interfaces=interfaceClosure(className),classMethodKeys=new Set(declaredMethods.keys()),defaults=[];
+    for(const interfaceName of interfaces.filter((name)=>!isExternalPlatformClass(name))) {
+      for(const method of extractedByName.get(interfaceName).methods) {
+        const key=method.name+"\u0000"+method.descriptor;
+        const abstract=(method.access_flags&0x0400)!==0,staticMethod=(method.access_flags&0x0008)!==0,privateMethod=(method.access_flags&0x0002)!==0;
+        if(!classMethodKeys.has(key)&&method.has_code&&!abstract&&!staticMethod&&!privateMethod) defaults.push({
+          name:method.name,descriptor:method.descriptor,declaring_interface:interfaceName,
+          access_flags:method.access_flags,code_length:method.code_length,instruction_count:method.instruction_count,
+          bytecode_sha256:method.bytecode_sha256,
+        });
+      }
+    }
+    const sortMethods=(a,b)=>a.name<b.name?-1:a.name>b.name?1:a.descriptor<b.descriptor?-1:a.descriptor>b.descriptor?1:0;
+    return {
+      class_name:className,
+      class_file_sha256:extractedByName.get(className).class_file_sha256,
+      registered_block_ids:registrations.filter((entry)=>entry.implementation_class===className).map((entry)=>entry.block_id),
+      superclass_chain:chain,
+      interface_closure:interfaces,
+      resolved_methods:[...declaredMethods.values()].sort(sortMethods),
+      default_interface_method_candidates:defaults.sort(sortMethods),
+    };
+  });
+  const externalPlatformReferences=[...externalReferences.entries()]
+    .map(([className,references])=>({class_name:className,references:references.sort((a,b)=>
+      a.referring_class<b.referring_class?-1:a.referring_class>b.referring_class?1:
+      a.relation<b.relation?-1:a.relation>b.relation?1:0)}))
+    .sort((a,b)=>a.class_name<b.class_name?-1:a.class_name>b.class_name?1:0);
+  const methodDeclarations=classes.reduce((n,entry)=>n+entry.methods.length,0);
+  const methodBodies=classes.reduce((n,entry)=>n+entry.methods.filter((method)=>method.has_code).length,0);
+  const methodBodyBytes=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.code_length??0),0),0);
+  const instructionCount=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.instruction_count??0),0),0);
+  const superclassEdges=classes.filter((entry)=>entry.superclass&&!isExternalPlatformClass(entry.superclass)).length;
+  const interfaceEdges=classes.reduce((n,entry)=>n+entry.interfaces.filter((name)=>!isExternalPlatformClass(name)).length,0);
+  if(registrations.some((entry)=>!extractedByName.has(entry.implementation_class))) throw new Error("incomplete implementation class byte coverage");
+  if(classes.some((entry)=>entry.constant_pool_bytes.byte_length<2||!entry.class_bytes_base64||
+    entry.methods.some((method)=>method.has_code&&(!method.bytecode_base64||!method.bytecode_sha256)))) {
+    throw new Error("incomplete raw class/constant-pool/method-body evidence");
+  }
+  const coverage={
+    status:"complete",complete:true,expected_registry_id_count:expectedRegistrationCount,registry_id_count:registrations.length,
+    registrations_with_implementation_class_count:registrations.filter((entry)=>entry.implementation_class).length,
+    unique_implementation_class_count:implementationClasses.length,source_closure_class_count:classes.length,
+    class_bytes_and_hashes_verified_count:classes.length,superclass_edges_resolved_count:superclassEdges,
+    interface_edges_resolved_count:interfaceEdges,external_platform_reference_count:externalPlatformReferences.length,
+    method_declaration_count:methodDeclarations,method_body_count:methodBodies,method_without_code_count:methodDeclarations-methodBodies,
+    method_body_bytes:methodBodyBytes,method_instruction_count:instructionCount,
+    class_file_bytes:classes.reduce((n,entry)=>n+entry.class_file_byte_length,0),
+  };
+  const sourceJar={
+    product:"Minecraft Java Edition",version:"1.19.2",
+    client_jar_sha1:source.sha1??classAudit.source?.client_jar_sha1??null,
+    client_jar_sha256:source.sha256??classAudit.source?.client_jar_sha256??null,
+  };
+  if(sourceJar.client_jar_sha1!==PINNED_CLIENT_SHA1||sourceJar.client_jar_sha256!==PINNED_CLIENT_SHA256) {
+    throw new Error("registered block extraction source JAR does not match the pinned 1.19.2 client");
+  }
+  const manifestClasses=classes.map((entry)=>({
+    class_name:entry.class_name,class_file_entry:entry.class_file_entry,class_file_byte_length:entry.class_file_byte_length,
+    class_file_sha256:entry.class_file_sha256,constant_pool_sha256:entry.constant_pool_bytes.sha256,
+    methods:entry.methods.map((method)=>({name:method.name,descriptor:method.descriptor,access_flags:method.access_flags,
+      code_length:method.code_length,has_code:method.has_code,bytecode_sha256:method.bytecode_sha256})),
+  }));
+  const manifest={
+    schema_version:1,artifact_kind:"minecraft_1_19_2_registered_vanilla_block_implementation_source_manifest",
+    extractor_version:BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION,source_jar:sourceJar,coverage,
+    source_classes:manifestClasses,
+    registrations:registrations.map((entry)=>({block_id:entry.block_id,implementation_class:entry.implementation_class,
+      registry_static_field:entry.registry_static_field,registry_write_pc:entry.registry_write_pc})),
+  };
+  return {
+    schema_version:1,artifact_kind:"minecraft_1_19_2_registered_vanilla_block_implementation_source",
+    generated_by:"scripts/generate_vanilla_block_class_audit.mjs",extractor_version:BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION,
+    evidence_boundary:"lossless pinned class-file, constant-pool and method bytecode evidence; no gameplay semantics are inferred",
+    source_jar:sourceJar,coverage,registrations,implementation_classes:implementationClasses,
+    external_platform_references:externalPlatformReferences,classes,manifest,
+  };
+}
+
+export function resolveExtractedMethodBody(extraction,implementationClass,methodName,descriptor) {
+  if(!extraction||!Array.isArray(extraction.implementation_classes)||!Array.isArray(extraction.classes)) {
+    throw new Error("invalid registered block implementation source");
+  }
+  const implementation=extraction.implementation_classes.find((entry)=>entry.class_name===implementationClass);
+  if(!implementation) throw new Error("implementation class is not present in the extraction: "+implementationClass);
+  const classByName=new Map(extraction.classes.map((entry)=>[entry.class_name,entry]));
+  for(const declaringClass of implementation.superclass_chain) {
+    if(isExternalPlatformClass(declaringClass)) continue;
+    const classEntry=classByName.get(declaringClass);
+    if(!classEntry) throw new Error("incomplete superclass resolution for method lookup: "+declaringClass);
+    const method=classEntry.methods.find((entry)=>entry.name===methodName&&entry.descriptor===descriptor);
+    if(method) return {declaring_class:declaringClass,resolution:declaringClass===implementationClass?"declared":"inherited",method};
+  }
+  const defaults=implementation.default_interface_method_candidates.filter((entry)=>entry.name===methodName&&entry.descriptor===descriptor);
+  if(defaults.length>1) throw new Error("ambiguous default interface method body for "+implementationClass+"."+methodName+descriptor);
+  if(defaults.length===1) {
+    const method=classByName.get(defaults[0].declaring_interface)?.methods.find((entry)=>entry.name===methodName&&entry.descriptor===descriptor);
+    if(!method) throw new Error("missing default interface method body for "+methodName+descriptor);
+    return {declaring_class:defaults[0].declaring_interface,resolution:"interface_default",method};
+  }
+  return null;
+}
+
 function stableJson(value) {
   return JSON.stringify(value, null, 2) + "\n";
 }
@@ -490,7 +847,7 @@ function writeOrCheck(outputPath, text, check) {
   fs.renameSync(temporary, outputPath);
 }
 
-export function generateClassAuditFromJar(jarPath) {
+export function generateClassAuditFromJar(jarPath, options = {}) {
   const jarSha1 = crypto.createHash("sha1").update(fs.readFileSync(jarPath)).digest("hex");
   const jarSha256 = crypto.createHash("sha256").update(fs.readFileSync(jarPath)).digest("hex");
   if (jarSha1 !== PINNED_CLIENT_SHA1 || jarSha256 !== PINNED_CLIENT_SHA256) {
@@ -520,7 +877,11 @@ export function generateClassAuditFromJar(jarPath) {
           .bytecode_summary.field_accesses.length,
       },
     };
-    return { audit, manifest };
+    const implementationSource = options.includeBlockImplementationSource
+      ? extractRegisteredVanillaBlockImplementationSource(classEntries, audit,
+          { sha1: jarSha1, sha256: jarSha256 }, options.implementationSourceOptions)
+      : null;
+    return implementationSource ? { audit, manifest, implementationSource } : { audit, manifest };
   } finally {
     fs.closeSync(zip.fd);
   }
@@ -529,17 +890,23 @@ export function generateClassAuditFromJar(jarPath) {
 export function runClassAuditCli(args) {
   const positional = args.filter((value) => value !== "--check");
   const check = args.includes("--check");
-  if (positional.length !== 3) {
-    throw new Error("usage: node scripts/generate_vanilla_block_class_audit.mjs <client.jar> <class-audit.json> <manifest.json> [--check]");
+  if (positional.length !== 3 && positional.length !== 4) {
+    throw new Error("usage: node scripts/generate_vanilla_block_class_audit.mjs <client.jar> <class-audit.json> <manifest.json> [implementation-source.json] [--check]");
   }
-  const [jarPath, auditPath, manifestPath] = positional;
-  const { audit, manifest } = generateClassAuditFromJar(path.resolve(jarPath));
-  writeOrCheck(path.resolve(auditPath), stableJson(audit), check);
-  writeOrCheck(path.resolve(manifestPath), stableJson(manifest), check);
+  const [jarPath, auditPath, manifestPath, implementationSourcePath] = positional;
+  const generated = generateClassAuditFromJar(path.resolve(jarPath), {
+    includeBlockImplementationSource: Boolean(implementationSourcePath),
+  });
+  writeOrCheck(path.resolve(auditPath), stableJson(generated.audit), check);
+  writeOrCheck(path.resolve(manifestPath), stableJson(generated.manifest), check);
+  if (implementationSourcePath) {
+    writeOrCheck(path.resolve(implementationSourcePath), stableJson(generated.implementationSource), check);
+  }
   return {
-    class_file_count: audit.class_file_count,
-    client_jar_sha256: audit.source.client_jar_sha256,
-    initializer_field_accesses: manifest.summary.initializer_field_accesses,
+    class_file_count: generated.audit.class_file_count,
+    client_jar_sha256: generated.audit.source.client_jar_sha256,
+    initializer_field_accesses: generated.manifest.summary.initializer_field_accesses,
+    implementation_source_coverage: generated.implementationSource?.coverage ?? null,
     check,
   };
 }

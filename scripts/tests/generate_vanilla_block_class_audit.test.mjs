@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import {
   buildClassAudit,
+  extractRegisteredVanillaBlockImplementationSource,
   parseClassFile,
+  PINNED_CLIENT_SHA1,
+  PINNED_CLIENT_SHA256,
+  resolveExtractedMethodBody,
   summarizeBytecode,
 } from "../generate_vanilla_block_class_audit.mjs";
 
@@ -90,3 +95,277 @@ test("bytecode walker rejects truncated and invalid switch instructions", () => 
   assert.throws(()=>summarizeBytecode(Buffer.from([0xaa,0,0]),[],"truncated-switch"),/truncated switch instruction/);
   assert.throws(()=>summarizeBytecode(Buffer.from([0xc4,0xff]),[],"bad-wide"),/invalid wide opcode/);
 });
+
+
+function createClassFileBuilder({
+  className,
+  superclass = "java/lang/Object",
+  interfaces = [],
+  classAccessFlags = 0x0021,
+}) {
+  const constantPool = [];
+  const utf8Cache = new Map();
+  const classCache = new Map();
+  const stringCache = new Map();
+  const nameAndTypeCache = new Map();
+  const fieldReferenceCache = new Map();
+  const addUtf8 = (value) => {
+    if (utf8Cache.has(value)) return utf8Cache.get(value);
+    const index = constantPool.length + 1;
+    constantPool.push(utf8(value));
+    utf8Cache.set(value, index);
+    return index;
+  };
+  const addClass = (name) => {
+    if (classCache.has(name)) return classCache.get(name);
+    const nameIndex = addUtf8(name);
+    const index = constantPool.length + 1;
+    constantPool.push(Buffer.concat([u1(7), u2(nameIndex)]));
+    classCache.set(name, index);
+    return index;
+  };
+  const addString = (value) => {
+    if (stringCache.has(value)) return stringCache.get(value);
+    const utf8Index = addUtf8(value);
+    const index = constantPool.length + 1;
+    constantPool.push(Buffer.concat([u1(8), u2(utf8Index)]));
+    stringCache.set(value, index);
+    return index;
+  };
+  const addNameAndType = (name, descriptor) => {
+    const key = name + "\u0000" + descriptor;
+    if (nameAndTypeCache.has(key)) return nameAndTypeCache.get(key);
+    const nameIndex = addUtf8(name);
+    const descriptorIndex = addUtf8(descriptor);
+    const index = constantPool.length + 1;
+    constantPool.push(Buffer.concat([u1(12), u2(nameIndex), u2(descriptorIndex)]));
+    nameAndTypeCache.set(key, index);
+    return index;
+  };
+  const addFieldRef = (owner, name, descriptor) => {
+    const key = owner + "\u0000" + name + "\u0000" + descriptor;
+    if (fieldReferenceCache.has(key)) return fieldReferenceCache.get(key);
+    const ownerIndex = addClass(owner);
+    const nameAndTypeIndex = addNameAndType(name, descriptor);
+    const index = constantPool.length + 1;
+    constantPool.push(Buffer.concat([u1(9), u2(ownerIndex), u2(nameAndTypeIndex)]));
+    fieldReferenceCache.set(key, index);
+    return index;
+  };
+  const thisClassIndex = addClass(className);
+  const superClassIndex = superclass ? addClass(superclass) : 0;
+  const interfaceIndexes = interfaces.map(addClass);
+  return {
+    addClass,
+    addString,
+    addFieldRef,
+    build({ fields = [], methods = [] } = {}) {
+      const fieldRows = fields.map((field) => ({
+        access: field.access_flags ?? 0x0001,
+        name: addUtf8(field.name),
+        descriptor: addUtf8(field.descriptor),
+      }));
+      const codeNameIndex = methods.some((method) => method.code !== null && method.code !== undefined)
+        ? addUtf8("Code")
+        : 0;
+      const methodRows = methods.map((method) => {
+        const code = method.code === null || method.code === undefined ? null : Buffer.from(method.code);
+        const codeAttribute = code === null ? null : Buffer.concat([
+          u2(method.max_stack ?? 2),
+          u2(method.max_locals ?? 1),
+          u4(code.length),
+          code,
+          u2(0),
+          u2(0),
+        ]);
+        return {
+          access: method.access_flags ?? 0x0001,
+          name: addUtf8(method.name),
+          descriptor: addUtf8(method.descriptor),
+          codeAttribute,
+        };
+      });
+      const classBytes = [
+        u4(0xcafebabe), u2(0), u2(61),
+        u2(constantPool.length + 1), ...constantPool,
+        u2(classAccessFlags), u2(thisClassIndex), u2(superClassIndex),
+        u2(interfaceIndexes.length), ...interfaceIndexes.map(u2),
+        u2(fieldRows.length),
+        ...fieldRows.flatMap((field) => [u2(field.access), u2(field.name), u2(field.descriptor), u2(0)]),
+        u2(methodRows.length),
+        ...methodRows.flatMap((method) => method.codeAttribute === null
+          ? [u2(method.access), u2(method.name), u2(method.descriptor), u2(0)]
+          : [
+              u2(method.access), u2(method.name), u2(method.descriptor), u2(1),
+              u2(codeNameIndex), u4(method.codeAttribute.length), method.codeAttribute,
+            ]),
+        u2(0),
+      ];
+      return Buffer.concat(classBytes);
+    },
+  };
+}
+
+function buildRegistryClass(registrations) {
+  const builder = createClassFileBuilder({ className: "cju" });
+  const fields = [];
+  const instructions = [];
+  for (const registration of registrations) {
+    fields.push({ name: registration.field, descriptor: "Lcjt;", access_flags: 0x0009 });
+    instructions.push(0x12, builder.addString(registration.id));
+    for (const newClass of registration.newClasses) {
+      const classIndex = builder.addClass(newClass);
+      instructions.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
+    }
+    const fieldIndex = builder.addFieldRef("cju", registration.field, "Lcjt;");
+    instructions.push(0xb3, (fieldIndex >>> 8) & 0xff, fieldIndex & 0xff);
+  }
+  instructions.push(0xb1);
+  return {
+    name: "cju.class",
+    bytes: builder.build({
+      fields,
+      methods: [{ name: "<clinit>", descriptor: "()V", access_flags: 0x0008, max_stack: 2, max_locals: 0, code: Buffer.from(instructions) }],
+    }),
+  };
+}
+
+function buildImplementationFixture({ ambiguous = false, baseCode = Buffer.from([0x04, 0xac]) } = {}) {
+  const cjt = createClassFileBuilder({ className: "cjt" }).build();
+  const base = createClassFileBuilder({ className: "example/BaseBlock", superclass: "cjt" }).build({
+    methods: [{ name: "sample", descriptor: "()I", access_flags: 0x0001, code: baseCode }],
+  });
+  const marker = createClassFileBuilder({
+    className: "example/Marker",
+    classAccessFlags: 0x0601,
+  }).build();
+  const leaf = createClassFileBuilder({
+    className: "example/LeafBlock",
+    superclass: "example/BaseBlock",
+    interfaces: ["example/Marker"],
+  }).build();
+  const override = createClassFileBuilder({ className: "example/OverrideBlock", superclass: "example/BaseBlock" }).build({
+    methods: [{ name: "sample", descriptor: "()I", access_flags: 0x0001, code: Buffer.from([0x05, 0xac]) }],
+  });
+  const registry = buildRegistryClass([
+    { id: "stone", field: "stone", newClasses: ambiguous
+      ? ["example/LeafBlock", "example/OverrideBlock"]
+      : ["example/LeafBlock"] },
+    { id: "dirt", field: "dirt", newClasses: ["example/OverrideBlock"] },
+  ]);
+  const classEntries = [
+    { name: "cjt.class", bytes: cjt },
+    { name: "example/BaseBlock.class", bytes: base },
+    { name: "example/Marker.class", bytes: marker },
+    { name: "example/LeafBlock.class", bytes: leaf },
+    { name: "example/OverrideBlock.class", bytes: override },
+    registry,
+  ];
+  const source = { sha1: PINNED_CLIENT_SHA1, sha256: PINNED_CLIENT_SHA256 };
+  const audit = buildClassAudit(classEntries, source);
+  return { classEntries, audit, source };
+}
+
+test("lossless source extraction pairs registry IDs to exact classes and round-trips class, constant-pool and method bytes", () => {
+  const fixture = buildImplementationFixture();
+  const originalAudit = JSON.stringify(fixture.audit);
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 2 },
+  );
+  assert.equal(extraction.coverage.status, "complete");
+  assert.equal(extraction.coverage.registry_id_count, 2);
+  assert.equal(extraction.coverage.registrations_with_implementation_class_count, 2);
+  assert.deepEqual(extraction.registrations.map((entry) => [entry.block_id, entry.implementation_class]), [
+    ["minecraft:dirt", "example.OverrideBlock"],
+    ["minecraft:stone", "example.LeafBlock"],
+  ]);
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "cju"), true);
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Marker"), true);
+
+  const classByName = new Map(extraction.classes.map((entry) => [entry.class_name, entry]));
+  for (const row of extraction.classes) {
+    const exactBytes = Buffer.from(row.class_bytes_base64, "base64");
+    assert.deepEqual(exactBytes, fixture.classEntries.find((entry) => entry.name === row.class_file_entry).bytes);
+    assert.equal(crypto.createHash("sha256").update(exactBytes).digest("hex"), row.class_file_sha256);
+    const poolBytes = Buffer.from(row.constant_pool_bytes.bytes_base64, "base64");
+    assert.equal(poolBytes.length, row.constant_pool_bytes.byte_length);
+    assert.equal(crypto.createHash("sha256").update(poolBytes).digest("hex"), row.constant_pool_bytes.sha256);
+    for (const method of row.methods.filter((entry) => entry.has_code)) {
+      const body = Buffer.from(method.bytecode_base64, "base64");
+      assert.equal(body.length, method.code_length);
+      assert.equal(crypto.createHash("sha256").update(body).digest("hex"), method.bytecode_sha256);
+    }
+  }
+  const baseMethod = classByName.get("example.BaseBlock").methods.find((entry) => entry.name === "sample");
+  assert.deepEqual(Buffer.from(baseMethod.bytecode_base64, "base64"), Buffer.from([0x04, 0xac]));
+  assert.equal(JSON.stringify(fixture.audit), originalAudit, "the C94 class audit must remain unchanged");
+  assert.equal(Object.hasOwn(extraction, "canonical_status"), false);
+  assert.equal(extraction.manifest.coverage.complete, true);
+});
+
+test("inherited and overridden source method bodies resolve to the nearest pinned class declaration", () => {
+  const fixture = buildImplementationFixture();
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 2 },
+  );
+  const inherited = resolveExtractedMethodBody(extraction, "example.LeafBlock", "sample", "()I");
+  assert.equal(inherited.declaring_class, "example.BaseBlock");
+  assert.equal(inherited.resolution, "inherited");
+  assert.deepEqual(Buffer.from(inherited.method.bytecode_base64, "base64"), Buffer.from([0x04, 0xac]));
+  const overridden = resolveExtractedMethodBody(extraction, "example.OverrideBlock", "sample", "()I");
+  assert.equal(overridden.declaring_class, "example.OverrideBlock");
+  assert.equal(overridden.resolution, "declared");
+  assert.deepEqual(Buffer.from(overridden.method.bytecode_base64, "base64"), Buffer.from([0x05, 0xac]));
+  assert.deepEqual(extraction.implementation_classes.find((entry) => entry.class_name === "example.LeafBlock").interface_closure,
+    ["example.Marker"]);
+});
+
+test("lossless implementation extraction is deterministic regardless of source entry enumeration order", () => {
+  const fixture = buildImplementationFixture();
+  const first = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 2 },
+  );
+  const second = extractRegisteredVanillaBlockImplementationSource(
+    [...fixture.classEntries].reverse(), fixture.audit, fixture.source, { expectedRegistrationCount: 2 },
+  );
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
+});
+
+test("implementation extraction fails closed for ambiguous mappings, missing ancestors, unsupported tags and truncated methods", () => {
+  const ambiguous = buildImplementationFixture({ ambiguous: true });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    ambiguous.classEntries, ambiguous.audit, ambiguous.source, { expectedRegistrationCount: 2 },
+  ), /ambiguous block implementation mapping for minecraft:stone/);
+
+  const missing = buildImplementationFixture();
+  const missingEntries = missing.classEntries.filter((entry) => entry.name !== "example/BaseBlock.class");
+  const missingAudit = buildClassAudit(missingEntries, missing.source);
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    missingEntries, missingAudit, missing.source, { expectedRegistrationCount: 2 },
+  ), /missing class bytes for superclass example\.BaseBlock/);
+
+  const unsupported = Buffer.from(missing.classEntries.find((entry) => entry.name === "cjt.class").bytes);
+  unsupported[10] = 0x7f;
+  assert.throws(() => parseClassFile(unsupported, "cjt.class"), /unsupported constant-pool tag 127/);
+
+  const truncated = buildImplementationFixture({ baseCode: Buffer.from([0x10]) });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    truncated.classEntries, truncated.audit, truncated.source, { expectedRegistrationCount: 2 },
+  ), /truncated JVM opcode operands/);
+});
+
+test("implementation extraction verifies each extracted class against the C94 per-class hash", () => {
+  const fixture = buildImplementationFixture();
+  const tampered = fixture.classEntries.map((entry) => {
+    if (entry.name !== "example/BaseBlock.class") return entry;
+    const bytes = Buffer.from(entry.bytes);
+    const index = bytes.indexOf(Buffer.from([0x04, 0xac]));
+    assert.notEqual(index, -1);
+    bytes[index] = 0x05;
+    return { ...entry, bytes };
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    tampered, fixture.audit, fixture.source, { expectedRegistrationCount: 2 },
+  ), /class hash mismatch for example\.BaseBlock/);
+});
+
