@@ -2759,6 +2759,52 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn owner_event_wake_intake_promotes_donor_above_newly_opened_receiver() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+        use crate::voxel::{BlockBehaviorTrigger, BlockBehaviorWrite};
+
+        let opened_receiver = pos(4, 8, 4);
+        let donor_above = pos(4, 9, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor_above,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            vec![opened_receiver],
+        );
+
+        let before = fixture.owner.read_epoch().unwrap();
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&before).unwrap();
+        let opened = fixture.owner.commit_behavior_writes(
+            before.world_id(),
+            before.world_revision(),
+            before.owner_epoch_sequence(),
+            &[BlockBehaviorWrite {
+                position: opened_receiver,
+                expected_state: state("test:stone"),
+                next_state: fixture.mapping.dry_state.clone(),
+                trigger: BlockBehaviorTrigger::Interaction,
+            }],
+            &mut fixture.edit_ledger,
+        ).unwrap();
+        assert_eq!(opened.writes.len(), 1);
+
+        let ingested = wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+        assert_eq!(ingested.completed_events, 1);
+        assert!(wakes.pending_wakes.iter().any(|candidate| {
+            BlockPosition::from(candidate.position) == donor_above
+        }));
+
+        let promoted = wakes.promote_active_donor_wakes(
+            &fixture.owner,
+            &fixture.fluid_ledger,
+            &fixture.profiles,
+        ).unwrap();
+        assert_eq!(promoted.active_donor_positions, vec![donor_above]);
+    }
+
     #[test]
     fn owner_event_wake_intake_promotes_only_event_backed_finite_donors() {
         use super::super::wake::FluidOwnerEventWakeFrontier;

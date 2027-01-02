@@ -309,7 +309,9 @@ impl FluidOwnerEventWakeFrontier {
 
                 let mut neighborhood = Vec::with_capacity(6);
                 neighborhood.push(edited.position);
-                if let Some(y) = edited.position.y.checked_sub(1) {
+                // Opening/revising a receiver can make the finite donor directly above
+                // newly eligible for its downward-first transfer on the next fixed step.
+                if let Some(y) = edited.position.y.checked_add(1) {
                     neighborhood.push(BlockPosition { y, ..edited.position });
                 }
                 for (dx, dz) in [(-1_i64, 0_i64), (1, 0), (0, -1), (0, 1)] {
