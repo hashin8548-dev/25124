@@ -3014,6 +3014,7 @@ struct TerrainStreamingAssetParams<'w> {
     source_model_assets: Res<'w, MinecraftBlockStateAssetRuntime>,
     voxel_catalogue: Res<'w, VoxelCatalogueRuntime>,
     voxel_edit_ledger: Res<'w, VoxelEditLedger>,
+    voxel_fluid_ledger: Res<'w, VoxelFluidLedger>,
 }
 
 #[derive(SystemParam)]
@@ -3051,6 +3052,7 @@ fn stream_terrain_chunks(
         source_model_assets,
         voxel_catalogue,
         voxel_edit_ledger,
+        voxel_fluid_ledger,
     } = assets;
     let TerrainStreamingWorldParams {
         origin,
@@ -3316,6 +3318,7 @@ fn stream_terrain_chunks(
         };
         let replayed_edit_count = edit_snapshot.edited_block_count();
         let edit_ledger_revision = edit_snapshot.ledger_revision();
+        let fluid_ledger_revision = voxel_fluid_ledger.revision_for_world(&config.world.id);
         let snapshot_identity = match capture_voxel_generation_snapshot_identity(
             &config.world.id,
             state.world_revision,
@@ -3356,6 +3359,7 @@ fn stream_terrain_chunks(
         let owner_halo_override_count = worker_boundary_overrides.len();
         let worker_snapshot_identity = snapshot_identity.clone();
         let worker_world_revision = state.world_revision;
+        let worker_fluid_ledger_revision = fluid_ledger_revision;
         let task_parameters = parameters.owned_clone();
         let (worker_config, worker_registry) = worker_context.clone();
         let task_grid = *grid;
@@ -3413,6 +3417,7 @@ fn stream_terrain_chunks(
                 region,
                 worker_registry.clone(),
                 edit_ledger_revision,
+                worker_fluid_ledger_revision,
             )?;
             let worker_owner_epoch = worker_owner.read_epoch()?;
 
