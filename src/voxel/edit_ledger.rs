@@ -79,16 +79,44 @@ impl VoxelEditLedger {
     }
 
     /// Restores saved edits for a world only when this process has not already retained that
-    /// world's in-memory ledger. Switching away and back therefore does not discard unsaved edits.
+    /// world's in-memory ledger. This compatibility API derives the initial revision from the
+    /// supplied replay count; durable world saves should use
+    /// `restore_world_with_revision_if_absent` to preserve the exact monotonic cursor.
     pub fn restore_world_if_absent(
         &mut self,
         world_id: &str,
         entries: impl IntoIterator<Item = ([i64; 3], BlockStateKey)>,
     ) -> Result<(), String> {
+        let entries = entries.into_iter().collect::<Vec<_>>();
+        let legacy_revision = u64::try_from(entries.len())
+            .map_err(|_| "voxel edit restoration record count exceeds u64".to_owned())?;
+        self.restore_world_with_revision_if_absent(world_id, legacy_revision, entries)
+    }
+
+    /// Restores saved latest-value entries with their exact persisted monotonic edit cursor.
+    ///
+    /// The cursor may exceed the number of unique positions because repeated edits replace an
+    /// entry in-place while still advancing the world revision. The saved cursor must therefore
+    /// be at least the number of replayed records, but it is never recomputed from that count.
+    /// Existing in-memory state wins so switching worlds cannot overwrite unsaved edits.
+    pub fn restore_world_with_revision_if_absent(
+        &mut self,
+        world_id: &str,
+        persisted_revision: u64,
+        entries: impl IntoIterator<Item = ([i64; 3], BlockStateKey)>,
+    ) -> Result<(), String> {
         if world_id.trim().is_empty() {
             return Err("voxel edit restoration requires a non-empty world identity".to_owned());
         }
-        if self.by_world.contains_key(world_id) {
+        let entries = entries.into_iter().collect::<Vec<_>>();
+        let minimum_revision = u64::try_from(entries.len())
+            .map_err(|_| "voxel edit restoration record count exceeds u64".to_owned())?;
+        if persisted_revision < minimum_revision {
+            return Err(format!(
+                "persisted voxel edit revision {persisted_revision} is below its {minimum_revision} saved records"
+            ));
+        }
+        if self.by_world.contains_key(world_id) || self.world_revisions.contains_key(world_id) {
             return Ok(());
         }
 
@@ -111,11 +139,10 @@ impl VoxelEditLedger {
             )?;
         }
 
-        let world_revision = staged.revision_for_world(world_id);
         let world = staged.by_world.remove(world_id).unwrap_or_default();
         self.by_world.insert(world_id.to_owned(), world);
         self.world_revisions
-            .insert(world_id.to_owned(), world_revision);
+            .insert(world_id.to_owned(), persisted_revision);
         Ok(())
     }
 
@@ -526,6 +553,52 @@ mod tests {
             BlockStateKey::air()
         );
         assert!(ledger.entries_for_world("other-world").is_empty());
+    }
+
+    #[test]
+    fn restored_edit_cursor_preserves_overwrite_history_beyond_live_entry_count() {
+        let position = BlockPosition { x: -1, y: -17, z: 4 };
+        let saved = [(
+            [position.x, i64::from(position.y), position.z],
+            BlockStateKey::simple("minecraft:oak_planks").unwrap(),
+        )];
+        let mut ledger = VoxelEditLedger::default();
+        ledger
+            .restore_world_with_revision_if_absent("overworld", 7, saved)
+            .unwrap();
+
+        assert_eq!(ledger.edited_block_count("overworld"), 1);
+        assert_eq!(ledger.revision_for_world("overworld"), 7);
+        assert_eq!(
+            ledger.entries_for_world("overworld")[0].1,
+            BlockStateKey::simple("minecraft:oak_planks").unwrap()
+        );
+
+        let next = ledger
+            .record(
+                "overworld",
+                BlockPosition { x: 8, y: 9, z: 10 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(next, 8);
+        assert_eq!(ledger.revision_for_world("overworld"), 8);
+    }
+
+    #[test]
+    fn restored_edit_cursor_below_saved_record_count_fails_without_mutation() {
+        let entries = [
+            ([0, 0, 0], BlockStateKey::simple("minecraft:stone").unwrap()),
+            ([1, 0, 0], BlockStateKey::simple("minecraft:dirt").unwrap()),
+        ];
+        let mut ledger = VoxelEditLedger::default();
+        let error = ledger
+            .restore_world_with_revision_if_absent("overworld", 1, entries)
+            .unwrap_err();
+
+        assert!(error.contains("below its 2 saved records"));
+        assert_eq!(ledger.revision_for_world("overworld"), 0);
+        assert!(ledger.entries_for_world("overworld").is_empty());
     }
 
     #[test]
