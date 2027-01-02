@@ -49,6 +49,7 @@ pub use behavior_scheduler::{
     BlockBehaviorScheduledEvent, BlockBehaviorScheduler, MAX_BLOCK_BEHAVIOR_EVENTS_PER_STEP,
     MAX_BLOCK_BEHAVIOR_NEIGHBOR_CANDIDATES_PER_INGESTION, MAX_PENDING_BLOCK_BEHAVIOR_EVENTS,
     derive_neighbor_update_requests, derive_neighbor_update_requests_from_snapshots,
+    derive_sponge_placement_requests_from_snapshots,
 };
 pub use block::{
     BlockCapabilities, BlockFace, BlockInteractions, BlockModel, BlockModelSelection,
