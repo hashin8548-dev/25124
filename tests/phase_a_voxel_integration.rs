@@ -17,18 +17,8 @@ mod config {
 /// The persistence module is also compiled as a standalone integration-test crate. Include the
 /// production liquid data/runtime modules (not LiquidPlugin) so its checkpoint DTOs and validators
 /// use the exact same types as the binary without pulling in the application-only config plugin.
-pub(crate) mod liquid {
-    #[path = "../../src/liquid/block_fluid.rs"]
-    pub(crate) mod block_fluid;
-    #[path = "../../src/liquid/runtime.rs"]
-    pub(crate) mod runtime;
-    #[path = "../../src/liquid/wake.rs"]
-    pub(crate) mod wake;
-
-    pub(crate) use block_fluid::*;
-    pub(crate) use runtime::*;
-    pub(crate) use wake::*;
-}
+#[path = "liquid/mod.rs"]
+pub(crate) mod liquid;
 
 #[path = "../src/persistence/state.rs"]
 mod persistence_state;
