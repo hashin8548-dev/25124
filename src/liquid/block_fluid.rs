@@ -19,7 +19,7 @@ pub const MAX_FLUID_CELLS_PER_STEP: usize = 16_384;
 pub const MAX_FLUID_DONORS_PER_STEP: usize = 4_096;
 pub const MAX_FLUID_WRITES_PER_STEP: usize = 8_192;
 pub const MAX_FLUID_PROFILE_STATES: usize = 256;
-pub const FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 1;
+pub const FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 2;
 
 /// Exact canonical voxel epoch used to derive a fluid intent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,19 +182,40 @@ pub struct FluidPersistenceCheckpoint {
     pub tick: u64,
     #[serde(default)]
     pub donor_cursor: FluidDonorCursor,
+    /// None means the fixed-step frontier has never been initialized; Some(empty) means it
+    /// was initialized but currently contains no active donors. Positions are absolute XYZ.
+    #[serde(default)]
+    pub active_donor_frontier: Option<Vec<FluidPersistentPosition>>,
     pub cells: Vec<FluidPersistentCell>,
 }
 
 impl FluidPersistenceCheckpoint {
-    /// Capture only fluid-bearing cells in canonical absolute-position order.
+    /// Capture only fluid-bearing cells in canonical absolute-position order. The legacy
+    /// API leaves the runtime frontier uninitialized for sidecar-only callers.
     pub fn capture(snapshot: &FluidWorldSnapshot) -> Result<Self, String> {
         Self::capture_with_cursor(snapshot, FluidDonorCursor::default())
     }
 
-    /// Capture the same canonical sidecar together with the caller-owned round-robin donor
-    /// cursor, so a bounded work frontier can be resumed without restarting at its first cell.
+    /// Capture the canonical sidecar and round-robin cursor without asserting that the
+    /// fixed-step runtime frontier has been initialized.
     pub fn capture_with_cursor(
         snapshot: &FluidWorldSnapshot,
+        donor_cursor: FluidDonorCursor,
+    ) -> Result<Self, String> {
+        Self::capture_with_runtime_state(snapshot, None, donor_cursor)
+    }
+
+    /// Capture the exact runtime scheduling state beside the settled-fluid sidecar.
+    ///
+    /// None means no fixed-step frontier has ever been initialized. Some(empty) is an
+    /// initialized but currently empty frontier. Every listed donor must have a persisted
+    /// settled-fluid sidecar cell in this same snapshot. Input order is normalized to absolute
+    /// XYZ order; duplicate donors and frontiers larger than the bounded runtime limit fail.
+    /// The cursor is independent of current frontier membership: it may point at the last
+    /// donor from a prior tick that no longer remains active after a save.
+    pub fn capture_with_runtime_state(
+        snapshot: &FluidWorldSnapshot,
+        active_donor_frontier: Option<&[BlockPosition]>,
         donor_cursor: FluidDonorCursor,
     ) -> Result<Self, String> {
         let mut ordered = BTreeMap::<PositionKey, FluidPersistentCell>::new();
@@ -213,11 +234,40 @@ impl FluidPersistenceCheckpoint {
                 });
             }
         }
+
+        let active_donor_frontier = if let Some(frontier) = active_donor_frontier {
+            if frontier.len() > MAX_FLUID_CELLS_PER_STEP {
+                return Err(format!(
+                    "fluid persistence donor frontier has {} entries; limit is {MAX_FLUID_CELLS_PER_STEP}",
+                    frontier.len()
+                ));
+            }
+            let mut positions = frontier.iter().copied()
+                .map(FluidPersistentPosition::from)
+                .collect::<Vec<_>>();
+            positions.sort_unstable();
+            if positions.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err("fluid persistence donor frontier contains duplicate absolute positions".to_owned());
+            }
+            for position in &positions {
+                if !ordered.contains_key(&(position.x, position.y, position.z)) {
+                    return Err(format!(
+                        "active fluid donor {:?} is missing from the persisted fluid sidecar",
+                        BlockPosition::from(*position)
+                    ));
+                }
+            }
+            Some(positions)
+        } else {
+            None
+        };
+
         let checkpoint = Self {
             schema_version: FLUID_PERSISTENCE_SCHEMA_VERSION,
             token: snapshot.token.clone(),
             tick: snapshot.tick,
             donor_cursor,
+            active_donor_frontier,
             cells: ordered.into_values().collect(),
         };
         checkpoint.validate_structure()?;
@@ -237,15 +287,40 @@ impl FluidPersistenceCheckpoint {
             return Err("fluid persistence checkpoint has a non-canonical world ID".to_owned());
         }
         let mut previous = None;
+        let mut stored_positions = BTreeSet::new();
         for entry in &self.cells {
             let key = (entry.position.x, entry.position.y, entry.position.z);
             if previous.is_some_and(|prior| prior >= key) {
                 return Err("fluid persistence cells must be unique and sorted by absolute XYZ".to_owned());
             }
             previous = Some(key);
+            stored_positions.insert(entry.position);
             require_canonical_state(&entry.block_state, "fluid persistence block state")?;
             if entry.fluid.level == 0 {
                 return Err("persisted settled fluid level must be non-zero".to_owned());
+            }
+        }
+        if let Some(frontier) = &self.active_donor_frontier {
+            if frontier.len() > MAX_FLUID_CELLS_PER_STEP {
+                return Err(format!(
+                    "fluid persistence donor frontier has {} entries; limit is {MAX_FLUID_CELLS_PER_STEP}",
+                    frontier.len()
+                ));
+            }
+            let mut previous_frontier = None;
+            for position in frontier {
+                if previous_frontier.is_some_and(|prior| prior >= *position) {
+                    return Err(
+                        "fluid persistence donor frontier must be unique and sorted by absolute XYZ".to_owned()
+                    );
+                }
+                previous_frontier = Some(*position);
+                if !stored_positions.contains(position) {
+                    return Err(format!(
+                        "active fluid donor {:?} is missing from the persisted fluid sidecar",
+                        BlockPosition::from(*position)
+                    ));
+                }
             }
         }
         Ok(())
@@ -258,6 +333,25 @@ impl FluidPersistenceCheckpoint {
             return Err("fluid persistence checkpoint belongs to a stale voxel owner epoch".to_owned());
         }
         Ok(())
+    }
+
+    /// Restore the exact fixed-step scheduler state only against the same owner and ledger epoch.
+    ///
+    /// This validates the schema, frontier ordering/sidecar coverage and the complete owner
+    /// revision token before returning state to the coordinator. The caller remains responsible
+    /// for atomically persisting this checkpoint beside the canonical owner snapshot.
+    pub fn restore_runtime_state(
+        &self,
+        current: &FluidWorldEpochToken,
+    ) -> Result<FluidRuntimeCheckpointState, String> {
+        self.validate_current_epoch(current)?;
+        Ok(FluidRuntimeCheckpointState {
+            tick: self.tick,
+            active_donor_frontier: self.active_donor_frontier.as_ref().map(|positions| {
+                positions.iter().copied().map(BlockPosition::from).collect()
+            }),
+            donor_cursor: self.donor_cursor,
+        })
     }
 
     /// Ensure the sidecar covers every fluid-bearing cell resolved from one owner snapshot.
@@ -461,6 +555,14 @@ impl FluidStepPlan {
 #[serde(deny_unknown_fields)]
 pub struct FluidDonorCursor {
     pub last_processed_position: Option<FluidPersistentPosition>,
+}
+
+/// Restored state required to resume the dormant settled-fluid fixed-step scheduler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FluidRuntimeCheckpointState {
+    pub tick: u64,
+    pub active_donor_frontier: Option<Vec<BlockPosition>>,
+    pub donor_cursor: FluidDonorCursor,
 }
 
 #[derive(Clone, Debug)]
@@ -1555,6 +1657,126 @@ mod tests {
         let restored: FluidPersistenceCheckpoint = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored, checkpoint);
         assert_eq!(restored.donor_cursor, cursor);
+    }
+
+    #[test]
+    fn runtime_checkpoint_round_trips_frontier_cursor_tick_and_exact_epoch() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let first = fluid_sample(
+            pos(7, 3, -2),
+            SettledFluidCell { kind: FluidKind::Water, level: 4, source: false },
+            water.clone(),
+        );
+        let second = fluid_sample(
+            pos(-1, 8, 5),
+            SettledFluidCell { kind: FluidKind::Water, level: 8, source: true },
+            water,
+        );
+        let world = snapshot(vec![first, second]);
+        let frontier = [pos(7, 3, -2), pos(-1, 8, 5)];
+        let cursor = FluidDonorCursor {
+            last_processed_position: Some(pos(99, 4, -99).into()),
+        };
+
+        let checkpoint = FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&frontier), cursor,
+        ).unwrap();
+        assert_eq!(checkpoint.schema_version, 2);
+        assert_eq!(checkpoint.tick, world.tick);
+        assert_eq!(
+            checkpoint.active_donor_frontier,
+            Some(vec![pos(-1, 8, 5).into(), pos(7, 3, -2).into()])
+        );
+        assert_eq!(checkpoint.donor_cursor, cursor);
+
+        let encoded = serde_json::to_vec(&checkpoint).unwrap();
+        let equivalent = FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&[pos(-1, 8, 5), pos(7, 3, -2)]), cursor,
+        ).unwrap();
+        assert_eq!(encoded, serde_json::to_vec(&equivalent).unwrap());
+
+        let decoded: FluidPersistenceCheckpoint = serde_json::from_slice(&encoded).unwrap();
+        let restored = decoded.restore_runtime_state(&world.token).unwrap();
+        assert_eq!(restored.tick, world.tick);
+        assert_eq!(
+            restored.active_donor_frontier,
+            Some(vec![pos(-1, 8, 5), pos(7, 3, -2)])
+        );
+        assert_eq!(restored.donor_cursor, cursor);
+
+        let mut stale_owner = world.token.clone();
+        stale_owner.owner_epoch_sequence += 1;
+        assert!(decoded.restore_runtime_state(&stale_owner).is_err());
+        let mut stale_ledger = world.token.clone();
+        stale_ledger.fluid_ledger_revision += 1;
+        assert!(decoded.restore_runtime_state(&stale_ledger).is_err());
+    }
+
+    #[test]
+    fn runtime_checkpoint_distinguishes_uninitialized_from_initialized_empty_frontier() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let sample = fluid_sample(
+            pos(4, 7, -3),
+            SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            water,
+        );
+        let world = snapshot(vec![sample]);
+
+        let legacy = FluidPersistenceCheckpoint::capture(&world).unwrap();
+        assert_eq!(legacy.active_donor_frontier, None);
+        let initialized = FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&[]), FluidDonorCursor::default(),
+        ).unwrap();
+        assert_eq!(initialized.active_donor_frontier, Some(Vec::new()));
+
+        let legacy_round_trip: FluidPersistenceCheckpoint = serde_json::from_slice(
+            &serde_json::to_vec(&legacy).unwrap()
+        ).unwrap();
+        let initialized_round_trip: FluidPersistenceCheckpoint = serde_json::from_slice(
+            &serde_json::to_vec(&initialized).unwrap()
+        ).unwrap();
+        assert_eq!(legacy_round_trip.restore_runtime_state(&world.token).unwrap()
+            .active_donor_frontier, None);
+        assert_eq!(initialized_round_trip.restore_runtime_state(&world.token).unwrap()
+            .active_donor_frontier, Some(Vec::new()));
+    }
+
+    #[test]
+    fn runtime_checkpoint_rejects_duplicate_oversized_and_missing_sidecar_donors() {
+        let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
+        let sample = fluid_sample(
+            pos(0, 0, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 1, source: false },
+            water,
+        );
+        let world = snapshot(vec![sample]);
+
+        assert!(FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&[pos(0, 0, 0), pos(0, 0, 0)]), FluidDonorCursor::default(),
+        ).unwrap_err().contains("duplicate absolute positions"));
+        assert!(FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&[pos(99, 0, 99)]), FluidDonorCursor::default(),
+        ).unwrap_err().contains("missing from the persisted fluid sidecar"));
+
+        let oversized = (0..=MAX_FLUID_CELLS_PER_STEP)
+            .map(|x| pos(x as i64, 0, 0))
+            .collect::<Vec<_>>();
+        assert!(FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&oversized), FluidDonorCursor::default(),
+        ).unwrap_err().contains("limit"));
+
+        let valid = FluidPersistenceCheckpoint::capture_with_runtime_state(
+            &world, Some(&[pos(0, 0, 0)]), FluidDonorCursor::default(),
+        ).unwrap();
+        let mut invalid_order = valid.clone();
+        invalid_order.active_donor_frontier = Some(vec![pos(1, 0, 0).into(), pos(0, 0, 0).into()]);
+        assert!(invalid_order.validate_structure().unwrap_err().contains("unique and sorted"));
+        let mut duplicate = valid.clone();
+        duplicate.active_donor_frontier = Some(vec![pos(0, 0, 0).into(), pos(0, 0, 0).into()]);
+        assert!(duplicate.validate_structure().unwrap_err().contains("unique and sorted"));
+        let mut unsupported = valid;
+        unsupported.schema_version = 1;
+        assert!(unsupported.validate_structure().unwrap_err().contains("unsupported fluid persistence schema"));
     }
 
     fn owner_fluid_fixture(
