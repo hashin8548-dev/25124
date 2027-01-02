@@ -69,14 +69,8 @@ fn run() -> Result<()> {
     let mut voxel_edit_ledger = VoxelEditLedger::default();
     let mut voxel_fluid_ledger = VoxelFluidLedger::default();
     if !start_in_library {
-        voxel_edit_ledger
-            .restore_world_if_absent(
-                &world_state.world_id,
-                world_state
-                    .voxel_edits
-                    .iter()
-                    .map(|edit| (edit.position, edit.state.clone())),
-            )
+        world_state
+            .restore_voxel_edit_ledger(&mut voxel_edit_ledger)
             .map_err(Error::msg)?;
         world_state
             .restore_voxel_fluid_ledger(&mut voxel_fluid_ledger)
