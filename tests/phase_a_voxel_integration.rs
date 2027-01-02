@@ -14,6 +14,25 @@ mod config {
     pub(crate) use crate::config_schema as schema;
 }
 
+/// The persistence module is also compiled as a standalone integration-test crate. Include the
+/// production liquid data/runtime modules (not LiquidPlugin) so its checkpoint DTOs and validators
+/// use the exact same types as the binary without pulling in the application-only config plugin.
+pub(crate) mod liquid {
+    pub(crate) mod block_fluid {
+        include!("../src/liquid/block_fluid.rs");
+    }
+    pub(crate) mod runtime {
+        include!("../src/liquid/runtime.rs");
+    }
+    pub(crate) mod wake {
+        include!("../src/liquid/wake.rs");
+    }
+
+    pub(crate) use block_fluid::*;
+    pub(crate) use runtime::*;
+    pub(crate) use wake::*;
+}
+
 #[path = "../src/persistence/state.rs"]
 mod persistence_state;
 #[path = "../src/voxel/mod.rs"]
