@@ -1171,6 +1171,7 @@ mod tests {
             chunk_revision: None,
             event_feed_sequence: sequence,
             edit_ledger_revision: None,
+            fluid_ledger_revision: None,
             edited_position: None,
             previous_state: None,
             edited_state: None,
