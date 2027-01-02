@@ -213,6 +213,7 @@ function addStateProperty(f, index, name, propertyType, allowedValues, defaultVa
       defaults_status: "decoded",
     };
   }
+  entry.canonical_state.default_properties ??= {};
   const propertyIndex = Object.keys(entry.canonical_state.properties).length;
   entry.canonical_state.properties[name] = {
     type: propertyType,
