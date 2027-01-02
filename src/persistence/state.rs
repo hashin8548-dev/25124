@@ -9,9 +9,17 @@ use anyhow::{Context, Result, anyhow, ensure};
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
-use crate::voxel::{
-    BlockPosition, BlockStateKey, VoxelEditLedger, VoxelFluidLedger, VoxelFluidRecord,
-    VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
+use crate::{
+    liquid::{
+        FluidDonorCursor, FluidOwnerEventWakeFrontier, FluidOwnerIdentity,
+        FluidPersistentPosition, FluidWorldEpochToken, MAX_FLUID_CELLS_PER_STEP,
+        MAX_FLUID_WAKE_CANDIDATES,
+    },
+    voxel::{
+        BlockPosition, BlockStateKey, VoxelEditLedger, VoxelFluidLedger, VoxelFluidRecord,
+        VoxelWorldEpoch, SOURCE_CHUNK_EDGE, SOURCE_CHUNKS_PER_TERRAIN_REGION,
+        VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
+    },
 };
 
 pub const CURRENT_WORLD_STATE_FORMAT_VERSION: u32 = 9;
@@ -19,6 +27,12 @@ pub const LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 1;
 pub const CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 2;
 pub const CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION: u32 = 2;
 pub const CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION: u32 = 1;
+pub const LEGACY_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION: u32 = 0;
+pub const CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+
+fn default_fluid_runtime_checkpoint_schema_version() -> u32 {
+    LEGACY_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION
+}
 
 fn default_voxel_edit_overlay_schema_version() -> u32 {
     LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
@@ -91,6 +105,12 @@ pub struct WorldStateFile {
     /// Absolute XYZ records pinned to canonical block states, independent of streaming residency.
     #[serde(default)]
     pub settled_fluids: Vec<PersistedVoxelFluidCell>,
+    /// Independently versioned owner-local fixed-step scheduling checkpoint contract.
+    /// Missing legacy fields migrate to schema v1 with no initialized frontier or fabricated donors.
+    #[serde(default = "default_fluid_runtime_checkpoint_schema_version")]
+    pub fluid_runtime_checkpoint_schema_version: u32,
+    #[serde(default)]
+    pub fluid_runtime_checkpoints: Vec<PersistedFluidRuntimeCheckpoint>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -123,6 +143,177 @@ pub struct PersistedVoxelFluidCell {
     /// Absolute block coordinate [X, Y, Z]; Y is range-checked against the runtime i32 domain.
     pub position: [i64; 3],
     pub record: VoxelFluidRecord,
+}
+
+/// One owner-local settled-fluid scheduling checkpoint. The sidecar remains separately
+/// persisted in WorldStateFile::settled_fluids; this DTO stores only the event queue,
+/// explicit active-donor frontier, fairness cursor and monotonic fixed tick.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedFluidRuntimeCheckpoint {
+    pub owner_identity: FluidOwnerIdentity,
+    pub dimension_min_y: i32,
+    pub dimension_max_y_exclusive: i32,
+    pub token: FluidWorldEpochToken,
+    pub tick: u64,
+    pub donor_cursor: FluidDonorCursor,
+    /// None is not initialized; Some(empty) is initialized and currently idle.
+    pub active_donor_frontier: Option<Vec<FluidPersistentPosition>>,
+    pub owner_event_wake_frontier: FluidOwnerEventWakeFrontier,
+}
+
+impl PersistedFluidRuntimeCheckpoint {
+    fn owner_bounds(&self) -> Result<(i64, i64, i64, i64), String> {
+        self.owner_identity.validate()?;
+        if self.dimension_min_y >= self.dimension_max_y_exclusive {
+            return Err("fluid runtime checkpoint has empty vertical dimension bounds".to_owned());
+        }
+        let region_chunks = i64::try_from(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+            .map_err(|_| "terrain source-region width does not fit i64".to_owned())?;
+        let width = region_chunks
+            .checked_mul(SOURCE_CHUNK_EDGE)
+            .ok_or_else(|| "fluid runtime owner width overflowed".to_owned())?;
+        let min_x = self.owner_identity.source_chunk_origin[0]
+            .checked_mul(SOURCE_CHUNK_EDGE)
+            .ok_or_else(|| "fluid runtime owner minimum X coordinate overflowed".to_owned())?;
+        let min_z = self.owner_identity.source_chunk_origin[1]
+            .checked_mul(SOURCE_CHUNK_EDGE)
+            .ok_or_else(|| "fluid runtime owner minimum Z coordinate overflowed".to_owned())?;
+        let max_x = min_x.checked_add(width)
+            .ok_or_else(|| "fluid runtime owner maximum X coordinate overflowed".to_owned())?;
+        let max_z = min_z.checked_add(width)
+            .ok_or_else(|| "fluid runtime owner maximum Z coordinate overflowed".to_owned())?;
+        Ok((min_x, max_x, min_z, max_z))
+    }
+
+    fn validate_position(
+        &self,
+        position: FluidPersistentPosition,
+        require_dimension: bool,
+        label: &str,
+    ) -> Result<(), String> {
+        let (min_x, max_x, min_z, max_z) = self.owner_bounds()?;
+        if position.x < min_x || position.x >= max_x
+            || position.z < min_z || position.z >= max_z
+        {
+            return Err(format!(
+                "{label} position {:?} is outside stable owner region {:?}",
+                BlockPosition::from(position),
+                self.owner_identity.source_chunk_origin
+            ));
+        }
+        if require_dimension
+            && (position.y < self.dimension_min_y || position.y >= self.dimension_max_y_exclusive)
+        {
+            return Err(format!(
+                "{label} position {:?} is outside vertical dimension [{}, {})",
+                BlockPosition::from(position),
+                self.dimension_min_y,
+                self.dimension_max_y_exclusive
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_structure(
+        &self,
+        world_id: &str,
+        settled_positions: &BTreeSet<[i64; 3]>,
+    ) -> Result<(), String> {
+        self.owner_identity.validate()?;
+        if self.owner_identity.world_id != world_id
+            || self.token.world_id != self.owner_identity.world_id
+        {
+            return Err("fluid runtime checkpoint world or stable owner identity does not match its save".to_owned());
+        }
+        if self.dimension_min_y >= self.dimension_max_y_exclusive {
+            return Err("fluid runtime checkpoint has empty vertical dimension bounds".to_owned());
+        }
+        if self.token.owner_epoch_sequence < self.owner_event_wake_frontier.event_cursor
+            || self.owner_event_wake_frontier.pending_event_sequence
+                .is_some_and(|sequence| sequence > self.token.owner_epoch_sequence)
+        {
+            return Err("fluid runtime checkpoint wake cursor is newer than its captured owner epoch".to_owned());
+        }
+        if self.owner_event_wake_frontier.owner_identity != self.owner_identity {
+            return Err("fluid runtime checkpoint wake queue belongs to a different stable owner identity".to_owned());
+        }
+        self.owner_event_wake_frontier.validate_structure()?;
+        if self.owner_event_wake_frontier.schema_version != crate::liquid::FLUID_OWNER_WAKE_SCHEMA_VERSION {
+            return Err("fluid runtime checkpoint contains an unsupported owner-event wake schema".to_owned());
+        }
+        self.owner_bounds()?;
+
+        if self.active_donor_frontier.is_none()
+            && (self.tick != 0 || self.donor_cursor.last_processed_position.is_some())
+        {
+            return Err("uninitialized fluid donor frontier cannot carry a non-zero tick or fair cursor".to_owned());
+        }
+        if let Some(frontier) = &self.active_donor_frontier {
+            if frontier.len() > MAX_FLUID_CELLS_PER_STEP {
+                return Err(format!(
+                    "fluid runtime active-donor frontier has {} positions; limit is {MAX_FLUID_CELLS_PER_STEP}",
+                    frontier.len()
+                ));
+            }
+            let mut previous = None;
+            for position in frontier {
+                self.validate_position(*position, true, "active donor")?;
+                let key = (position.x, position.y, position.z);
+                if previous.is_some_and(|prior| prior >= key) {
+                    return Err("fluid runtime active-donor frontier must be unique and sorted by absolute XYZ".to_owned());
+                }
+                previous = Some(key);
+                if !settled_positions.contains(&[position.x, i64::from(position.y), position.z]) {
+                    return Err(format!(
+                        "active fluid donor {:?} is missing from the persisted settled-fluid sidecar",
+                        BlockPosition::from(*position)
+                    ));
+                }
+            }
+        }
+        if let Some(position) = self.donor_cursor.last_processed_position {
+            self.validate_position(position, true, "fair cursor")?;
+        }
+
+        if self.owner_event_wake_frontier.pending_wakes.len() > MAX_FLUID_WAKE_CANDIDATES {
+            return Err("fluid runtime owner-event wake frontier exceeds its candidate capacity".to_owned());
+        }
+        for candidate in &self.owner_event_wake_frontier.pending_wakes {
+            // C112's donor-above stencil may reach one cell above the dimension's upper edge.
+            // Keep that bounded i32 wake candidate; promotion resolves it without assuming Air.
+            self.validate_position(candidate.position, false, "owner-event wake")?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_epoch(&self, epoch: &VoxelWorldEpoch) -> Result<(), String> {
+        let identity = FluidOwnerIdentity::from_epoch(epoch)?;
+        if identity != self.owner_identity {
+            return Err("fluid runtime checkpoint belongs to a different stable owner identity".to_owned());
+        }
+        if self.dimension_min_y != epoch.region().dimension_bounds.min_y
+            || self.dimension_max_y_exclusive != epoch.region().dimension_bounds.max_y_exclusive
+        {
+            return Err("fluid runtime checkpoint dimension bounds differ from the current stable owner".to_owned());
+        }
+        if self.token.world_id != epoch.world_id()
+            || epoch.world_revision() < self.token.world_revision
+            || epoch.owner_epoch_sequence() < self.token.owner_epoch_sequence
+            || epoch.shape_table_revision() < self.token.shape_table_revision
+            || epoch.event_feed_sequence() < self.token.event_feed_sequence
+            || epoch.edit_ledger_revision() < self.token.edit_ledger_revision
+            || epoch.fluid_ledger_revision() < self.token.fluid_ledger_revision
+        {
+            return Err("fluid runtime checkpoint belongs to a regressed voxel owner epoch or ledger revision; explicit validated initialization is required".to_owned());
+        }
+        self.owner_event_wake_frontier.validate_for_epoch(epoch)?;
+        // The checkpoint's event cursor must still be representable by this exact owner's
+        // bounded history. This rejects a stable-identity match after streaming reconstruction
+        // when the previous event range is no longer available.
+        epoch.events_after(self.owner_event_wake_frontier.event_cursor)?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -180,6 +371,8 @@ impl WorldStateFile {
             voxel_fluid_ledger_schema_version: CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
             voxel_fluid_ledger_revision: 0,
             settled_fluids: Vec::new(),
+            fluid_runtime_checkpoint_schema_version: CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION,
+            fluid_runtime_checkpoints: Vec::new(),
         }
     }
 
@@ -400,7 +593,85 @@ impl WorldStateFile {
         Ok(())
     }
 
+    /// Validate the independently versioned scheduler checkpoint set before publication.
+    /// Existing owner records cannot be silently dropped, rebound or moved backwards in time.
+    pub fn validate_fluid_runtime_checkpoints(&self) -> Result<(), String> {
+        if self.fluid_runtime_checkpoint_schema_version != CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported fluid runtime checkpoint schema {}; expected {}",
+                self.fluid_runtime_checkpoint_schema_version,
+                CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION
+            ));
+        }
+        let settled_positions = self.settled_fluids.iter()
+            .map(|cell| cell.position)
+            .collect::<BTreeSet<_>>();
+        if settled_positions.len() != self.settled_fluids.len() {
+            return Err("fluid runtime checkpoint validation found duplicate settled-fluid positions".to_owned());
+        }
+        let mut previous_key = None;
+        for checkpoint in &self.fluid_runtime_checkpoints {
+            let key = (
+                checkpoint.owner_identity.world_id.clone(),
+                checkpoint.owner_identity.terrain_coord,
+            );
+            if previous_key.is_some_and(|prior| prior >= key) {
+                return Err("fluid runtime checkpoints must be unique and sorted by stable world/terrain owner".to_owned());
+            }
+            previous_key = Some(key);
+            checkpoint.validate_structure(&self.world_id, &settled_positions)?;
+        }
+        Ok(())
+    }
+
+    /// Require every previously published owner checkpoint to remain present, identity-stable
+    /// and monotonic. This protects streamed-out owners and prevents stale save snapshots from
+    /// overwriting a newer runtime frontier.
+    pub fn validate_fluid_runtime_checkpoint_updates_from(
+        &self,
+        previous: &WorldStateFile,
+    ) -> Result<(), String> {
+        self.validate_fluid_runtime_checkpoints()?;
+        previous.validate_fluid_runtime_checkpoints()?;
+        for old in &previous.fluid_runtime_checkpoints {
+            let key = (&old.owner_identity.world_id, old.owner_identity.terrain_coord);
+            let Some(next) = self.fluid_runtime_checkpoints.iter().find(|candidate| {
+                candidate.owner_identity.world_id == *key.0
+                    && candidate.owner_identity.terrain_coord == key.1
+            }) else {
+                return Err(format!(
+                    "fluid runtime checkpoint for owner {:?} was dropped from the replacement save",
+                    old.owner_identity
+                ));
+            };
+            if next.owner_identity != old.owner_identity
+                || next.dimension_min_y != old.dimension_min_y
+                || next.dimension_max_y_exclusive != old.dimension_max_y_exclusive
+            {
+                return Err("fluid runtime checkpoint stable owner identity or dimension changed; explicit validated initialization is required".to_owned());
+            }
+            let old_token = &old.token;
+            let next_token = &next.token;
+            if next_token.world_revision < old_token.world_revision
+                || next_token.owner_epoch_sequence < old_token.owner_epoch_sequence
+                || next_token.shape_table_revision < old_token.shape_table_revision
+                || next_token.event_feed_sequence < old_token.event_feed_sequence
+                || next_token.edit_ledger_revision < old_token.edit_ledger_revision
+                || next_token.fluid_ledger_revision < old_token.fluid_ledger_revision
+                || next.tick < old.tick
+                || next.owner_event_wake_frontier.event_cursor
+                    < old.owner_event_wake_frontier.event_cursor
+                || (old.active_donor_frontier.is_some()
+                    && next.active_donor_frontier.is_none())
+            {
+                return Err("fluid runtime checkpoint owner epoch, ledger revision, event cursor, initialized frontier or fixed tick regressed".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     pub fn write_atomic(&self, path: &Path) -> Result<()> {
+        self.validate_fluid_runtime_checkpoints().map_err(anyhow::Error::msg)?;
         let contents = serde_json::to_vec_pretty(self)?;
         atomic_replace(path, &contents, &self.world_id)
     }
@@ -464,6 +735,21 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         state.voxel_fluid_ledger_schema_version,
         path.display(),
         CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION
+    );
+    if state.fluid_runtime_checkpoint_schema_version == LEGACY_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION {
+        ensure!(
+            state.fluid_runtime_checkpoints.is_empty(),
+            "legacy fluid runtime checkpoint schema cannot contain runtime frontier records"
+        );
+        state.fluid_runtime_checkpoint_schema_version = CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION;
+        // No donor frontier is synthesized during legacy migration.
+    }
+    ensure!(
+        state.fluid_runtime_checkpoint_schema_version == CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION,
+        "unsupported fluid runtime checkpoint schema version {} in '{}' (supported: {})",
+        state.fluid_runtime_checkpoint_schema_version,
+        path.display(),
+        CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION
     );
     ensure!(
         state.voxel_fluid_ledger_revision >= state.settled_fluids.len() as u64,
@@ -670,6 +956,7 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         })?;
     }
 
+    state.validate_fluid_runtime_checkpoints().map_err(anyhow::Error::msg)?;
     Ok(Some(state))
 }
 
@@ -908,16 +1195,24 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
+        CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION,
         CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
         CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION, CURRENT_WORLD_STATE_FORMAT_VERSION,
-        LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
-        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
+        LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
+        PersistedFluidRuntimeCheckpoint, PersistedTerrainExcavation,
         PersistedVoxelBlockEdit, PersistedVoxelFluidCell, ReplaceStage, WorldStateFile,
         atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
-    use crate::voxel::{
-        BlockPosition, BlockStateKey, FluidKind, NamespacedId, VoxelEditLedger,
-        VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelInventory,
+    use crate::{
+        liquid::{
+            FLUID_OWNER_WAKE_SCHEMA_VERSION, FluidDonorCursor, FluidOwnerEventWakeFrontier,
+            FluidOwnerIdentity, FluidPersistentPosition, FluidWakeCandidate, FluidWorldEpochToken,
+            MAX_FLUID_WAKE_CANDIDATES,
+        },
+        voxel::{
+            BlockPosition, BlockStateKey, FluidKind, NamespacedId, VoxelEditLedger,
+            VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelInventory,
+        },
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -943,6 +1238,57 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(candidate);
         }
+    }
+
+    fn sample_runtime_checkpoint() -> PersistedFluidRuntimeCheckpoint {
+        let owner_identity = FluidOwnerIdentity {
+            world_id: "test-world".to_owned(),
+            terrain_coord: [0, 0],
+            source_chunk_origin: [0, 0],
+        };
+        PersistedFluidRuntimeCheckpoint {
+            owner_identity: owner_identity.clone(),
+            dimension_min_y: -64,
+            dimension_max_y_exclusive: 320,
+            token: FluidWorldEpochToken {
+                world_id: "test-world".to_owned(),
+                world_revision: 1,
+                owner_epoch_sequence: 0,
+                shape_table_revision: 1,
+                event_feed_sequence: 0,
+                edit_ledger_revision: 0,
+                fluid_ledger_revision: 1,
+            },
+            tick: 7,
+            donor_cursor: FluidDonorCursor {
+                last_processed_position: Some(FluidPersistentPosition { x: 0, y: 0, z: 0 }),
+            },
+            active_donor_frontier: Some(vec![FluidPersistentPosition { x: 0, y: 0, z: 0 }]),
+            owner_event_wake_frontier: FluidOwnerEventWakeFrontier {
+                schema_version: FLUID_OWNER_WAKE_SCHEMA_VERSION,
+                owner_identity,
+                event_cursor: 0,
+                pending_event_sequence: None,
+                pending_cell_offset: 0,
+                pending_wakes: Vec::new(),
+            },
+        }
+    }
+
+    fn add_checkpoint_sidecar(state: &mut WorldStateFile) {
+        state.voxel_fluid_ledger_revision = 1;
+        state.settled_fluids = vec![PersistedVoxelFluidCell {
+            position: [0, 0, 0],
+            record: VoxelFluidRecord {
+                block_state: BlockStateKey::simple("minecraft:water").unwrap(),
+                value: VoxelFluidValue {
+                    kind: FluidKind::Water,
+                    level: 1,
+                    source: false,
+                },
+            },
+        }];
+        state.fluid_runtime_checkpoints = vec![sample_runtime_checkpoint()];
     }
 
     fn sample_state() -> WorldStateFile {
@@ -1761,6 +2107,172 @@ mod tests {
         assert_eq!(ledger.revision_for_world("test-world"), 9);
         assert_eq!(ledger.record_count("test-world"), 2);
         assert_eq!(ledger.entries_for_world("test-world")[0].0, BlockPosition { x: -128, y: -64, z: 127 });
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn fluid_runtime_checkpoint_round_trips_queue_frontier_cursor_and_tick_atomically() {
+        let path = unique_save_path("fluid-runtime-checkpoint-round-trip");
+        let mut state = sample_state();
+        add_checkpoint_sidecar(&mut state);
+        state.write_atomic(&path).expect("valid runtime checkpoint should save");
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("runtime checkpoint should reload");
+        assert_eq!(
+            loaded.fluid_runtime_checkpoint_schema_version,
+            CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION
+        );
+        assert_eq!(loaded.fluid_runtime_checkpoints, state.fluid_runtime_checkpoints);
+        let checkpoint = &loaded.fluid_runtime_checkpoints[0];
+        assert_eq!(checkpoint.tick, 7);
+        assert_eq!(checkpoint.active_donor_frontier.as_ref().unwrap().len(), 1);
+        assert_eq!(checkpoint.donor_cursor.last_processed_position, Some(FluidPersistentPosition { x: 0, y: 0, z: 0 }));
+        assert_eq!(checkpoint.owner_event_wake_frontier.event_cursor, 0);
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn fluid_runtime_checkpoint_set_rejects_duplicate_owner_records() {
+        let mut state = sample_state();
+        add_checkpoint_sidecar(&mut state);
+        let duplicate = state.fluid_runtime_checkpoints[0].clone();
+        state.fluid_runtime_checkpoints.push(duplicate);
+        assert!(state.validate_fluid_runtime_checkpoints().unwrap_err().contains("unique and sorted"));
+    }
+
+    #[test]
+    fn unsupported_fluid_runtime_checkpoint_schema_fails_closed() {
+        let mut state = sample_state();
+        state.fluid_runtime_checkpoint_schema_version =
+            CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION + 1;
+        assert!(state.write_atomic(&unique_save_path("unsupported-fluid-runtime-schema"))
+            .unwrap_err().to_string().contains("unsupported fluid runtime checkpoint schema"));
+    }
+
+    #[test]
+    fn legacy_save_migrates_runtime_schema_with_no_fabricated_frontier() {
+        let path = unique_save_path("fluid-runtime-checkpoint-legacy");
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("fluid_runtime_checkpoint_schema_version");
+        object.remove("fluid_runtime_checkpoints");
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("legacy save should migrate to an empty checkpoint contract");
+        assert_eq!(
+            loaded.fluid_runtime_checkpoint_schema_version,
+            CURRENT_FLUID_RUNTIME_CHECKPOINT_SCHEMA_VERSION
+        );
+        assert!(loaded.fluid_runtime_checkpoints.is_empty());
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn fluid_runtime_checkpoint_rejects_wrong_owner_and_stale_or_regressing_epochs() {
+        let mut state = sample_state();
+        add_checkpoint_sidecar(&mut state);
+        state.fluid_runtime_checkpoints[0].owner_identity.world_id = "other-world".to_owned();
+        state.fluid_runtime_checkpoints[0].owner_event_wake_frontier.owner_identity.world_id = "other-world".to_owned();
+        assert!(state.validate_fluid_runtime_checkpoints().unwrap_err().contains("does not match its save"));
+
+        let mut previous = sample_state();
+        add_checkpoint_sidecar(&mut previous);
+        let mut next = previous.clone();
+        next.fluid_runtime_checkpoints[0].token.owner_epoch_sequence = 1;
+        next.fluid_runtime_checkpoints[0].token.event_feed_sequence = 1;
+        next.fluid_runtime_checkpoints[0].tick = 8;
+        next.fluid_runtime_checkpoints[0].owner_event_wake_frontier.event_cursor = 1;
+        next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap();
+
+        next.fluid_runtime_checkpoints[0].token.world_revision = 0;
+        assert!(next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap_err().contains("regressed"));
+    }
+
+    #[test]
+    fn fluid_runtime_checkpoint_rejects_duplicate_and_out_of_owner_frontier_positions() {
+        let mut state = sample_state();
+        add_checkpoint_sidecar(&mut state);
+        state.fluid_runtime_checkpoints[0].active_donor_frontier = Some(vec![
+            FluidPersistentPosition { x: 0, y: 0, z: 0 },
+            FluidPersistentPosition { x: 0, y: 0, z: 0 },
+        ]);
+        assert!(state.validate_fluid_runtime_checkpoints().unwrap_err().contains("unique and sorted"));
+
+        state.fluid_runtime_checkpoints[0].active_donor_frontier = Some(vec![
+            FluidPersistentPosition { x: 128, y: 0, z: 0 },
+        ]);
+        state.settled_fluids[0].position = [128, 0, 0];
+        assert!(state.validate_fluid_runtime_checkpoints().unwrap_err().contains("outside stable owner region"));
+
+        state.fluid_runtime_checkpoints[0].active_donor_frontier = Some(vec![
+            FluidPersistentPosition { x: 0, y: 320, z: 0 },
+        ]);
+        state.settled_fluids[0].position = [0, 320, 0];
+        assert!(state.validate_fluid_runtime_checkpoints().unwrap_err().contains("outside vertical dimension"));
+    }
+
+    #[test]
+    fn fluid_runtime_checkpoint_rejects_identity_rebind_and_wake_frontier_overflow() {
+        let mut previous = sample_state();
+        add_checkpoint_sidecar(&mut previous);
+        let mut next = previous.clone();
+        next.fluid_runtime_checkpoints[0].owner_identity.source_chunk_origin = [8, 0];
+        next.fluid_runtime_checkpoints[0].owner_event_wake_frontier.owner_identity.source_chunk_origin = [8, 0];
+        next.fluid_runtime_checkpoints[0].active_donor_frontier = Some(vec![
+            FluidPersistentPosition { x: 128, y: 0, z: 0 },
+        ]);
+        next.fluid_runtime_checkpoints[0].donor_cursor.last_processed_position =
+            Some(FluidPersistentPosition { x: 128, y: 0, z: 0 });
+        next.settled_fluids[0].position = [128, 0, 0];
+        next.fluid_runtime_checkpoints[0].token.owner_epoch_sequence = 1;
+        next.fluid_runtime_checkpoints[0].owner_event_wake_frontier.event_cursor = 1;
+        assert!(next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap_err().contains("identity or dimension changed"));
+
+        let mut overflow = sample_state();
+        add_checkpoint_sidecar(&mut overflow);
+        let mut checkpoint = sample_runtime_checkpoint();
+        checkpoint.token.owner_epoch_sequence = 1;
+        checkpoint.token.event_feed_sequence = 1;
+        let mut wake = checkpoint.owner_event_wake_frontier.clone();
+        wake.event_cursor = 1;
+        for index in 0..=MAX_FLUID_WAKE_CANDIDATES {
+            let y = -64 + (index / 128) as i32;
+            let z = (index % 128) as i64;
+            wake.pending_wakes.push(FluidWakeCandidate {
+                position: FluidPersistentPosition { x: 0, y, z },
+                first_event_sequence: 1,
+                last_event_sequence: 1,
+            });
+        }
+        overflow.fluid_runtime_checkpoints = vec![PersistedFluidRuntimeCheckpoint {
+            owner_event_wake_frontier: wake,
+            ..checkpoint
+        }];
+        assert!(overflow.validate_fluid_runtime_checkpoints().unwrap_err().contains("exceeds its candidate capacity"));
+    }
+
+    #[test]
+    fn interrupted_save_recovers_a_whole_fluid_runtime_checkpoint_generation() {
+        let path = unique_save_path("fluid-runtime-checkpoint-interrupted");
+        let mut initial = sample_state();
+        add_checkpoint_sidecar(&mut initial);
+        initial.write_atomic(&path).expect("initial checkpoint save should succeed");
+
+        let mut replacement = initial.clone();
+        replacement.fluid_runtime_checkpoints[0].tick = 8;
+        replacement.fluid_runtime_checkpoints[0].token.owner_epoch_sequence = 1;
+        replacement.fluid_runtime_checkpoints[0].token.event_feed_sequence = 1;
+        replacement.fluid_runtime_checkpoints[0].owner_event_wake_frontier.event_cursor = 1;
+        interrupt_write_at(&path, &replacement, ReplaceStage::PrimaryRemoved);
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world")
+            .expect("a whole prior or replacement checkpoint must recover");
+        assert!(loaded.fluid_runtime_checkpoints[0].tick == 7 || loaded.fluid_runtime_checkpoints[0].tick == 8);
+        assert_eq!(
+            loaded.fluid_runtime_checkpoints[0].owner_event_wake_frontier.event_cursor,
+            loaded.fluid_runtime_checkpoints[0].token.owner_epoch_sequence
+        );
+        assert_eq!(loaded.settled_fluids, initial.settled_fluids);
         cleanup_save_files(&path);
     }
 
