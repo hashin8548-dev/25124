@@ -398,14 +398,31 @@ impl FluidPersistenceCheckpoint {
         current: &FluidWorldEpochToken,
     ) -> Result<FluidRuntimeCheckpointState, String> {
         self.validate_current_epoch(current)?;
-        Ok(FluidRuntimeCheckpointState {
+        if self.owner_event_wake_frontier.is_some() {
+            return Err("restoring an owner-event wake frontier requires stable owner-epoch validation".to_owned());
+        }
+        Ok(self.restored_runtime_state())
+    }
+
+    /// Restore scheduler state only after both transient epoch tokens and stable owner identity
+    /// have been checked against the current immutable owner epoch.
+    pub fn restore_runtime_state_for_owner_epoch(
+        &self,
+        epoch: &VoxelWorldEpoch,
+    ) -> Result<FluidRuntimeCheckpointState, String> {
+        self.validate_for_owner_epoch(epoch)?;
+        Ok(self.restored_runtime_state())
+    }
+
+    fn restored_runtime_state(&self) -> FluidRuntimeCheckpointState {
+        FluidRuntimeCheckpointState {
             tick: self.tick,
             active_donor_frontier: self.active_donor_frontier.as_ref().map(|positions| {
                 positions.iter().copied().map(BlockPosition::from).collect()
             }),
             donor_cursor: self.donor_cursor,
             owner_event_wake_frontier: self.owner_event_wake_frontier.clone(),
-        })
+        }
     }
 
     /// Ensure the sidecar covers every fluid-bearing cell resolved from one owner snapshot.
@@ -2928,12 +2945,56 @@ mod tests {
         let restored: FluidPersistenceCheckpoint = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored, checkpoint);
         restored.validate_for_owner_epoch(&epoch).unwrap();
+        assert!(restored.restore_runtime_state(&restored.token).is_err());
+        assert_eq!(
+            restored.restore_runtime_state_for_owner_epoch(&epoch).unwrap().owner_event_wake_frontier,
+            restored.owner_event_wake_frontier
+        );
 
         let mut wrong_owner = restored;
         wrong_owner.owner_event_wake_frontier.as_mut().unwrap()
             .owner_identity.terrain_coord[0] += 1;
         assert!(wrong_owner.validate_structure().is_ok());
         assert!(wrong_owner.validate_for_owner_epoch(&epoch).is_err());
+    }
+
+
+    #[test]
+    fn owner_event_wake_intake_processes_event_budget_without_skipping_cursor_ranges() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+
+        let mut fixture = runtime_fixture(Vec::new(), Vec::new());
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&fixture.owner.read_epoch().unwrap()).unwrap();
+        for ordinal in 1..=3_i64 {
+            fixture.owner.publish_rebase(pos(ordinal, 0, 0)).unwrap();
+        }
+        let first = wakes.ingest_owner_events(&fixture.owner, 1).unwrap();
+        assert_eq!(first.completed_events, 1);
+        assert_eq!(first.event_cursor, 1);
+        assert!(first.has_more_events);
+        let second = wakes.ingest_owner_events(&fixture.owner, 1).unwrap();
+        assert_eq!(second.completed_events, 1);
+        assert_eq!(second.event_cursor, 2);
+        assert!(second.has_more_events);
+        let third = wakes.ingest_owner_events(&fixture.owner, 1).unwrap();
+        assert_eq!(third.completed_events, 1);
+        assert_eq!(third.event_cursor, 3);
+        assert!(!third.has_more_events);
+    }
+
+    #[test]
+    fn owner_event_wake_history_eviction_rejects_without_consuming_cursor() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+
+        let mut fixture = runtime_fixture(Vec::new(), Vec::new());
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&fixture.owner.read_epoch().unwrap()).unwrap();
+        for ordinal in 1..=crate::voxel::VOXEL_OWNER_EPOCH_EVENT_HISTORY_LIMIT as i64 + 1 {
+            fixture.owner.publish_rebase(pos(ordinal, 0, 0)).unwrap();
+        }
+        let before = wakes.clone();
+        let error = wakes.ingest_owner_events(&fixture.owner, 1).unwrap_err();
+        assert!(error.contains("evicted"));
+        assert_eq!(wakes, before);
     }
 
 }
