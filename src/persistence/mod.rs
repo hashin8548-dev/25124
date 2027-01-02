@@ -22,7 +22,8 @@ use crate::{
     physics::DestructionJournal,
     ui::{MenuFeedback, MenuFeedbackTone},
     voxel::{
-        VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelEditLedger, VoxelInventory, VoxelItemRegistry,
+        VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelEditLedger, VoxelFluidLedger,
+        VoxelInventory, VoxelItemRegistry,
     },
     world::WorldOrigin,
 };
@@ -171,6 +172,7 @@ fn save_world_on_f5(
     config: Res<RuntimeConfig>,
     previous_state: Res<WorldStateFile>,
     voxel_edit_ledger: Res<VoxelEditLedger>,
+    voxel_fluid_ledger: Res<VoxelFluidLedger>,
     voxel_inventory: Res<VoxelInventory>,
     origin: Res<WorldOrigin>,
     destruction_journal: Res<DestructionJournal>,
@@ -274,6 +276,17 @@ fn save_world_on_f5(
         .collect();
     snapshot.voxel_inventory_schema_version = CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION;
     snapshot.voxel_inventory = voxel_inventory.clone();
+    snapshot.voxel_fluid_ledger_schema_version = CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION;
+    snapshot.voxel_fluid_ledger_revision =
+        voxel_fluid_ledger.revision_for_world(&target.world_id);
+    snapshot.settled_fluids = voxel_fluid_ledger
+        .entries_for_world(&target.world_id)
+        .into_iter()
+        .map(|(position, record)| PersistedVoxelFluidCell {
+            position: [position.x, i64::from(position.y), position.z],
+            record,
+        })
+        .collect();
 
     for (id, transform, linear_velocity, angular_velocity) in &bodies {
         snapshot.bodies.insert(
@@ -347,15 +360,17 @@ mod tests {
         physics::DestructionJournal,
         ui::{MenuFeedback, MenuFeedbackTone},
         voxel::{
-            BlockPosition, BlockStateKey, NamespacedId, VOXEL_ITEM_CATALOGUE_TARGET_VERSION,
-            VoxelEditLedger, VoxelInventory, VoxelItemRegistry,
+            BlockPosition, BlockStateKey, FluidKind, NamespacedId,
+            VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelEditLedger, VoxelFluidLedger,
+            VoxelFluidRecord, VoxelFluidValue, VoxelInventory, VoxelItemRegistry,
         },
         world::WorldOrigin,
     };
 
     use super::{
-        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
-        WorldSaveTarget, WorldStateFile, preserve_unavailable_legacy_block_data, save_world_on_f5,
+        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
+        PersistedBlockCell, PersistedBodyState, WorldSaveTarget, WorldStateFile,
+        preserve_unavailable_legacy_block_data, save_world_on_f5,
     };
 
     fn unique_save_path(label: &str) -> PathBuf {
@@ -585,6 +600,22 @@ mod tests {
             )
             .expect("unrelated-world edit should be recorded");
 
+        let mut voxel_fluid_ledger = VoxelFluidLedger::default();
+        voxel_fluid_ledger
+            .restore_world_if_absent(
+                &world_id,
+                7,
+                [
+                    (
+                        BlockPosition { x: -128, y: -64, z: 127 },
+                        VoxelFluidRecord {
+                            block_state: BlockStateKey::simple("minecraft:water").unwrap(),
+                            value: VoxelFluidValue { kind: FluidKind::Water, level: 4, source: false },
+                        },
+                    ),
+                ],
+            )
+            .expect("settled fluid sidecar should be seeded for the active world");
         let mut keys = ButtonInput::<KeyCode>::default();
         keys.press(KeyCode::F5);
 
@@ -599,6 +630,7 @@ mod tests {
             .insert_resource(MenuFeedback::default())
             .insert_resource(WorldStateFile::new(world_id.clone()))
             .insert_resource(ledger)
+            .insert_resource(voxel_fluid_ledger)
             .insert_resource(WorldOrigin::default())
             .insert_resource(DestructionJournal::default())
             .insert_resource(BlockWorld::default())
@@ -622,6 +654,14 @@ mod tests {
             CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
         );
         assert_eq!(saved.voxel_edits.len(), 2);
+        assert_eq!(
+            saved.voxel_fluid_ledger_schema_version,
+            CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION
+        );
+        assert_eq!(saved.voxel_fluid_ledger_revision, 7);
+        assert_eq!(saved.settled_fluids.len(), 1);
+        assert_eq!(saved.settled_fluids[0].position, [-128, -64, 127]);
+        assert_eq!(saved.settled_fluids[0].record.value.level, 4);
         assert_eq!(
             saved.voxel_inventory_schema_version,
             super::CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
@@ -696,6 +736,7 @@ mod tests {
             .insert_resource(MenuFeedback::default())
             .insert_resource(WorldStateFile::new(world_id.clone()))
             .insert_resource(ledger)
+            .insert_resource(VoxelFluidLedger::default())
             .insert_resource(WorldOrigin::default())
             .insert_resource(DestructionJournal::default())
             .insert_resource(BlockWorld::default())
