@@ -1744,12 +1744,17 @@ mod tests {
     #[test]
     fn runtime_checkpoint_rejects_duplicate_oversized_and_missing_sidecar_donors() {
         let water = profile(FluidKind::Water, "minecraft:water", state("minecraft:air"));
-        let sample = fluid_sample(
+        let first = fluid_sample(
             pos(0, 0, 0),
             SettledFluidCell { kind: FluidKind::Water, level: 1, source: false },
+            water.clone(),
+        );
+        let second = fluid_sample(
+            pos(1, 0, 0),
+            SettledFluidCell { kind: FluidKind::Water, level: 2, source: false },
             water,
         );
-        let world = snapshot(vec![sample]);
+        let world = snapshot(vec![first, second]);
 
         assert!(FluidPersistenceCheckpoint::capture_with_runtime_state(
             &world, Some(&[pos(0, 0, 0), pos(0, 0, 0)]), FluidDonorCursor::default(),
@@ -1766,7 +1771,7 @@ mod tests {
         ).unwrap_err().contains("limit"));
 
         let valid = FluidPersistenceCheckpoint::capture_with_runtime_state(
-            &world, Some(&[pos(0, 0, 0)]), FluidDonorCursor::default(),
+            &world, Some(&[pos(0, 0, 0), pos(1, 0, 0)]), FluidDonorCursor::default(),
         ).unwrap();
         let mut invalid_order = valid.clone();
         invalid_order.active_donor_frontier = Some(vec![pos(1, 0, 0).into(), pos(0, 0, 0).into()]);
