@@ -1,9 +1,10 @@
 mod state;
 
 pub use state::{
-    CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
-    PersistedBlockCell, PersistedBodyState, PersistedFragmentState, PersistedTerrainExcavation,
-    PersistedVoxelBlockEdit, WorldStateFile,
+    CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
+    CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION, PersistedBlockCell, PersistedBodyState,
+    PersistedFragmentState, PersistedTerrainExcavation, PersistedVoxelBlockEdit,
+    PersistedVoxelFluidCell, WorldStateFile,
 };
 
 use std::{
