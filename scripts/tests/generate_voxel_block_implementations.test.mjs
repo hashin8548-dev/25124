@@ -201,6 +201,49 @@ function compile(f = fixture()) {
   });
 }
 
+function addStateProperty(f, index, name, propertyType, allowedValues, defaultValue, waterloggable = false) {
+  const entry = f.catalogue.entries[index];
+  if (!entry.canonical_state) {
+    entry.canonical_state = {
+      numeric_id: index,
+      default_state_id: index,
+      state_id_range: [index, index],
+      properties: {},
+      default_properties: {},
+      defaults_status: "decoded",
+    };
+  }
+  const propertyIndex = Object.keys(entry.canonical_state.properties).length;
+  entry.canonical_state.properties[name] = {
+    type: propertyType,
+    allowed_values: [...allowedValues],
+    default_value: defaultValue,
+    state_id_value_order: [...allowedValues],
+    property_index: propertyIndex,
+  };
+  entry.canonical_state.default_properties[name] = defaultValue;
+  entry.definition ??= {
+    block_id: entry.block_id,
+    properties: {},
+    capabilities: { waterloggable: false },
+  };
+  entry.definition.properties ??= {};
+  entry.definition.properties[name] = {
+    allowed_values: [...allowedValues],
+    default_value: defaultValue,
+  };
+  entry.definition.capabilities ??= {};
+  entry.definition.capabilities.waterloggable = waterloggable;
+  refreshCanonicalFixture(f);
+  return entry;
+}
+
+function refreshCanonicalFixture(f) {
+  f.canonicalBytes = Buffer.from(JSON.stringify(f.catalogue), "utf8");
+  f.closureIndex.provenance.catalogue.sha256 = sha256Hex(f.canonicalBytes);
+  f.closureIndex.provenance.catalogue.git_blob_sha1 = gitBlobSha1(f.canonicalBytes);
+}
+
 test("compiler emits one deterministic blueprint for all 995 canonical identities", () => {
   const manifest = compile();
   assert.equal(manifest.format, "voxel-block-implementation-manifest");
@@ -312,6 +355,183 @@ test("slab family is not marked as a verified runtime contract", () => {
   assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[1], null);
   assert.equal(ADAPTER_TEMPLATES.stateful_slab_geometry[3], "verified_source_shape_evidence_and_owner_adapter");
   assert.equal(ADAPTER_TEMPLATES.stateful_stair_geometry[2], false);
+});
+
+
+test("generic property set emits only exact canonical descriptor domain/default matches", () => {
+  const f = fixture();
+  addStateProperty(f, 194, "axis", "enum", ["x", "y", "z"], "y");
+  const manifest = compile(f);
+  const row = manifest.blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(row.state_property_adapter.scope, "declared_property_state_interaction_only");
+  assert.equal(row.state_property_adapter.set_handler, "set_target_property_with_ledger");
+  assert.equal(row.state_property_adapter.set_batch_handler, "set_target_properties_with_ledger");
+  assert.equal(row.state_property_adapter.multi_target_state_handler, "update_target_state_batch_with_ledger");
+  assert.deepEqual(row.state_property_adapter.declared_properties, [{
+    name: "axis",
+    property_type: "enum",
+    default_value: "y",
+    allowed_values: ["x", "y", "z"],
+  }]);
+  assert.deepEqual(row.state_property_adapter.excluded_properties, []);
+  assert.equal(manifest.coverage.canonical_statuses.unresolved, 991);
+  assert.equal(manifest.coverage.canonical_statuses.incompatible, 3);
+  assert.equal(manifest.coverage.canonical_statuses.unsupported, 1);
+});
+
+test("absent or non-canonical properties never receive a generic set adapter", () => {
+  const f = fixture();
+  const row = f.catalogue.entries[194];
+  row.definition = {
+    block_id: row.block_id,
+    properties: {
+      invented: { allowed_values: ["off", "on"], default_value: "off" },
+    },
+    capabilities: { waterloggable: false },
+  };
+  refreshCanonicalFixture(f);
+  const compiled = compile(f).blocks.find((block) => block.block_id === row.block_id);
+  assert.equal(compiled.state_property_adapter.set_handler, null);
+  assert.deepEqual(compiled.state_property_adapter.declared_properties, []);
+  assert.deepEqual(compiled.state_property_adapter.excluded_properties, [
+    { name: "invented", reason: "property_not_declared_by_canonical_state" },
+  ]);
+
+  const noRuntimeProperty = fixture();
+  noRuntimeProperty.catalogue.entries[194].definition = {
+    block_id: "minecraft:block_194",
+    properties: {},
+    capabilities: { waterloggable: false },
+  };
+  refreshCanonicalFixture(noRuntimeProperty);
+  const noAdapter = compile(noRuntimeProperty).blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(noAdapter.state_property_adapter.set_handler, null);
+});
+
+test("runtime descriptor domain or default drift cannot acquire the canonical set adapter", () => {
+  const domainDrift = fixture();
+  addStateProperty(domainDrift, 194, "axis", "enum", ["x", "y", "z"], "y");
+  domainDrift.catalogue.entries[194].definition.properties.axis.allowed_values = ["x", "y"];
+  refreshCanonicalFixture(domainDrift);
+  const domainRow = compile(domainDrift).blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(domainRow.state_property_adapter.set_handler, null);
+  assert.deepEqual(domainRow.state_property_adapter.excluded_properties, [
+    { name: "axis", reason: "runtime_descriptor_differs_from_canonical_domain_or_default" },
+  ]);
+
+  const defaultDrift = fixture();
+  addStateProperty(defaultDrift, 194, "axis", "enum", ["x", "y", "z"], "y");
+  defaultDrift.catalogue.entries[194].definition.properties.axis.default_value = "x";
+  refreshCanonicalFixture(defaultDrift);
+  const defaultRow = compile(defaultDrift).blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(defaultRow.state_property_adapter.set_handler, null);
+  assert.deepEqual(defaultRow.state_property_adapter.excluded_properties, [
+    { name: "axis", reason: "runtime_descriptor_differs_from_canonical_domain_or_default" },
+  ]);
+});
+
+test("non-boolean false/true enum domains remain settable but cannot be toggled", () => {
+  const f = fixture();
+  addStateProperty(f, 194, "mode", "enum", ["false", "true"], "false");
+  const row = compile(f).blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(row.state_property_adapter.set_handler, "set_target_property_with_ledger");
+  assert.equal(row.state_property_adapter.boolean_toggle_handler, null);
+  assert.deepEqual(row.state_property_adapter.boolean_properties, []);
+});
+
+test("boolean toggle requires the exact bool type and false/true domain", () => {
+  const f = fixture();
+  addStateProperty(f, 194, "powered", "bool", ["true", "false"], "false");
+  const row = compile(f).blocks.find((block) => block.block_id === "minecraft:block_194");
+  assert.equal(row.state_property_adapter.boolean_toggle_handler, "toggle_target_boolean_property_with_ledger");
+  assert.deepEqual(row.state_property_adapter.boolean_properties, ["powered"]);
+});
+
+test("malformed and duplicate runtime or canonical domains fail closed", () => {
+  const duplicateRuntime = fixture();
+  addStateProperty(duplicateRuntime, 194, "axis", "enum", ["x", "y", "z"], "y");
+  duplicateRuntime.catalogue.entries[194].definition.properties.axis.allowed_values = ["x", "x"];
+  refreshCanonicalFixture(duplicateRuntime);
+  assert.throws(() => compile(duplicateRuntime), /duplicates/);
+
+  const malformedRuntime = fixture();
+  addStateProperty(malformedRuntime, 194, "axis", "enum", ["x", "y"], "x");
+  malformedRuntime.catalogue.entries[194].definition.properties.axis.allowed_values = "x,y";
+  refreshCanonicalFixture(malformedRuntime);
+  assert.throws(() => compile(malformedRuntime), /must be an array/);
+
+  const duplicateCanonical = fixture();
+  addStateProperty(duplicateCanonical, 194, "axis", "enum", ["x", "y", "z"], "y");
+  duplicateCanonical.catalogue.entries[194].canonical_state.properties.axis.allowed_values = ["x", "x"];
+  refreshCanonicalFixture(duplicateCanonical);
+  assert.throws(() => compile(duplicateCanonical), /duplicates/);
+});
+
+test("runtime and canonical defaults must be explicit members of their domains", () => {
+  const badRuntimeDefault = fixture();
+  addStateProperty(badRuntimeDefault, 194, "axis", "enum", ["x", "y"], "x");
+  badRuntimeDefault.catalogue.entries[194].definition.properties.axis.default_value = "z";
+  refreshCanonicalFixture(badRuntimeDefault);
+  assert.throws(() => compile(badRuntimeDefault), /default is outside its allowed-values domain/);
+
+  const badCanonicalDefault = fixture();
+  addStateProperty(badCanonicalDefault, 194, "axis", "enum", ["x", "y"], "x");
+  badCanonicalDefault.catalogue.entries[194].canonical_state.properties.axis.default_value = "z";
+  refreshCanonicalFixture(badCanonicalDefault);
+  assert.throws(() => compile(badCanonicalDefault), /default is outside its allowed-values domain/);
+});
+
+test("waterlogged transition requires explicit capability and exact boolean property for either default", () => {
+  for (const defaultValue of ["false", "true"]) {
+    const f = fixture();
+    addStateProperty(f, 196, "waterlogged", "bool", ["false", "true"], defaultValue, true);
+    const row = compile(f).blocks.find((block) => block.block_id === "minecraft:block_196");
+    assert.deepEqual(row.state_property_adapter.waterlogged_transition, {
+      handler: "set_waterlogged_target_with_ledger",
+      property: "waterlogged",
+      default_value: defaultValue,
+      allowed_values: ["false", "true"],
+    });
+    assert.deepEqual(row.state_property_adapter.boolean_properties, ["waterlogged"]);
+    assert.equal(row.adapter_plan.adapters.some((adapter) => adapter.template === "waterlogged_state_update"), false);
+  }
+});
+
+test("waterlogged property without waterloggable capability has no fill/drain transition", () => {
+  const f = fixture();
+  addStateProperty(f, 196, "waterlogged", "bool", ["false", "true"], "false", false);
+  const row = compile(f).blocks.find((block) => block.block_id === "minecraft:block_196");
+  assert.equal(row.state_property_adapter.waterlogged_transition, null);
+  assert.equal(row.state_property_adapter.boolean_toggle_handler, "toggle_target_boolean_property_with_ledger");
+});
+
+test("waterloggable capability without a matching boolean canonical property is rejected", () => {
+  const missing = fixture();
+  const row = missing.catalogue.entries[196];
+  row.definition = { block_id: row.block_id, properties: {}, capabilities: { waterloggable: true } };
+  refreshCanonicalFixture(missing);
+  assert.throws(() => compile(missing), /waterloggable=true without an exact canonical boolean waterlogged property/);
+
+  const enumProperty = fixture();
+  addStateProperty(enumProperty, 196, "waterlogged", "enum", ["false", "true"], "false", false);
+  enumProperty.catalogue.entries[196].definition.capabilities.waterloggable = true;
+  refreshCanonicalFixture(enumProperty);
+  assert.throws(() => compile(enumProperty), /waterloggable=true without an exact canonical boolean waterlogged property/);
+});
+
+test("waterlogged interaction coverage is per descriptor and separate from source families", () => {
+  const f = fixture();
+  addStateProperty(f, 196, "waterlogged", "bool", ["false", "true"], "false", true);
+  f.catalogue.entries[197].source_behavior.source_class_capability_families = ["fluid_fillable"];
+  refreshCanonicalFixture(f);
+  const manifest = compile(f);
+  const waterlogged = manifest.blocks.find((block) => block.block_id === "minecraft:block_196");
+  const unrelated = manifest.blocks.find((block) => block.block_id === "minecraft:block_197");
+  assert.ok(waterlogged.state_property_adapter.waterlogged_transition);
+  assert.equal(unrelated.state_property_adapter.waterlogged_transition, null);
+  assert.equal(unrelated.adapter_plan.adapters.find((adapter) => adapter.family_id === "fluid_fillable").rust_handler, null);
+  assert.deepEqual(manifest.state_interaction_coverage.waterlogged_transition_block_ids, ["minecraft:block_196"]);
+  assert.equal(manifest.coverage.waterlogged_state_transition_blocks, 1);
 });
 
 test("duplicate canonical identities are rejected", () => {

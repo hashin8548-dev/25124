@@ -16,23 +16,6 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 const STATUSES = new Set(["unresolved", "available", "local_only", "incompatible", "unsupported"]);
 const DISPOSITIONS = new Set(["unclassified", "static", "implemented", "blocked", "unsupported"]);
 
-const WATERLOGGED_STATE_ADAPTER = Object.freeze([
-  "waterlogged_state_update",
-  "set_waterlogged_target_with_ledger",
-  true,
-  "owner_target_state_transaction",
-]);
-
-function hasWaterloggableStateDescriptor(definition) {
-  const property = definition?.properties?.waterlogged;
-  const values = property?.allowed_values;
-  return definition?.capabilities?.waterloggable === true
-    && Array.isArray(values)
-    && values.length === 2
-    && values.includes("false")
-    && values.includes("true");
-}
-
 export const ADAPTER_TEMPLATES = Object.freeze({
   axis_oriented_placement: ["axis_oriented_placement", "axis_oriented_placement", true, "placement_face_input_and_owner_commit"],
   gravity_falling_block: ["gravity_falling_block", "gravity", true, "scheduled_tick_and_atomic_owner_move"],
@@ -379,7 +362,7 @@ function materialSummary(entry, overlay, projectMaterials) {
   };
 }
 
-function adapterPlan(sourceClass, classFamilies, interfaceFamilies, definition) {
+function adapterPlan(sourceClass, classFamilies, interfaceFamilies) {
   const families = sortedUnique([...classFamilies, ...interfaceFamilies], "implementation family IDs");
   if (sourceClass === "static") {
     return { primary_template: "static_block", family_ids: families,
@@ -388,12 +371,8 @@ function adapterPlan(sourceClass, classFamilies, interfaceFamilies, definition) 
   if (sourceClass === "unresolved" || sourceClass === "incompatible") {
     return { primary_template: "source_unresolved", family_ids: families, adapters: [] };
   }
-  const waterloggable = hasWaterloggableStateDescriptor(definition);
   const adapters = families.map((family) => {
-    const isWaterlogFamily = family === "fluid_fillable" || family === "fluid_drainable";
-    const spec = isWaterlogFamily && waterloggable
-      ? WATERLOGGED_STATE_ADAPTER
-      : ADAPTER_TEMPLATES[family];
+    const spec = ADAPTER_TEMPLATES[family];
     return spec
       ? { family_id: family, template: spec[0], rust_handler: spec[1], contract: spec[2], integration: spec[3] }
       : { family_id: family, template: family, rust_handler: null, contract: false, integration: "source_family_requires_runtime_adapter" };
@@ -416,37 +395,104 @@ function buildStateShapePlan(blockId, familyIds) {
   return { plans: [], blockers };
 }
 
-function buildStatePropertyAdapter(definition) {
+function buildStatePropertyAdapter(definition, canonicalState, blockId) {
+  const empty = {
+    scope: "declared_property_state_interaction_only",
+    set_handler: null,
+    set_batch_handler: null,
+    multi_target_state_handler: null,
+    boolean_toggle_handler: null,
+    waterlogged_transition: null,
+    declared_properties: [],
+    boolean_properties: [],
+    excluded_properties: [],
+  };
   if (!definition || typeof definition !== "object") {
-    return {
-      descriptor: "missing",
-      set_handler: null,
-      set_batch_handler: null,
-      multi_target_state_handler: null,
-      boolean_toggle_handler: null,
-      declared_properties: [],
-      boolean_properties: [],
+    return { descriptor: "missing", ...empty };
+  }
+  const properties = object(definition.properties ?? {}, blockId + ".runtime descriptor properties");
+  const canonicalProperties = canonicalState?.properties == null
+    ? {}
+    : object(canonicalState.properties, blockId + ".canonical state properties");
+  const declared = [];
+  const excluded = [];
+
+  for (const [name, rawProperty] of Object.entries(properties).sort(([a], [b]) => a.localeCompare(b))) {
+    const property = object(rawProperty, blockId + ".runtime property " + name);
+    const allowedValues = sortedUnique(property.allowed_values, blockId + ".runtime property " + name + ".allowed_values");
+    invariant(allowedValues.length > 0, blockId + ".runtime property " + name + " has an empty allowed-values domain");
+    invariant(typeof property.default_value === "string"
+      && property.default_value.length > 0
+      && property.default_value.trim() === property.default_value,
+    blockId + ".runtime property " + name + " must declare an explicit default value");
+    invariant(allowedValues.includes(property.default_value),
+      blockId + ".runtime property " + name + " default is outside its allowed-values domain");
+
+    const canonicalProperty = canonicalProperties[name];
+    if (!canonicalProperty) {
+      excluded.push({ name, reason: "property_not_declared_by_canonical_state" });
+      continue;
+    }
+    object(canonicalProperty, blockId + ".canonical property " + name);
+    const canonicalValues = sortedUnique(
+      canonicalProperty.allowed_values,
+      blockId + ".canonical property " + name + ".allowed_values",
+    );
+    invariant(canonicalValues.length > 0, blockId + ".canonical property " + name + " has an empty allowed-values domain");
+    invariant(typeof canonicalProperty.default_value === "string"
+      && canonicalProperty.default_value.length > 0
+      && canonicalProperty.default_value.trim() === canonicalProperty.default_value,
+    blockId + ".canonical property " + name + " must declare an explicit default value");
+    invariant(canonicalValues.includes(canonicalProperty.default_value),
+      blockId + ".canonical property " + name + " default is outside its allowed-values domain");
+    invariant(["bool", "enum", "int"].includes(canonicalProperty.type),
+      blockId + ".canonical property " + name + " has an invalid property type");
+
+    if (JSON.stringify(allowedValues) !== JSON.stringify(canonicalValues)
+      || property.default_value !== canonicalProperty.default_value) {
+      excluded.push({ name, reason: "runtime_descriptor_differs_from_canonical_domain_or_default" });
+      continue;
+    }
+    declared.push({
+      name,
+      property_type: canonicalProperty.type,
+      default_value: property.default_value,
+      allowed_values: allowedValues,
+    });
+  }
+
+  const booleanDomain = ["false", "true"];
+  const booleans = declared
+    .filter((property) => property.property_type === "bool"
+      && JSON.stringify(property.allowed_values) === JSON.stringify(booleanDomain))
+    .map((property) => property.name);
+  const capabilities = object(definition.capabilities ?? {}, blockId + ".runtime descriptor capabilities");
+  let waterloggedTransition = null;
+  if (capabilities.waterloggable === true) {
+    const property = declared.find((item) => item.name === "waterlogged");
+    invariant(property
+      && property.property_type === "bool"
+      && JSON.stringify(property.allowed_values) === JSON.stringify(booleanDomain),
+    blockId + " declares waterloggable=true without an exact canonical boolean waterlogged property");
+    waterloggedTransition = {
+      handler: "set_waterlogged_target_with_ledger",
+      property: "waterlogged",
+      default_value: property.default_value,
+      allowed_values: [...property.allowed_values],
     };
   }
-  const properties = object(definition.properties ?? {}, "runtime descriptor properties");
-  const declared = Object.entries(properties).sort(([a], [b]) => a.localeCompare(b)).map(([name, property]) => ({
-    name,
-    default_value: property.default_value ?? null,
-    allowed_values: sortedUnique(property.allowed_values ?? [], "runtime property " + name + ".allowed_values"),
-  }));
-  const booleans = declared
-    .filter((property) => property.allowed_values.length === 2
-      && property.allowed_values.includes("false")
-      && property.allowed_values.includes("true"))
-    .map((property) => property.name);
+
   return {
     descriptor: "present",
+    scope: empty.scope,
     set_handler: declared.length ? "set_target_property_with_ledger" : null,
     set_batch_handler: declared.length ? "set_target_properties_with_ledger" : null,
     multi_target_state_handler: declared.length ? "update_target_state_batch_with_ledger" : null,
     boolean_toggle_handler: booleans.length ? "toggle_target_boolean_property_with_ledger" : null,
+    waterlogged_transition: waterloggedTransition,
     declared_properties: declared,
     boolean_properties: booleans,
+    excluded_properties: excluded,
   };
 }
 
@@ -458,14 +504,15 @@ function buildBlock(entry, overlay, closure, projectMaterials, partition) {
   const properties = [];
   if (state?.properties) {
     for (const [name, property] of Object.entries(state.properties).sort(([a], [b]) => a.localeCompare(b))) {
-      properties.push({ name, default_value: property.default_value ?? property.default ?? null,
+      properties.push({ name, property_type: property.type ?? null,
+        default_value: property.default_value ?? property.default ?? null,
         allowed_values: sortedUnique(property.allowed_values ?? [], entry.block_id + "." + name + " values") });
     }
   }
   const definition = effective.definition ?? null;
   const capabilities = definition?.capabilities ?? null;
-  const propertyAdapter = buildStatePropertyAdapter(definition);
-  const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies, definition);
+  const propertyAdapter = buildStatePropertyAdapter(definition, state, entry.block_id);
+  const plan = adapterPlan(behavior.source.classification, behavior.classFamilies, behavior.interfaceFamilies);
   const stateShape = buildStateShapePlan(entry.block_id, behavior.classFamilies);
   const isExplicitlyVerified = (value) => {
     if (typeof value !== "string") return false;
@@ -636,10 +683,6 @@ export function buildBlockImplementationManifest(input) {
     const runtimeAdapterMembers = members.filter((blockId) =>
       blockById.get(blockId).adapter_plan.adapters.some((adapter) =>
         adapter.family_id === family && adapter.contract));
-    const propertyUpdateMembers = members.filter((blockId) =>
-      blockById.get(blockId).state_property_adapter.set_handler !== null);
-    const booleanToggleMembers = members.filter((blockId) =>
-      blockById.get(blockId).state_property_adapter.boolean_toggle_handler !== null);
     return {
       family_id: family,
       template: spec?.[0] ?? family,
@@ -647,10 +690,6 @@ export function buildBlockImplementationManifest(input) {
       handler_contract_exists: Boolean(spec?.[2]) || runtimeAdapterMembers.length > 0,
       runtime_adapter_member_count: runtimeAdapterMembers.length,
       runtime_adapter_member_ids: runtimeAdapterMembers.sort(),
-      state_property_update_member_count: propertyUpdateMembers.length,
-      state_property_update_member_ids: propertyUpdateMembers.sort(),
-      boolean_property_toggle_member_count: booleanToggleMembers.length,
-      boolean_property_toggle_member_ids: booleanToggleMembers.sort(),
       integration_gate: spec?.[3] ?? (runtimeAdapterMembers.length
         ? "owner_target_state_transaction"
         : "source_family_requires_runtime_adapter"),
@@ -711,14 +750,26 @@ export function buildBlockImplementationManifest(input) {
       atomic_state_property_batch_blocks: blocks.filter((block) => block.state_property_adapter.set_batch_handler !== null).length,
       multi_target_state_transaction_blocks: blocks.filter((block) => block.state_property_adapter.multi_target_state_handler !== null).length,
       boolean_property_toggle_blocks: blocks.filter((block) => block.state_property_adapter.boolean_toggle_handler !== null).length,
+      waterlogged_state_transition_blocks: blocks.filter((block) => block.state_property_adapter.waterlogged_transition !== null).length,
       declared_runtime_state_properties: blocks.reduce((total, block) =>
         total + block.state_property_adapter.declared_properties.length, 0),
+      declared_boolean_state_properties: blocks.reduce((total, block) =>
+        total + block.state_property_adapter.boolean_properties.length, 0),
       project_material_bindings: blocks.filter((block) => block.material_source.configured).length,
       implementation_cohorts: cohorts.length,
       implementation_families: families.length,
       ready_for_runtime_admission: blocks.filter((block) => block.readiness.ready_for_runtime_admission).length,
       generated_blueprints: blocks.length,
       canonical_statuses_unchanged: true,
+    },
+    state_interaction_coverage: {
+      declared_property_set_blocks: blocks.filter((block) => block.state_property_adapter.set_handler !== null).length,
+      declared_properties: blocks.reduce((total, block) => total + block.state_property_adapter.declared_properties.length, 0),
+      boolean_property_toggle_blocks: blocks.filter((block) => block.state_property_adapter.boolean_toggle_handler !== null).length,
+      boolean_properties: blocks.reduce((total, block) => total + block.state_property_adapter.boolean_properties.length, 0),
+      waterlogged_transition_blocks: blocks.filter((block) => block.state_property_adapter.waterlogged_transition !== null).length,
+      waterlogged_transition_block_ids: blocks.filter((block) => block.state_property_adapter.waterlogged_transition !== null)
+        .map((block) => block.block_id).sort(),
     },
     implementation_families: families,
     cohorts,
