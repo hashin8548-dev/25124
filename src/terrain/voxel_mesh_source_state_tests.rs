@@ -2527,7 +2527,7 @@ fn pinned_source_model_fixture() -> (LoadedBlockCatalogue, MinecraftBlockModelLi
 }
 
 #[test]
-fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_partition() {
+fn minecraft_model_source_geometry_describes_all_995_rows_and_preserves_the_911_84_partition() {
     let (catalogue, library) = pinned_source_model_fixture();
     assert_eq!(library.blockstate_count(), MINECRAFT_1_19_2_BLOCKSTATE_COUNT);
     assert_eq!(library.model_count(), MINECRAFT_1_19_2_MODEL_COUNT);
@@ -2540,6 +2540,11 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
     assert_eq!(coverage.indexed_identities, 911);
     assert_eq!(coverage.outside_model_index, 84);
     assert_eq!(coverage.indexed_identities + coverage.outside_model_index, 995);
+    assert_eq!(coverage.complete_model_closures, 911);
+    assert_eq!(coverage.incomplete_model_closures, 0);
+    assert_eq!(coverage.render_ready_identities, 782);
+    assert_eq!(coverage.render_warning_identities, 46);
+    assert_eq!(coverage.render_blocked_identities, 213);
     assert_eq!(adapter.descriptors().count(), 995);
     assert_eq!(adapter.outside_model_index().len(), 84);
     assert!(coverage.render_blocked_identities >= 84);
@@ -2549,6 +2554,9 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
     let mut unsupported = 0usize;
     let mut available = 0usize;
     let mut local_only = 0usize;
+    let mut warning_identities = 0usize;
+    let mut shade_false_blocked = 0usize;
+    let mut tint_index_blocked = 0usize;
     for entry in &catalogue.ordered_entries {
         match entry.status {
             MappingStatus::Unresolved => unresolved += 1,
@@ -2575,6 +2583,25 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
             assert!(!descriptor.blockers.is_empty(), "{}", entry.block_id);
             assert!(!descriptor.render_blockers.is_empty(), "{}", entry.block_id);
         }
+        if !descriptor.render_warnings.is_empty() {
+            warning_identities += 1;
+            assert!(descriptor.source_render_geometry_ready(), "{}", entry.block_id);
+            assert!(descriptor.render_blockers.is_empty(), "{}", entry.block_id);
+        }
+        if descriptor
+            .render_blockers
+            .iter()
+            .any(|value| value.contains("element.shade_false"))
+        {
+            shade_false_blocked += 1;
+        }
+        if descriptor
+            .render_blockers
+            .iter()
+            .any(|value| value.contains("face.tintindex"))
+        {
+            tint_index_blocked += 1;
+        }
         if !descriptor.render_blockers.is_empty() {
             assert!(!descriptor.source_render_geometry_ready(), "{}", entry.block_id);
         }
@@ -2584,10 +2611,13 @@ fn minecraft_source_geometry_describes_all_995_rows_and_preserves_the_911_84_par
     assert_eq!(unsupported, 1);
     assert_eq!(available, 0);
     assert_eq!(local_only, 0);
+    assert_eq!(warning_identities, 46);
+    assert_eq!(shade_false_blocked, 113);
+    assert_eq!(tint_index_blocked, 28);
 }
 
 #[test]
-fn minecraft_source_geometry_resolves_the_render_ready_unresolved_default_state_cohort() {
+fn minecraft_model_source_geometry_resolves_the_render_ready_unresolved_default_state_cohort() {
     let (catalogue, library) = pinned_source_model_fixture();
     let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
         .expect("canonical source-geometry descriptors must reconcile");
@@ -2613,7 +2643,117 @@ fn minecraft_source_geometry_resolves_the_render_ready_unresolved_default_state_
         resolved_ids += 1;
     }
 
-    assert!(resolved_ids > 0, "no unresolved canonical identity has render-supported source geometry");
+    assert_eq!(resolved_ids, 782, "all and only the supported source cohort must resolve");
     assert!(total_quads > 0, "render-ready source geometry emitted no quads");
 }
 
+
+
+/// A model's __comment/name metadata must not mask pinned geometry or route the block to
+/// generic cube fallback. This exercises the revision-aware production VoxelTerrain mesher.
+#[test]
+fn minecraft_model_metadata_only_acacia_fence_reaches_production_source_mesher() {
+    let config = runtime_config();
+    let catalogue_source =
+        fs::read_to_string(config.paths.data_dir.join("voxel_block_catalogue.json"))
+            .expect("the canonical voxel catalogue must exist");
+    let catalogue = load_placeable_block_catalogue(
+        &catalogue_source,
+        CatalogueLoadContext {
+            project_root: config.paths.project_root.clone(),
+            data_root: config.paths.data_dir.clone(),
+            project_materials: &config.blocks,
+            assets_root: &config.paths.assets_dir,
+        },
+    )
+    .expect("generic placement must remain available for unresolved source identities");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let library = MinecraftBlockModelLibrary::load_implementation_manifest(
+        &root.join("target/voxel-catalogue-reference/voxel_block_implementation_manifest.json"),
+    )
+    .expect("the exact pinned Minecraft 1.19.2 manifest must be generated by CI");
+    let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
+        .expect("all canonical source geometry dispositions must reconcile");
+
+    let fence_id = NamespacedId::parse("minecraft:acacia_fence").unwrap();
+    let descriptor = adapter
+        .descriptor(&fence_id)
+        .expect("Acacia Fence must retain an identity-specific source descriptor");
+    assert_eq!(descriptor.mapping_status, MappingStatus::Unresolved);
+    assert!(descriptor.source_render_geometry_ready());
+    assert!(descriptor.render_blockers.is_empty());
+    assert!(
+        descriptor
+            .render_warnings
+            .iter()
+            .any(|warning| warning.contains("element.__comment")),
+        "the source metadata warning must stay visible on Acacia Fence"
+    );
+
+    let bounds = DimensionBounds::new(-64, 320).expect("valid Minecraft dimension bounds");
+    let mut chunk = VoxelChunk::new([0, 0], bounds).expect("source chunk");
+    let position = BlockPosition { x: 4, y: 64, z: 4 };
+    chunk
+        .set_block_state_registered(
+            position,
+            BlockStateKey::simple("minecraft:acacia_fence").unwrap(),
+            &catalogue.registry,
+        )
+        .expect("unresolved identities remain generically placeable");
+    let region = VoxelChunkRegion::new([0, 0], [0, 0], vec![chunk])
+        .expect("single source-chunk region");
+    let shape_table = CollisionShapeTable::from_registry(&catalogue.registry)
+        .expect("the generic placement registry has a valid shape table");
+    let owner = VoxelWorldOwner::new_with_edit_ledger_revision(
+        "c109-acacia-fence-source-render",
+        1,
+        region.clone(),
+        catalogue.registry.clone(),
+        shape_table,
+        BTreeSet::new(),
+        BlockPosition { x: 0, y: 0, z: 0 },
+        0,
+    )
+    .expect("disposable owner epoch");
+    let epoch = owner.read_epoch().expect("the owner epoch must be readable");
+    let revision = voxel_product_owner_revision(epoch.as_ref(), DVec3::ZERO)
+        .expect("mesh products must bind to the captured owner revision");
+
+    let owner_lookups = std::cell::Cell::new(0usize);
+    let dirt_fallbacks = std::cell::Cell::new(0usize);
+    let output = build_voxel_region_products_with_source_models(
+        &region,
+        &catalogue.registry,
+        DVec3::ZERO,
+        None,
+        false,
+        &revision,
+        None,
+        &library,
+        &adapter,
+        |_texture_id| {
+            owner_lookups.set(owner_lookups.get() + 1);
+            Ok(None)
+        },
+        |_state, _face, maps| {
+            assert_eq!(
+                maps.albedo.as_deref(),
+                Some("builtin://unresolved-voxel-block"),
+                "only the existing unresolved sentinel may feed the Dirt fallback"
+            );
+            assert!(maps.normal.is_none());
+            assert!(maps.specular.is_none());
+            dirt_fallbacks.set(dirt_fallbacks.get() + 1);
+            Ok("dirt".to_owned())
+        },
+    )
+    .expect("metadata-only vanilla geometry must reach the production mesher");
+
+    assert_eq!(output.block_count, 1);
+    assert!(output.visible_face_count > 0);
+    assert!(!output.meshes.is_empty());
+    assert!(owner_lookups.get() > 0, "source textures must use the existing owner lookup");
+    assert!(dirt_fallbacks.get() > 0, "only explicit no-owner results may use Dirt");
+    assert!(output.meshes.iter().all(|(_, material, _)| material == "dirt"));
+    assert!(output.collider_shapes.is_empty());
+}

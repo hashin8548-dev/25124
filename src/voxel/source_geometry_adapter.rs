@@ -37,6 +37,8 @@ pub struct SourceBlockstateGeometryDescriptor {
     /// Render implementation blockers distinct from complete source dependency closure.
     /// Examples include tint-indexed faces and shade=false elements.
     pub render_blockers: Vec<String>,
+    /// Source metadata ignored by the vanilla 1.19.2 element deserializer; does not block quads.
+    pub render_warnings: Vec<String>,
 }
 
 impl SourceBlockstateGeometryDescriptor {
@@ -104,6 +106,10 @@ pub struct SourceBlockstateGeometryCoverage {
     pub outside_model_index: usize,
     /// Number of descriptors that cannot currently emit source-render geometry.
     pub render_blocked_identities: usize,
+    /// Canonical identities with complete, supported source geometry usable by the render lane.
+    pub render_ready_identities: usize,
+    /// Render-ready identities carrying non-geometric element metadata warnings.
+    pub render_warning_identities: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,6 +179,7 @@ impl SourceBlockstateGeometryAdapter {
                     model_application_count: 0,
                     blockers,
                     render_blockers,
+                    render_warnings: Vec::new(),
                 };
                 if descriptors.insert(block_id.clone(), descriptor).is_some() {
                     return Err(format!("source geometry adapter repeats '{block_id}'"));
@@ -258,8 +265,8 @@ impl SourceBlockstateGeometryAdapter {
                 }
             }
 
-            let render_blockers =
-                collect_render_blockers(library, blockstate, &canonical.default_properties);
+            let (render_blockers, render_warnings) =
+                collect_render_diagnostics(library, blockstate, &canonical.default_properties);
             let descriptor = SourceBlockstateGeometryDescriptor {
                 block_id: block_id.clone(),
                 mapping_status: entry.status,
@@ -273,6 +280,7 @@ impl SourceBlockstateGeometryAdapter {
                 model_application_count: blockstate.applications.len(),
                 blockers,
                 render_blockers,
+                render_warnings,
             };
             if descriptors.insert(block_id.clone(), descriptor).is_some() {
                 return Err(format!("source geometry adapter repeats '{block_id}'"));
@@ -332,8 +340,13 @@ impl SourceBlockstateGeometryAdapter {
                 }
                 coverage.model_applications += descriptor.model_application_count;
             }
-            if !descriptor.source_render_geometry_ready() {
+            if descriptor.source_render_geometry_ready() {
+                coverage.render_ready_identities += 1;
+            } else {
                 coverage.render_blocked_identities += 1;
+            }
+            if !descriptor.render_warnings.is_empty() {
+                coverage.render_warning_identities += 1;
             }
         }
         coverage
@@ -390,12 +403,20 @@ impl SourceBlockstateGeometryAdapter {
     }
 }
 
-fn collect_render_blockers(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderConstructDisposition {
+    Blocking,
+    NonRenderingMetadata,
+    Ignored,
+}
+
+fn collect_render_diagnostics(
     library: &MinecraftBlockModelLibrary,
     blockstate: &MinecraftSourceBlockstate,
     default_properties: &BTreeMap<String, String>,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let mut blockers = BTreeSet::new();
+    let mut warnings = BTreeSet::new();
     match library.matching_applications(&blockstate.block_id, default_properties) {
         Ok(applications) if applications.is_empty() => {
             blockers.insert(
@@ -426,11 +447,20 @@ fn collect_render_blockers(
                 break;
             };
             for construct in &pin.unsupported_constructs {
-                if is_render_blocking_construct(construct) {
-                    blockers.insert(format!(
-                        "model '{model_id}' has unsupported render construct {}",
-                        compact_json(construct)
-                    ));
+                match render_construct_disposition(construct) {
+                    RenderConstructDisposition::Blocking => {
+                        blockers.insert(format!(
+                            "model '{model_id}' has unsupported render construct {}",
+                            compact_json(construct)
+                        ));
+                    }
+                    RenderConstructDisposition::NonRenderingMetadata => {
+                        warnings.insert(format!(
+                            "model '{model_id}' carries non-rendering element metadata {}",
+                            compact_json(construct)
+                        ));
+                    }
+                    RenderConstructDisposition::Ignored => {}
                 }
             }
             next = pin.parent_model_id.clone();
@@ -455,36 +485,39 @@ fn collect_render_blockers(
             }
         }
     }
-    blockers.into_iter().collect()
+    (blockers.into_iter().collect(), warnings.into_iter().collect())
 }
 
 fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "<unserializable source diagnostic>".to_owned())
 }
 
-fn is_render_blocking_construct(value: &Value) -> bool {
+fn render_construct_disposition(value: &Value) -> RenderConstructDisposition {
     let Some(construct) = value.get("construct").and_then(Value::as_str) else {
-        return true;
+        return RenderConstructDisposition::Blocking;
     };
     match construct {
-        // These fields do not alter world-space block quads. In particular, invalid cullface
-        // metadata is deliberately ignored by the unresolved render lane, which never culls
-        // neighboring blocks from source cullface hints.
+        // Yarn 1.19.2 ModelElement only stores from/to/faces/rotation/shade. These two
+        // metadata keys are not consumed by the pinned vanilla element deserializer.
+        "element.__comment" | "element.name" => {
+            RenderConstructDisposition::NonRenderingMetadata
+        }
+        // These fields do not alter world-space block quads. Source cullface is deliberately
+        // ignored by this unresolved lane and is never treated as neighbor-occlusion evidence.
         "face.invalid_cullface"
         | "model.ambientocclusion_not_boolean"
         | "model.invalid_gui_light"
         | "model.display"
-        | "model.credit" => false,
-        "face.tintindex" | "element.shade_false" => true,
-        _ if construct.starts_with("face.")
-            || construct.starts_with("element.")
-            || construct.starts_with("model_application.")
-            || construct.starts_with("model.") =>
-        {
-            true
-        }
-        _ => false,
+        | "model.credit" => RenderConstructDisposition::Ignored,
+        // Tint application and unshaded lighting are not implemented by this renderer.
+        "face.tintindex" | "element.shade_false" => RenderConstructDisposition::Blocking,
+        // Unknown and malformed constructs fail closed until their semantics are reviewed.
+        _ => RenderConstructDisposition::Blocking,
     }
+}
+
+fn is_render_blocking_construct(value: &Value) -> bool {
+    render_construct_disposition(value) == RenderConstructDisposition::Blocking
 }
 
 
@@ -521,6 +554,7 @@ mod tests {
             model_application_count: 4,
             blockers: Vec::new(),
             render_blockers: Vec::new(),
+            render_warnings: Vec::new(),
         };
         let state = BlockStateKey::new(
             descriptor.block_id.clone(),
@@ -551,6 +585,7 @@ mod tests {
             model_application_count: 1,
             blockers: Vec::new(),
             render_blockers: Vec::new(),
+            render_warnings: Vec::new(),
         };
         let state = BlockStateKey::new(
             descriptor.block_id.clone(),
@@ -578,6 +613,27 @@ mod tests {
         })));
         assert!(!is_render_blocking_construct(&serde_json::json!({
             "construct": "model.invalid_gui_light"
+        })));
+        assert_eq!(
+            render_construct_disposition(&serde_json::json!({
+                "construct": "element.__comment",
+                "element_index": 0
+            })),
+            RenderConstructDisposition::NonRenderingMetadata
+        );
+        assert_eq!(
+            render_construct_disposition(&serde_json::json!({
+                "construct": "element.name",
+                "element_index": 0
+            })),
+            RenderConstructDisposition::NonRenderingMetadata
+        );
+        assert!(is_render_blocking_construct(&serde_json::json!({
+            "construct": "element.future_geometry_field",
+            "element_index": 0
+        })));
+        assert!(is_render_blocking_construct(&serde_json::json!({
+            "not_a_construct": "unknown"
         })));
     }
 }

@@ -966,6 +966,39 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn minecraft_model_element_metadata_is_ignored_without_dropping_source_quads() {
+        let source = r##"{
+            "elements": [{
+                "from": [0, 0, 8],
+                "to": [16, 16, 8],
+                "name": "decorative element label",
+                "__comment": "source annotation only",
+                "faces": {
+                    "north": { "texture": "test:block/petal" }
+                }
+            }]
+        }"##;
+        let model = MinecraftBlockModel::parse(source)
+            .expect("vanilla element metadata keys must not break geometry parsing");
+        assert_eq!(model.elements.as_ref().unwrap().len(), 1);
+        let element = &model.elements.as_ref().unwrap()[0];
+        assert_eq!(element.from, [0.0, 0.0, 8.0]);
+        assert_eq!(element.to, [16.0, 16.0, 8.0]);
+        assert_eq!(element.faces.len(), 1);
+
+        let id = model_id("test:block/metadata_model");
+        let mut models = MinecraftModelSet::default();
+        models.insert(id.clone(), model);
+        let resolved = models.resolve(&id).unwrap();
+        assert_eq!(
+            resolved.emit_quads().unwrap().len(),
+            1,
+            "ignored metadata must not cause an otherwise valid source face to disappear"
+        );
+    }
+
     #[test]
     fn unresolved_texture_variables_are_preserved_explicitly() {
         let model = MinecraftBlockModel::parse(
