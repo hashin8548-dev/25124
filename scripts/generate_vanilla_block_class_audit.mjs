@@ -1158,6 +1158,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
   const activeClasses = new Set();
   const roles = new Map();
   const externalReferences = new Map();
+  const externalDependencyReferences = new Map();
   function addRole(className,role) {
     if(!roles.has(className)) roles.set(className,new Set());
     roles.get(className).add(role);
@@ -1166,6 +1167,13 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     if(isExternalPlatformClass(className)) {
       if(!externalReferences.has(className)) externalReferences.set(className,[]);
       externalReferences.get(className).push({relation,referring_class:referringClass});
+      return;
+    }
+    const referencedClass=classByName.get(className);
+    if(relation==="interface" &&
+       (!referencedClass?.class_file_entry || !rawEntryByPath.has(referencedClass.class_file_entry))) {
+      if(!externalDependencyReferences.has(className)) externalDependencyReferences.set(className,[]);
+      externalDependencyReferences.get(className).push({relation,referring_class:referringClass});
       return;
     }
     if(activeClasses.has(className)) throw new Error("cyclic superclass/interface resolution involving "+className);
@@ -1223,7 +1231,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
   function interfaceClosure(startClass) {
     const result=new Set(),visited=new Set();
     const visit=(name)=>{
-      if(isExternalPlatformClass(name)) { result.add(name); return; }
+      if(isExternalPlatformClass(name) || externalDependencyReferences.has(name)) { result.add(name); return; }
       if(visited.has(name)) return;
       visited.add(name);
       const entry=extractedByName.get(name);
@@ -1273,17 +1281,19 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
       default_interface_method_candidates:defaults.sort(sortMethods),
     };
   });
-  const externalPlatformReferences=[...externalReferences.entries()]
+  const sortExternalReferences=(map)=>[...map.entries()]
     .map(([className,references])=>({class_name:className,references:references.sort((a,b)=>
       a.referring_class<b.referring_class?-1:a.referring_class>b.referring_class?1:
       a.relation<b.relation?-1:a.relation>b.relation?1:0)}))
     .sort((a,b)=>a.class_name<b.class_name?-1:a.class_name>b.class_name?1:0);
+  const externalPlatformReferences=sortExternalReferences(externalReferences);
+  const externalNonPlatformReferences=sortExternalReferences(externalDependencyReferences);
   const methodDeclarations=classes.reduce((n,entry)=>n+entry.methods.length,0);
   const methodBodies=classes.reduce((n,entry)=>n+entry.methods.filter((method)=>method.has_code).length,0);
   const methodBodyBytes=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.code_length??0),0),0);
   const instructionCount=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.instruction_count??0),0),0);
-  const superclassEdges=classes.filter((entry)=>entry.superclass&&!isExternalPlatformClass(entry.superclass)).length;
-  const interfaceEdges=classes.reduce((n,entry)=>n+entry.interfaces.filter((name)=>!isExternalPlatformClass(name)).length,0);
+  const superclassEdges=classes.filter((entry)=>entry.superclass&&extractedByName.has(entry.superclass)).length;
+  const interfaceEdges=classes.reduce((n,entry)=>n+entry.interfaces.filter((name)=>extractedByName.has(name)).length,0);
   if(registrations.some((entry)=>!extractedByName.has(entry.implementation_class))) throw new Error("incomplete implementation class byte coverage");
   if(classes.some((entry)=>entry.constant_pool_bytes.byte_length<2||!entry.class_bytes_base64||
     entry.methods.some((method)=>method.has_code&&(!method.bytecode_base64||!method.bytecode_sha256)))) {
@@ -1295,6 +1305,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     unique_implementation_class_count:implementationClasses.length,source_closure_class_count:classes.length,
     class_bytes_and_hashes_verified_count:classes.length,superclass_edges_resolved_count:superclassEdges,
     interface_edges_resolved_count:interfaceEdges,external_platform_reference_count:externalPlatformReferences.length,
+    external_non_platform_reference_count:externalNonPlatformReferences.length,
     method_declaration_count:methodDeclarations,method_body_count:methodBodies,method_without_code_count:methodDeclarations-methodBodies,
     method_body_bytes:methodBodyBytes,method_instruction_count:instructionCount,
     class_file_bytes:classes.reduce((n,entry)=>n+entry.class_file_byte_length,0),
@@ -1325,7 +1336,9 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     generated_by:"scripts/generate_vanilla_block_class_audit.mjs",extractor_version:BLOCK_IMPLEMENTATION_EXTRACTOR_VERSION,
     evidence_boundary:"lossless pinned class-file, constant-pool and method bytecode evidence; no gameplay semantics are inferred",
     source_jar:sourceJar,coverage,registrations,implementation_classes:implementationClasses,
-    external_platform_references:externalPlatformReferences,factory_helper_methods:factoryHelperMethods,classes,manifest,
+    external_platform_references:externalPlatformReferences,
+    external_dependency_references:externalNonPlatformReferences,
+    factory_helper_methods:factoryHelperMethods,classes,manifest,
   };
 }
 

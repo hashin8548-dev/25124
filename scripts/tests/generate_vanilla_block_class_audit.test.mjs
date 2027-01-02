@@ -252,6 +252,7 @@ function buildFactoryMethodFixture({
   secondFactory = false,
   sameJarHelper = false,
   sameJarHelperCycle = false,
+  externalInterface = false,
 } = {}) {
   const cjtBuilder = createClassFileBuilder({ className: "cjt" });
   const objectConstructor = cjtBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
@@ -281,7 +282,10 @@ function buildFactoryMethodFixture({
   const leafClass = factoryBuilder.addClass("example/LeafBlock");
   const leafConstructor = factoryBuilder.addMethodRef("example/LeafBlock", "<init>", "()V");
   const traceBuilderHelper = sameJarHelper || sameJarHelperCycle;
-  const helperBuilder = createClassFileBuilder({ className: "example/Builder" });
+  const helperBuilder = createClassFileBuilder({
+    className: "example/Builder",
+    interfaces: externalInterface ? ["com/mojang/serialization/Keyable"] : [],
+  });
   const helperCall = factoryBuilder.addMethodRef("example/Builder", "prepare", "()V");
   const helperSelfCall = helperBuilder.addMethodRef("example/Builder", "prepare", "()V");
   const helperClass = traceBuilderHelper ? helperBuilder.build({
@@ -453,7 +457,7 @@ test("includeRaw retains the structured bytecode summary and exact body hash for
 });
 
 test("same-JAR non-platform helper bodies and their exact call sites are retained", () => {
-  const fixture = buildFactoryMethodFixture({ sameJarHelper: true });
+  const fixture = buildFactoryMethodFixture({ sameJarHelper: true, externalInterface: true });
   const extraction = extractRegisteredVanillaBlockImplementationSource(
     fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
   );
@@ -469,6 +473,12 @@ test("same-JAR non-platform helper bodies and their exact call sites are retaine
     edge.target_class === "example.Builder" && edge.target_method === "prepare" &&
     edge.target_descriptor === "()V" && edge.call_pc === 0 && edge.resolution === "same_jar_method"));
   assert.equal(extraction.classes.some((entry) => entry.class_name === "example.Builder"), true);
+  assert.equal(extraction.external_dependency_references.some((entry) =>
+    entry.class_name === "com.mojang.serialization.Keyable" &&
+    entry.references.some((reference) => reference.relation === "interface" &&
+      reference.referring_class === "example.Builder")), true);
+  assert.equal(extraction.classes.some((entry) =>
+    entry.class_name === "com.mojang.serialization.Keyable"), false);
 });
 
 test("same-JAR non-platform helper call cycles fail closed", () => {
