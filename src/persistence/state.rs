@@ -10,17 +10,18 @@ use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::{
-    BlockPosition, BlockStateKey, VoxelFluidLedger, VoxelFluidRecord,
+    BlockPosition, BlockStateKey, VoxelEditLedger, VoxelFluidLedger, VoxelFluidRecord,
     VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
 };
 
 pub const CURRENT_WORLD_STATE_FORMAT_VERSION: u32 = 9;
-pub const CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 1;
+pub const LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 2;
 pub const CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION: u32 = 2;
 pub const CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION: u32 = 1;
 
 fn default_voxel_edit_overlay_schema_version() -> u32 {
-    CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+    LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
 }
 
 fn default_voxel_inventory_schema_version() -> u32 {
@@ -71,6 +72,10 @@ pub struct WorldStateFile {
     /// Missing fields in format-1–7 saves deserialize as an empty overlay.
     #[serde(default)]
     pub voxel_edits: Vec<PersistedVoxelBlockEdit>,
+    /// Monotonic per-world edit cursor. It may exceed the number of unique saved positions
+    /// because repeated edits replace a position's latest value without erasing history.
+    #[serde(default)]
+    pub voxel_edit_ledger_revision: u64,
     /// Independent schema for player-owned item stacks; never aliases the legacy XZ mass ledger.
     #[serde(default = "default_voxel_inventory_schema_version")]
     pub voxel_inventory_schema_version: u32,
@@ -169,12 +174,27 @@ impl WorldStateFile {
             block_inventory: BTreeMap::new(),
             voxel_edit_overlay_schema_version: CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
             voxel_edits: Vec::new(),
+            voxel_edit_ledger_revision: 0,
             voxel_inventory_schema_version: CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
             voxel_inventory: VoxelInventory::default(),
             voxel_fluid_ledger_schema_version: CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
             voxel_fluid_ledger_revision: 0,
             settled_fluids: Vec::new(),
         }
+    }
+
+    /// Restores this world's canonical player edit overlay and its exact monotonic revision.
+    pub fn restore_voxel_edit_ledger(
+        &self,
+        ledger: &mut VoxelEditLedger,
+    ) -> std::result::Result<(), String> {
+        ledger.restore_world_with_revision_if_absent(
+            &self.world_id,
+            self.voxel_edit_ledger_revision,
+            self.voxel_edits
+                .iter()
+                .map(|edit| (edit.position, edit.state.clone())),
+        )
     }
 
     /// Restores this world's persisted settled-fluid sidecar into the world-scoped runtime ledger.
@@ -403,11 +423,30 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         path.display()
     );
     ensure!(
-        state.voxel_edit_overlay_schema_version == CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
-        "unsupported voxel edit overlay schema version {} in '{}' (supported: {})",
+        (LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION..=CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION)
+            .contains(&state.voxel_edit_overlay_schema_version),
+        "unsupported voxel edit overlay schema version {} in '{}' (supported: {}..={})",
         state.voxel_edit_overlay_schema_version,
         path.display(),
+        LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
         CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
+    );
+    // Schema v1 stored only one final state per position. It cannot recover how many times
+    // a position was overwritten, so migrate conservatively using the record count as a floor.
+    if state.voxel_edit_overlay_schema_version == LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION {
+        let minimum_revision = u64::try_from(state.voxel_edits.len())
+            .context("saved voxel edit count exceeds the revision cursor range")?;
+        state.voxel_edit_ledger_revision =
+            state.voxel_edit_ledger_revision.max(minimum_revision);
+        state.voxel_edit_overlay_schema_version = CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION;
+    }
+    let minimum_edit_revision = u64::try_from(state.voxel_edits.len())
+        .context("saved voxel edit count exceeds the revision cursor range")?;
+    ensure!(
+        state.voxel_edit_ledger_revision >= minimum_edit_revision,
+        "voxel edit ledger revision {} is below its {} saved records",
+        state.voxel_edit_ledger_revision,
+        minimum_edit_revision
     );
     ensure!(
         matches!(
@@ -871,6 +910,7 @@ mod tests {
     use super::{
         CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
         CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION, CURRENT_WORLD_STATE_FORMAT_VERSION,
+        LEGACY_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION,
         PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
         PersistedVoxelBlockEdit, PersistedVoxelFluidCell, ReplaceStage, WorldStateFile,
         atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
@@ -1052,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn version_eight_legacy_edit_array_loads_as_schema_one_without_coordinate_reinterpretation() {
+    fn version_eight_legacy_edit_array_migrates_to_schema_two_without_coordinate_reinterpretation() {
         let path = unique_save_path("version-eight-legacy-voxel-edits");
         let mut legacy = serde_json::to_value(sample_state()).unwrap();
         legacy["format_version"] = serde_json::json!(8);
@@ -1060,6 +1100,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("voxel_edit_overlay_schema_version");
+        legacy.as_object_mut().unwrap().remove("voxel_edit_ledger_revision");
         legacy["voxel_edits"].as_array_mut().unwrap().push(
             serde_json::to_value(PersistedVoxelBlockEdit {
                 position: [-128, -64, 127],
@@ -1070,20 +1111,21 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = WorldStateFile::load_or_default(&path, "test-world")
-            .expect("format-eight raw edit arrays must remain readable");
+            .expect("format-eight raw edit arrays must migrate to schema two");
 
         assert_eq!(loaded.format_version, CURRENT_WORLD_STATE_FORMAT_VERSION);
         assert_eq!(
             loaded.voxel_edit_overlay_schema_version,
             CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
         );
+        assert_eq!(loaded.voxel_edit_ledger_revision, 2);
         assert_eq!(loaded.voxel_edits.len(), 2);
         assert_eq!(loaded.voxel_edits[0].position, [-1, -17, 4]);
         assert_eq!(loaded.voxel_edits[1].position, [-128, -64, 127]);
         assert_eq!(loaded.voxel_edits[1].state, BlockStateKey::air());
 
-        // A format-8 read is upgraded in memory and its next serialization always emits the
-        // format-9 envelope plus the independently versioned schema-1 overlay marker.
+        // A format-8 read is upgraded in memory and its next serialization emits the exact
+        // schema-v2 cursor, while the v1 history limitation remains explicit.
         let rewritten = serde_json::to_value(&loaded)
             .expect("the upgraded format-eight state should serialize");
         assert_eq!(
@@ -1094,6 +1136,7 @@ mod tests {
             rewritten["voxel_edit_overlay_schema_version"],
             serde_json::json!(CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION)
         );
+        assert_eq!(rewritten["voxel_edit_ledger_revision"], serde_json::json!(2));
         assert_eq!(rewritten["voxel_edits"].as_array().unwrap().len(), 2);
 
         cleanup_save_files(&path);
@@ -1179,6 +1222,47 @@ mod tests {
             BlockStateKey::simple("minecraft:stone").unwrap()
         );
 
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn voxel_edit_ledger_revision_round_trips_and_restores_exactly() {
+        let path = unique_save_path("voxel-edit-ledger-revision");
+        let mut state = sample_state();
+        state.voxel_edit_ledger_revision = 7;
+        state.write_atomic(&path).unwrap();
+
+        let loaded = WorldStateFile::load_or_default(&path, "test-world").unwrap();
+        assert_eq!(loaded.voxel_edit_overlay_schema_version, 2);
+        assert_eq!(loaded.voxel_edits.len(), 1);
+        assert_eq!(loaded.voxel_edit_ledger_revision, 7);
+
+        let mut ledger = VoxelEditLedger::default();
+        loaded.restore_voxel_edit_ledger(&mut ledger).unwrap();
+        assert_eq!(ledger.edited_block_count("test-world"), 1);
+        assert_eq!(ledger.revision_for_world("test-world"), 7);
+        let next = ledger
+            .record(
+                "test-world",
+                BlockPosition { x: 9, y: 10, z: -11 },
+                BlockStateKey::simple("minecraft:stone").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(next, 8);
+        assert_eq!(ledger.revision_for_world("test-world"), 8);
+
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn voxel_edit_ledger_revision_below_saved_record_count_is_rejected() {
+        let path = unique_save_path("voxel-edit-ledger-revision-too-small");
+        let mut state = sample_state();
+        state.voxel_edit_ledger_revision = 0;
+        std::fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+        let error = WorldStateFile::load_or_default(&path, "test-world").unwrap_err();
+        assert!(error.to_string().contains("below its 1 saved records"));
         cleanup_save_files(&path);
     }
 
