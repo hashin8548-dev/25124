@@ -978,6 +978,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     segments_with_exclusive_construction_path: 0,
     direct_construction_count: 0,
     helper_return_count: 0,
+    unrelated_new_instruction_count: 0,
     registrar_last_invocation_count: 0,
     putstatic_immediately_after_registrar_count: 0,
   };
@@ -1053,9 +1054,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     const allNewInstructions = initializer.bytecode_summary.new_classes
       .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
     const directAllocations = allNewInstructions.filter((entry) => extendsBlock(entry.class_name));
-    if (allNewInstructions.length !== directAllocations.length) {
-      throw new Error("registry segment contains a non-block NEW allocation for " + blockId);
-    }
+    structure.unrelated_new_instruction_count += allNewInstructions.length - directAllocations.length;
     const directClasses = [...new Set(directAllocations.map((entry) => entry.class_name))];
     const hasDirect = directAllocations.length === 1;
     const hasHelper = rootFactoryCalls.length === 1;
@@ -1407,6 +1406,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     registry_segments_structurally_validated_count:registrationResult.registry_segment_structure.segments_with_exclusive_construction_path,
     direct_registry_construction_count:registrationResult.registry_segment_structure.direct_construction_count,
     helper_registry_construction_count:registrationResult.registry_segment_structure.helper_return_count,
+    unrelated_registry_new_instruction_count:registrationResult.registry_segment_structure.unrelated_new_instruction_count,
     cju_factory_method_count:registrationResult.observed_cju_factory_methods.length,
     method_declaration_count:methodDeclarations,method_body_count:methodBodies,method_without_code_count:methodDeclarations-methodBodies,
     method_body_bytes:methodBodyBytes,method_instruction_count:instructionCount,

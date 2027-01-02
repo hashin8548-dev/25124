@@ -304,7 +304,10 @@ function buildFactoryMethodFixture({
     interfaces: externalInterface ? ["com/mojang/serialization/Keyable"] : [],
   });
 
+  const nonBlockBuilder = createClassFileBuilder({ className: "example/NonBlock" });
+  const nonBlock = nonBlockBuilder.build();
   const registryBuilder = createClassFileBuilder({ className: "cju" });
+  const nonBlockClass = registryBuilder.addClass("example/NonBlock");
   const rootDescriptor = "(Ldqa;)Lcjt;";
   const rootFactory = registryBuilder.addMethodRef("cju", "a", rootDescriptor);
   const registrar = registryBuilder.addMethodRef("cju", "a", "(Ljava/lang/String;Lcjt;)Lcjt;");
@@ -395,6 +398,7 @@ function buildFactoryMethodFixture({
   const appendDirectNew = (classIndex) => initializer.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
   if (registryShapeConfig.constructionBeforeId) appendFactoryCall();
   initializer.push(0x12, id);
+  if (registryShapeConfig.nonBlockNew) appendDirectNew(nonBlockClass);
   if (registryShapeConfig.duplicateIdString) initializer.push(0x12, idAgain);
   if ((registryShapeConfig.directNewCount ?? (registryShapeConfig.mixedConstruction ? 1 : 0)) > 0) {
     appendDirectNew(leafClass);
@@ -425,6 +429,7 @@ function buildFactoryMethodFixture({
   };
   const classEntries = [
     { name: "cjt.class", bytes: cjt },
+    ...(registryShapeConfig.nonBlockNew ? [{ name: "example/NonBlock.class", bytes: nonBlock }] : []),
     { name: "example/LeafBlock.class", bytes: leaf },
     { name: "example/AlternateBlock.class", bytes: alternate },
     ...(helperClass ? [{ name: "example/Builder.class", bytes: helperClass }] : []),
@@ -598,6 +603,7 @@ test("registry helper-returned subclass resolves through NEW, matching construct
     segments_with_exclusive_construction_path: 1,
     direct_construction_count: 0,
     helper_return_count: 1,
+    unrelated_new_instruction_count: 0,
     registrar_last_invocation_count: 1,
     putstatic_immediately_after_registrar_count: 1,
   });
@@ -718,6 +724,19 @@ test("registry segments enforce one ID, exact registrar, one exclusive construct
       fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
     ), pattern, JSON.stringify(registryShape));
   }
+});
+
+test("non-block NEW instructions in a registry segment do not replace its unique block construction path", () => {
+  const fixture = buildFactoryMethodFixture({ registryShape: { nonBlockNew: true } });
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  );
+  assert.equal(extraction.registrations[0].implementation_class, "example.LeafBlock");
+  assert.equal(extraction.registry_segment_structure.helper_return_count, 1);
+  assert.equal(extraction.registry_segment_structure.direct_construction_count, 0);
+  assert.equal(extraction.registry_segment_structure.unrelated_new_instruction_count, 1);
+  assert.equal(extraction.coverage.unrelated_registry_new_instruction_count, 1);
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.NonBlock"), false);
 });
 
 test("external superclass and interface edges are recorded, excluded from source closure and terminate traversal", () => {
