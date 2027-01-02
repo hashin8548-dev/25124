@@ -21,6 +21,8 @@ pub(super) fn source_state_if_admitted(
     };
     if !matches!(&definition.capabilities.behavior, BlockBehaviorHandler::Static)
         || definition.capabilities.interactions.breakable
+        || definition.capabilities.mining.hardness != Some(-1.0)
+        || definition.capabilities.mining.diggable != Some(false)
     {
         return Ok(None);
     }
@@ -116,6 +118,8 @@ mod tests {
         let mut admitted = BlockStateDefinition::full_cube("minecraft:bedrock").unwrap();
         admitted.capabilities.behavior = BlockBehaviorHandler::Static;
         admitted.capabilities.interactions.breakable = false;
+        admitted.capabilities.mining.hardness = Some(-1.0);
+        admitted.capabilities.mining.diggable = Some(false);
         registry = BlockStateRegistry::new();
         registry.register(admitted).unwrap();
         assert_eq!(
@@ -132,4 +136,23 @@ mod tests {
         registry.register_placeable_unclassified(fallback).unwrap();
         assert!(source_state_if_admitted(&registry).unwrap().is_none());
     }
+    #[test]
+    fn static_unbreakable_state_without_exact_bedrock_mining_contract_stays_dormant() {
+        let mut registry = BlockStateRegistry::new();
+        let mut missing = BlockStateDefinition::full_cube("minecraft:bedrock").unwrap();
+        missing.capabilities.behavior = BlockBehaviorHandler::Static;
+        missing.capabilities.interactions.breakable = false;
+        registry.register(missing).unwrap();
+        assert!(source_state_if_admitted(&registry).unwrap().is_none());
+
+        let mut mismatched = BlockStateDefinition::full_cube("minecraft:bedrock").unwrap();
+        mismatched.capabilities.behavior = BlockBehaviorHandler::Static;
+        mismatched.capabilities.interactions.breakable = false;
+        mismatched.capabilities.mining.hardness = Some(1.5);
+        mismatched.capabilities.mining.diggable = Some(true);
+        registry = BlockStateRegistry::new();
+        registry.register(mismatched).unwrap();
+        assert!(source_state_if_admitted(&registry).unwrap().is_none());
+    }
+
 }
