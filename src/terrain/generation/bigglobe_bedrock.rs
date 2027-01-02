@@ -118,7 +118,7 @@ pub(super) fn source_offset_mask(
 }
 
 #[inline]
-fn source_seed_chain(
+pub(super) fn source_seed_chain(
     world_seed: u64,
     x: i32,
     z: i32,
@@ -133,7 +133,7 @@ fn source_seed_chain(
 /// Mirrors RandomScriptEnvironment.randomIf + Permuter.nextChancedBoolean(RandomGenerator,D):
 /// boundary probabilities return directly and do not consume RandomGenerator.nextDouble().
 #[inline]
-fn source_random_if(state: &mut u64, probability: f64) -> bool {
+pub(super) fn source_random_if(state: &mut u64, probability: f64) -> bool {
     if probability <= 0.0 {
         false
     } else if probability >= 1.0 {
@@ -155,7 +155,7 @@ fn permute(seed: u64, coordinate: i32) -> u64 {
 }
 
 #[inline]
-fn next_positive_double(state: &mut u64) -> f64 {
+pub(super) fn next_positive_double(state: &mut u64) -> f64 {
     *state = state.wrapping_add(PHI64);
     (stafford(*state) >> 11) as f64 * POSITIVE_DOUBLE_SCALE
 }

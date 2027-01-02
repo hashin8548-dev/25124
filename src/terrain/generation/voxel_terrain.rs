@@ -1240,4 +1240,91 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn voxel_surface_bigglobe_bedrock_seed_stages_match_owner_bytecode_vectors() {
+        let source_seed_chain = super::super::bigglobe_bedrock::source_seed_chain;
+        for (seed, x, z, decorator_y, expected) in [
+            (
+                0_u64,
+                0_i32,
+                0_i32,
+                -129_i32,
+                (
+                    0xB0C6_0ADF_8391_1D72_u64,
+                    0x989F_FCB5_55F7_71AF_u64,
+                    0x65E0_40DD_F323_80E6_u64,
+                ),
+            ),
+            (
+                0x25124_u64,
+                -41_i32,
+                -1_i32,
+                -65_i32,
+                (
+                    0x89C4_8EA9_8808_266A_u64,
+                    0x21BA_512A_879A_1378_u64,
+                    0x1E42_B65B_8FBC_A784_u64,
+                ),
+            ),
+            (
+                0x1234_5678_9ABC_DEF0_u64,
+                i32::MAX,
+                i32::MIN,
+                -65_i32,
+                (
+                    0xE4EE_09FA_A0EA_C9C7_u64,
+                    0xA718_E173_3CB1_3176_u64,
+                    0xE3F3_5B40_672A_BDF0_u64,
+                ),
+            ),
+            (
+                u64::MAX,
+                -1_i32,
+                -1_i32,
+                -1_i32,
+                (
+                    0xE9FB_62B6_77DB_F192_u64,
+                    0xE7EF_BFD3_90A0_1E3E_u64,
+                    0x6D1D_B907_D8C7_CF00_u64,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                source_seed_chain(seed, x, z, decorator_y),
+                expected,
+                "seed {seed:#018x}, XZ [{x}, {z}], decorator Y {decorator_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn voxel_surface_bigglobe_bedrock_random_if_preserves_source_draw_order() {
+        let source_seed_chain = super::super::bigglobe_bedrock::source_seed_chain;
+        let source_random_if = super::super::bigglobe_bedrock::source_random_if;
+        let next_positive_double = super::super::bigglobe_bedrock::next_positive_double;
+        let (_, _, feature_seed) = source_seed_chain(0, 0, 0, -129);
+        let mut state = feature_seed;
+
+        assert!(source_random_if(&mut state, 1.0));
+        assert_eq!(state, feature_seed, "offset zero is certain and consumes no draw");
+
+        for expected in [
+            0x3FD5_F4EA_1DE9_9CC6_u64,
+            0x3FDF_3007_DC61_1084_u64,
+            0x3FA8_C4A6_F5E6_3470_u64,
+        ] {
+            assert_eq!(next_positive_double(&mut state).to_bits(), expected);
+        }
+
+        let before_zero_probability = state;
+        assert!(!source_random_if(&mut state, 0.0));
+        assert_eq!(state, before_zero_probability);
+        assert_eq!(
+            state,
+            feature_seed.wrapping_add(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(3))
+        );
+    }
+
+
 }
