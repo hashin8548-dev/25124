@@ -1386,10 +1386,7 @@ pub fn resolve_block_placement_state(
 }
 
 
-/// Horizontal player orientation supplied by the placement context.
-///
-/// This is deliberately distinct from BlockFace: GlazedTerracottaBlock reads
-/// ItemUsageContext::getPlayerFacing(), not the clicked block-hit face.
+/// Horizontal player orientation read by GlazedTerracottaBlock at placement time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockPlacementFacing {
@@ -1410,61 +1407,129 @@ impl BlockPlacementFacing {
     }
 }
 
-const PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS: &[&str] = &[
-    "black_glazed_terracotta",
-    "blue_glazed_terracotta",
-    "brown_glazed_terracotta",
-    "cyan_glazed_terracotta",
-    "gray_glazed_terracotta",
-    "green_glazed_terracotta",
-    "light_blue_glazed_terracotta",
-    "light_gray_glazed_terracotta",
-    "lime_glazed_terracotta",
-    "magenta_glazed_terracotta",
-    "orange_glazed_terracotta",
-    "pink_glazed_terracotta",
-    "purple_glazed_terracotta",
-    "red_glazed_terracotta",
-    "white_glazed_terracotta",
-    "yellow_glazed_terracotta",
-];
-
-pub(crate) fn is_pinned_glazed_terracotta_identity(block_id: &NamespacedId) -> bool {
-    block_id.namespace() == "minecraft"
-        && PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS.contains(&block_id.path())
+/// The source method's input is part of the placement contract: Minecraft's
+/// ShulkerBoxBlock reads the clicked side, while GlazedTerracottaBlock reads
+/// horizontal player facing. These variants are intentionally not coercible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockFacingPlacementContext {
+    ClickedFace(BlockFace),
+    PlayerFacing(BlockPlacementFacing),
 }
 
-/// Applies the exact Minecraft 1.19.2 GlazedTerracottaBlock placement transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinnedFacingPlacementTransform {
+    ClickedFace,
+    OppositePlayerFacing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PinnedFacingPlacementRule {
+    block_path: &'static str,
+    transform: PinnedFacingPlacementTransform,
+}
+
+// Exact registration-identity table from the pinned 1.19.2 registry artifact.
+// Each row is keyed by the registered ID; source family or properties never
+// imply membership in this table.
+const PINNED_FACING_PLACEMENT_RULES: &[PinnedFacingPlacementRule] = &[
+    PinnedFacingPlacementRule { block_path: "black_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "blue_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "brown_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "cyan_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "gray_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "green_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "light_blue_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "light_gray_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "lime_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "magenta_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "orange_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "pink_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "purple_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "red_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "white_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "yellow_shulker_box", transform: PinnedFacingPlacementTransform::ClickedFace },
+    PinnedFacingPlacementRule { block_path: "black_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "blue_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "brown_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "cyan_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "gray_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "green_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "light_blue_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "light_gray_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "lime_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "magenta_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "orange_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "pink_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "purple_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "red_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "white_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+    PinnedFacingPlacementRule { block_path: "yellow_glazed_terracotta", transform: PinnedFacingPlacementTransform::OppositePlayerFacing },
+];
+
+fn pinned_facing_placement_rule(
+    block_id: &NamespacedId,
+) -> Option<PinnedFacingPlacementRule> {
+    if block_id.namespace() != "minecraft" {
+        return None;
+    }
+    PINNED_FACING_PLACEMENT_RULES
+        .iter()
+        .copied()
+        .find(|rule| rule.block_path == block_id.path())
+}
+
+pub(crate) fn is_pinned_shulker_box_identity(block_id: &NamespacedId) -> bool {
+    pinned_facing_placement_rule(block_id)
+        .is_some_and(|rule| rule.transform == PinnedFacingPlacementTransform::ClickedFace)
+}
+
+pub(crate) fn is_pinned_glazed_terracotta_identity(block_id: &NamespacedId) -> bool {
+    pinned_facing_placement_rule(block_id)
+        .is_some_and(|rule| rule.transform == PinnedFacingPlacementTransform::OppositePlayerFacing)
+}
+
+/// Resolve the pinned single-property horizontal/vertical facing placement family.
 ///
-/// Pinned source: registered class cms (GlazedTerracottaBlock), superclass
-/// cnf (HorizontalFacingBlock); class SHA-256
-/// 89d7ec446351f2f35ad595d8836aaa29d59ae7d4e0309fd79ee218fe77e846b2.
-/// The registered method cms#a(Lccx;)Lcvo; SHA-256 is
-/// d351c08211de5dc4ba0021d6759b4e6a4344f070df24510a44613dac1783809e.
-/// Its nine instructions read inherited FACING, call
-/// ItemUsageContext.getPlayerFacing(), call Direction.getOpposite(), and
-/// write the result with BlockState.with. No other class behavior is admitted.
+/// Minecraft 1.19.2 source proof:
+/// - ShulkerBoxBlock class cqj, SHA-256
+///   e44b9a7e0fd5df5bd8ee6053581057e925d680468d3d4181c548289faffdc12a;
+///   method cqj#a(Lccx;)Lcvo;, 18 code bytes / 8 instructions, SHA-256
+///   f125505a7cdbff4a0d6ae981d8bdbfa80ccd355810721757950ed5df6a68b556.
+///   It reads ShulkerBoxBlock.FACING, ItemUsageContext.getSide(), then
+///   writes that Direction to the state.
+/// - GlazedTerracottaBlock class cms, SHA-256
+///   89d7ec446351f2f35ad595d8836aaa29d59ae7d4e0309fd79ee218fe77e846b2;
+///   method cms#a(Lccx;)Lcvo;, 21 code bytes / 9 instructions, SHA-256
+///   d351c08211de5dc4ba0021d6759b4e6a4344f070df24510a44613dac1783809e.
+///   It reads HorizontalFacingBlock.FACING, getPlayerFacing(),
+///   Direction.getOpposite(), then writes the result.
 ///
-/// The checked-in catalogue currently supplies no runtime properties for this
-/// unresolved family. An empty Unclassified placement fallback therefore stays
-/// unchanged; only a loader-provided, exact single-property facing schema can
-/// activate this reducer. This function never synthesizes missing properties,
-/// alters behavior admission, or enables lifecycle triggers.
-pub fn resolve_glazed_terracotta_placement_state(
+/// The classes have additional block-entity, use, comparator, event, and
+/// piston methods. None are implemented or admitted here. Only the verified
+/// placement-state write is represented by the rule table below.
+///
+/// Current unresolved catalogue loading still supplies an empty-property
+/// Unclassified full-cube fallback for these identities. That fallback remains
+/// unchanged. This reducer activates only when a coordinator-provided runtime
+/// definition has exactly the canonical single facing property and remains
+/// Unclassified; it never fabricates schema or changes any admission gate.
+pub fn resolve_pinned_facing_placement_state(
     state: &BlockStateKey,
-    player_facing: BlockPlacementFacing,
+    context: BlockFacingPlacementContext,
     registry: &BlockStateRegistry,
 ) -> Result<BlockStateKey, String> {
     let canonical = registry.canonicalize(state)?;
-    if !is_pinned_glazed_terracotta_identity(&canonical.block_id) {
+    let Some(rule) = pinned_facing_placement_rule(&canonical.block_id) else {
         return Ok(canonical);
-    }
+    };
 
     let definition = registry
         .definition(&canonical.block_id)
         .ok_or_else(|| {
             format!(
-                "glazed terracotta placement '{}' has no registered definition",
+                "pinned facing placement '{}' has no registered definition",
                 canonical.block_id
             )
         })?;
@@ -1473,50 +1538,122 @@ pub fn resolve_glazed_terracotta_placement_state(
         BlockBehaviorHandler::Unclassified
     ) {
         return Err(format!(
-            "{} glazed terracotta placement fallback must remain Unclassified",
+            "{} facing placement fallback must remain Unclassified",
             canonical.block_id
         ));
     }
 
-    // The live production loader still installs an empty Unclassified full-cube
-    // fallback for this cohort. Keep it inert until the shared loader propagates
-    // the decoded canonical property; do not infer it from the block identity.
+    // The live production loader installs an empty-property fallback for these
+    // unresolved rows. Keep that fallback inert instead of inferring properties.
     if definition.properties.is_empty() {
         return Ok(canonical);
     }
     if definition.properties.len() != 1 {
         return Err(format!(
-            "{} glazed terracotta source schema must contain only facing",
+            "{} facing source schema must contain only the facing property",
             canonical.block_id
         ));
     }
 
-    let expected_facings = BTreeSet::from([
-        "east".to_owned(),
-        "north".to_owned(),
-        "south".to_owned(),
-        "west".to_owned(),
-    ]);
+    let (expected_facings, expected_default) = match rule.transform {
+        PinnedFacingPlacementTransform::ClickedFace => (
+            BTreeSet::from([
+                "down".to_owned(),
+                "east".to_owned(),
+                "north".to_owned(),
+                "south".to_owned(),
+                "up".to_owned(),
+                "west".to_owned(),
+            ]),
+            "up",
+        ),
+        PinnedFacingPlacementTransform::OppositePlayerFacing => (
+            BTreeSet::from([
+                "east".to_owned(),
+                "north".to_owned(),
+                "south".to_owned(),
+                "west".to_owned(),
+            ]),
+            "north",
+        ),
+    };
     let facing = definition.properties.get("facing").ok_or_else(|| {
         format!(
-            "{} glazed terracotta source schema is missing facing",
+            "{} facing source schema is missing facing",
             canonical.block_id
         )
     })?;
     if facing.allowed_values != expected_facings
-        || facing.default_value.as_deref() != Some("north")
+        || facing.default_value.as_deref() != Some(expected_default)
     {
         return Err(format!(
-            "{} glazed terracotta facing schema must be north/east/south/west with default north",
+            "{} facing source schema does not match the pinned family domain/default",
             canonical.block_id
         ));
     }
 
+    let facing_value = match (rule.transform, context) {
+        (
+            PinnedFacingPlacementTransform::ClickedFace,
+            BlockFacingPlacementContext::ClickedFace(face),
+        ) => match face {
+            BlockFace::Down => "down",
+            BlockFace::Up => "up",
+            BlockFace::North => "north",
+            BlockFace::South => "south",
+            BlockFace::West => "west",
+            BlockFace::East => "east",
+        },
+        (
+            PinnedFacingPlacementTransform::OppositePlayerFacing,
+            BlockFacingPlacementContext::PlayerFacing(player_facing),
+        ) => player_facing.opposite(),
+        (PinnedFacingPlacementTransform::ClickedFace, _) => {
+            return Err(format!(
+                "{} placement source requires the clicked block face",
+                canonical.block_id
+            ));
+        }
+        (PinnedFacingPlacementTransform::OppositePlayerFacing, _) => {
+            return Err(format!(
+                "{} placement source requires horizontal player facing",
+                canonical.block_id
+            ));
+        }
+    };
+
     let oriented = BlockStateKey::new(
         canonical.block_id,
-        [("facing".to_owned(), player_facing.opposite().to_owned())],
+        [("facing".to_owned(), facing_value.to_owned())],
     )?;
     registry.canonicalize(&oriented)
+}
+
+/// ShulkerBoxBlock convenience entry point: its source method consumes getSide().
+pub fn resolve_shulker_box_placement_state(
+    state: &BlockStateKey,
+    clicked_face: BlockFace,
+    registry: &BlockStateRegistry,
+) -> Result<BlockStateKey, String> {
+    resolve_pinned_facing_placement_state(
+        state,
+        BlockFacingPlacementContext::ClickedFace(clicked_face),
+        registry,
+    )
+}
+
+/// GlazedTerracottaBlock convenience entry point: its source method consumes
+/// opposite(getPlayerFacing()), not the clicked block face.
+pub fn resolve_glazed_terracotta_placement_state(
+    state: &BlockStateKey,
+    player_facing: BlockPlacementFacing,
+    registry: &BlockStateRegistry,
+) -> Result<BlockStateKey, String> {
+    resolve_pinned_facing_placement_state(
+        state,
+        BlockFacingPlacementContext::PlayerFacing(player_facing),
+        registry,
+    )
 }
 
 /// Evaluate a data-driven handler against one immutable owner snapshot. Returned writes are
@@ -2718,13 +2855,18 @@ mod tests {
     }
 
 
-    fn pinned_glazed_terracotta_definition(block_id: &str) -> BlockStateDefinition {
+
+    fn pinned_facing_definition(
+        block_id: &str,
+        values: &[&str],
+        default: &str,
+    ) -> BlockStateDefinition {
         let mut definition = BlockStateDefinition::full_cube(block_id).unwrap();
         definition.properties.insert(
             "facing".to_owned(),
             StatePropertyDefinition::enumeration(
-                ["north", "east", "south", "west"].map(str::to_owned),
-                Some("north".to_owned()),
+                values.iter().map(|value| (*value).to_owned()),
+                Some(default.to_owned()),
             )
             .unwrap(),
         );
@@ -2732,21 +2874,234 @@ mod tests {
         definition
     }
 
-    fn pinned_glazed_terracotta_registry() -> BlockStateRegistry {
+    fn pinned_glazed_terracotta_definition(block_id: &str) -> BlockStateDefinition {
+        pinned_facing_definition(
+            block_id,
+            &["north", "east", "south", "west"],
+            "north",
+        )
+    }
+
+    fn pinned_shulker_box_definition(block_id: &str) -> BlockStateDefinition {
+        pinned_facing_definition(
+            block_id,
+            &["north", "east", "south", "west", "up", "down"],
+            "up",
+        )
+    }
+
+    fn pinned_facing_placement_registry() -> BlockStateRegistry {
         let mut registry = BlockStateRegistry::new();
-        for path in PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS {
-            let block_id = format!("minecraft:{path}");
-            registry
-                .register_placeable_unclassified(pinned_glazed_terracotta_definition(&block_id))
-                .unwrap();
+        for rule in PINNED_FACING_PLACEMENT_RULES {
+            let block_id = format!("minecraft:{}", rule.block_path);
+            let definition = match rule.transform {
+                PinnedFacingPlacementTransform::ClickedFace => {
+                    pinned_shulker_box_definition(&block_id)
+                }
+                PinnedFacingPlacementTransform::OppositePlayerFacing => {
+                    pinned_glazed_terracotta_definition(&block_id)
+                }
+            };
+            registry.register_placeable_unclassified(definition).unwrap();
         }
         registry
     }
 
     #[test]
+    fn pinned_facing_placement_registry_is_exact_and_disjoint() {
+        let mut identities = BTreeSet::new();
+        let shulker = PINNED_FACING_PLACEMENT_RULES
+            .iter()
+            .filter(|rule| rule.transform == PinnedFacingPlacementTransform::ClickedFace)
+            .count();
+        let glazed = PINNED_FACING_PLACEMENT_RULES
+            .iter()
+            .filter(|rule| rule.transform == PinnedFacingPlacementTransform::OppositePlayerFacing)
+            .count();
+        assert_eq!(shulker, 17);
+        assert_eq!(glazed, 16);
+        assert_eq!(PINNED_FACING_PLACEMENT_RULES.len(), 33);
+        for rule in PINNED_FACING_PLACEMENT_RULES {
+            assert!(
+                identities.insert(rule.block_path),
+                "duplicate pinned facing placement ID {}",
+                rule.block_path
+            );
+        }
+        let registry = pinned_facing_placement_registry();
+        assert_eq!(identities.len(), 33);
+        for rule in PINNED_FACING_PLACEMENT_RULES {
+            let id = NamespacedId::parse(&format!("minecraft:{}", rule.block_path)).unwrap();
+            assert!(registry.definition(&id).is_some());
+        }
+    }
+
+    #[test]
+    fn shulker_box_placement_uses_clicked_face_for_all_pinned_identities() {
+        let identities = PINNED_FACING_PLACEMENT_RULES
+            .iter()
+            .filter(|rule| rule.transform == PinnedFacingPlacementTransform::ClickedFace)
+            .map(|rule| rule.block_path)
+            .collect::<Vec<_>>();
+        assert_eq!(identities.len(), 17);
+        let registry = pinned_facing_placement_registry();
+        for path in identities {
+            let block_id = format!("minecraft:{path}");
+            assert!(is_pinned_shulker_box_identity(&NamespacedId::parse(&block_id).unwrap()));
+            let selected = BlockStateKey::simple(&block_id).unwrap();
+            for face in BlockFace::ALL {
+                let placed =
+                    resolve_shulker_box_placement_state(&selected, face, &registry).unwrap();
+                let expected = match face {
+                    BlockFace::Down => "down",
+                    BlockFace::Up => "up",
+                    BlockFace::North => "north",
+                    BlockFace::South => "south",
+                    BlockFace::West => "west",
+                    BlockFace::East => "east",
+                };
+                assert_eq!(
+                    placed.property("facing"),
+                    Some(expected),
+                    "{block_id} on face {face:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shulker_box_empty_loader_fallback_stays_inert() {
+        let mut fallback =
+            BlockStateDefinition::full_cube("minecraft:shulker_box").unwrap();
+        fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
+        let mut registry = BlockStateRegistry::new();
+        registry.register_placeable_unclassified(fallback).unwrap();
+
+        let selected = state("minecraft:shulker_box");
+        for face in BlockFace::ALL {
+            assert_eq!(
+                resolve_shulker_box_placement_state(&selected, face, &registry).unwrap(),
+                selected,
+                "the unresolved loader fallback must not synthesize facing"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_facing_placement_rejects_context_schema_and_handler_mismatch() {
+        let registry = pinned_facing_placement_registry();
+        let glazed = state("minecraft:red_glazed_terracotta");
+        assert!(
+            resolve_pinned_facing_placement_state(
+                &glazed,
+                BlockFacingPlacementContext::ClickedFace(BlockFace::North),
+                &registry,
+            )
+            .is_err(),
+            "GlazedTerracottaBlock must not consume the clicked block face"
+        );
+        let shulker = state("minecraft:shulker_box");
+        assert!(
+            resolve_pinned_facing_placement_state(
+                &shulker,
+                BlockFacingPlacementContext::PlayerFacing(BlockPlacementFacing::East),
+                &registry,
+            )
+            .is_err(),
+            "ShulkerBoxBlock must not consume horizontal player facing"
+        );
+
+        let mut invalid_domain =
+            pinned_shulker_box_definition("minecraft:black_shulker_box");
+        invalid_domain.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "east", "south", "west", "up"].map(str::to_owned),
+                Some("up".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut invalid_registry = BlockStateRegistry::new();
+        invalid_registry.register_placeable_unclassified(invalid_domain).unwrap();
+        assert!(
+            resolve_shulker_box_placement_state(
+                &state("minecraft:black_shulker_box"),
+                BlockFace::Up,
+                &invalid_registry,
+            )
+            .is_err(),
+            "ShulkerBoxBlock requires all six canonical directions"
+        );
+
+        let mut invalid_default =
+            pinned_shulker_box_definition("minecraft:blue_shulker_box");
+        invalid_default.properties.insert(
+            "facing".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["north", "east", "south", "west", "up", "down"].map(str::to_owned),
+                Some("north".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut invalid_registry = BlockStateRegistry::new();
+        invalid_registry.register_placeable_unclassified(invalid_default).unwrap();
+        assert!(
+            resolve_shulker_box_placement_state(
+                &state("minecraft:blue_shulker_box"),
+                BlockFace::West,
+                &invalid_registry,
+            )
+            .is_err(),
+            "ShulkerBoxBlock requires the source default facing=up"
+        );
+
+        let mut extra_property =
+            pinned_shulker_box_definition("minecraft:white_shulker_box");
+        extra_property.properties.insert(
+            "waterlogged".to_owned(),
+            StatePropertyDefinition::enumeration(
+                ["false", "true"].map(str::to_owned),
+                Some("false".to_owned()),
+            )
+            .unwrap(),
+        );
+        let mut invalid_registry = BlockStateRegistry::new();
+        invalid_registry.register_placeable_unclassified(extra_property).unwrap();
+        assert!(
+            resolve_shulker_box_placement_state(
+                &state("minecraft:white_shulker_box"),
+                BlockFace::Down,
+                &invalid_registry,
+            )
+            .is_err(),
+            "extra undeclared source properties must fail closed"
+        );
+
+        let mut static_definition =
+            pinned_shulker_box_definition("minecraft:yellow_shulker_box");
+        static_definition.capabilities.behavior = BlockBehaviorHandler::Static;
+        let mut static_registry = BlockStateRegistry::new();
+        static_registry.register(static_definition).unwrap();
+        assert!(
+            resolve_shulker_box_placement_state(
+                &state("minecraft:yellow_shulker_box"),
+                BlockFace::East,
+                &static_registry,
+            )
+            .is_err(),
+            "placement-only transform must not override a non-Unclassified handler"
+        );
+    }
+
+    #[test]
     fn glazed_terracotta_placement_reverses_horizontal_player_facing_for_pinned_cohort() {
-        assert_eq!(PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS.len(), 16);
-        let registry = pinned_glazed_terracotta_registry();
+        let identities = PINNED_FACING_PLACEMENT_RULES
+            .iter()
+            .filter(|rule| rule.transform == PinnedFacingPlacementTransform::OppositePlayerFacing)
+            .map(|rule| rule.block_path)
+            .collect::<Vec<_>>();
+        assert_eq!(identities.len(), 16);
+        let registry = pinned_facing_placement_registry();
         let facings = [
             (BlockPlacementFacing::North, "south"),
             (BlockPlacementFacing::East, "west"),
@@ -2754,10 +3109,11 @@ mod tests {
             (BlockPlacementFacing::West, "east"),
         ];
 
-        let mut seen = BTreeSet::new();
-        for path in PINNED_GLAZED_TERRACOTTA_BLOCK_PATHS {
-            assert!(seen.insert(*path), "duplicate glazed terracotta path {path}");
+        for path in identities {
             let block_id = format!("minecraft:{path}");
+            assert!(is_pinned_glazed_terracotta_identity(
+                &NamespacedId::parse(&block_id).unwrap()
+            ));
             let selected = BlockStateKey::simple(&block_id).unwrap();
             for (player_facing, expected_facing) in facings {
                 let placed = resolve_glazed_terracotta_placement_state(
@@ -2802,90 +3158,6 @@ mod tests {
                 "the current generic loader fallback must not synthesize facing"
             );
         }
-    }
-
-    #[test]
-    fn glazed_terracotta_placement_rejects_inexact_schema_or_non_unclassified_handler() {
-        let mut invalid_domain =
-            pinned_glazed_terracotta_definition("minecraft:red_glazed_terracotta");
-        invalid_domain.properties.insert(
-            "facing".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["north", "south", "west"].map(str::to_owned),
-                Some("north".to_owned()),
-            )
-            .unwrap(),
-        );
-        let mut registry = BlockStateRegistry::new();
-        registry.register_placeable_unclassified(invalid_domain).unwrap();
-        assert!(
-            resolve_glazed_terracotta_placement_state(
-                &state("minecraft:red_glazed_terracotta"),
-                BlockPlacementFacing::North,
-                &registry,
-            )
-            .is_err(),
-            "a truncated cardinal direction domain must fail closed"
-        );
-
-        let mut invalid_default =
-            pinned_glazed_terracotta_definition("minecraft:blue_glazed_terracotta");
-        invalid_default.properties.insert(
-            "facing".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["north", "east", "south", "west"].map(str::to_owned),
-                Some("east".to_owned()),
-            )
-            .unwrap(),
-        );
-        let mut registry = BlockStateRegistry::new();
-        registry.register_placeable_unclassified(invalid_default).unwrap();
-        assert!(
-            resolve_glazed_terracotta_placement_state(
-                &state("minecraft:blue_glazed_terracotta"),
-                BlockPlacementFacing::West,
-                &registry,
-            )
-            .is_err(),
-            "a non-canonical default must fail closed"
-        );
-
-        let mut extra_property =
-            pinned_glazed_terracotta_definition("minecraft:white_glazed_terracotta");
-        extra_property.properties.insert(
-            "waterlogged".to_owned(),
-            StatePropertyDefinition::enumeration(
-                ["false", "true"].map(str::to_owned),
-                Some("false".to_owned()),
-            )
-            .unwrap(),
-        );
-        let mut registry = BlockStateRegistry::new();
-        registry.register_placeable_unclassified(extra_property).unwrap();
-        assert!(
-            resolve_glazed_terracotta_placement_state(
-                &state("minecraft:white_glazed_terracotta"),
-                BlockPlacementFacing::South,
-                &registry,
-            )
-            .is_err(),
-            "additional undeclared source properties must fail closed"
-        );
-
-        let mut static_definition =
-            pinned_glazed_terracotta_definition("minecraft:yellow_glazed_terracotta");
-        static_definition.capabilities.behavior = BlockBehaviorHandler::Static;
-        let mut registry = BlockStateRegistry::new();
-        registry.register(static_definition).unwrap();
-        assert!(
-            resolve_glazed_terracotta_placement_state(
-                &state("minecraft:yellow_glazed_terracotta"),
-                BlockPlacementFacing::East,
-                &registry,
-            )
-            .is_err(),
-            "the placement-only fallback cannot overwrite a non-Unclassified behavior"
-        );
     }
 
     #[test]
