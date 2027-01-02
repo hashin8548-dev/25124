@@ -423,6 +423,17 @@ function makeBlockers(items) {
   return items.sort((a, b) => a.code.localeCompare(b.code) || a.message.localeCompare(b.message));
 }
 
+function preserveSourceClosureBlockers(blockers, blockId, block) {
+  for (const sourceBlocker of block?.blockers ?? []) {
+    const normalized = stableValue(sourceBlocker);
+    blockers.push({
+      code: "source_closure_blocker",
+      message: `${blockId} source closure blocker: ${JSON.stringify(normalized)}`,
+      source_blocker: normalized
+    });
+  }
+}
+
 export function buildPreviewData({
   catalogue,
   catalogueBytes,
@@ -471,6 +482,7 @@ export function buildPreviewData({
       blockers.push({ code: "closure_out_of_index_scope", message: `canonical source '${canonical.canonical_source}' is outside the pinned Minecraft model closure index` });
     } else if (block.closure_status !== "complete" || (block.blockers ?? []).length > 0) {
       blockers.push({ code: "model_closure_incomplete", message: `source closure is ${block.closure_status} with ${(block.blockers ?? []).length} reported blockers` });
+      preserveSourceClosureBlockers(blockers, id, block);
     }
     if (!profile) {
       blockers.push({ code: "owner_visual_approval_missing", message: "no current owner visual-source approval profile exists for this identity" });

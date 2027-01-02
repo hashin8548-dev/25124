@@ -2276,6 +2276,231 @@ fn minecraft_model_unresolved_source_lane_uses_dirt_only_for_unmapped_owner_text
 }
 
 
+
+
+/// C79 acceptance: the populated strict preview loader and revision-aware production
+/// mesher must resolve all three approved render-only identities through exact owner PBR
+/// mappings, without registering a canonical block or invoking the generic Dirt fallback.
+#[test]
+fn c79_strict_three_entry_preview_loads_and_resolves_production_mesh_materials() {
+    let config = runtime_config();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let strict_catalogue = load_canonical_catalogue(&config);
+    let previews = crate::voxel::load_voxel_render_previews(
+        &root,
+        &config.paths.data_dir,
+        &config.paths.assets_dir,
+        &strict_catalogue,
+    )
+    .expect("the populated strict preview loader must resolve pinned owner assets");
+
+    let expected_ids = [
+        "minecraft:oak_log",
+        "minecraft:oak_planks",
+        "minecraft:sponge",
+    ];
+    assert_eq!(previews.len(), 3);
+    assert_eq!(
+        previews.iter().map(|entry| entry.block_id.as_str()).collect::<Vec<_>>(),
+        expected_ids
+    );
+    assert!(previews.policy.preview_only);
+    assert_eq!(
+        previews.policy.admission_effect,
+        crate::voxel::VoxelRenderPreviewAdmissionEffect::None
+    );
+    assert!(previews.iter().all(|entry| {
+        entry.status == crate::voxel::VoxelRenderPreviewStatus::Unresolved
+            && !entry.variants.is_empty()
+            && !entry.models.is_empty()
+            && entry.models.values().any(|model| !model.elements.is_empty())
+    }));
+    let wet_sponge = NamespacedId::parse("minecraft:wet_sponge").unwrap();
+    assert!(previews.get(&wet_sponge).is_none(), "Wet Sponge must remain excluded");
+
+    let catalogue_source =
+        fs::read_to_string(config.paths.data_dir.join("voxel_block_catalogue.json"))
+            .expect("canonical voxel catalogue must exist");
+    let catalogue = load_placeable_block_catalogue(
+        &catalogue_source,
+        CatalogueLoadContext {
+            project_root: config.paths.project_root.clone(),
+            data_root: config.paths.data_dir.clone(),
+            project_materials: &config.blocks,
+            assets_root: &config.paths.assets_dir,
+        },
+    )
+    .expect("generic placeability must remain available independently of source status");
+    let library = MinecraftBlockModelLibrary::load_implementation_manifest(
+        &root.join("target/voxel-catalogue-reference/voxel_block_implementation_manifest.json"),
+    )
+    .expect("the renderer workflow must build the pinned Minecraft 1.19.2 implementation artifact");
+    let adapter = SourceBlockstateGeometryAdapter::from_catalogue(&catalogue, &library)
+        .expect("all 995 canonical identities must retain their source geometry descriptors");
+
+    let mut expected_material_keys = BTreeSet::new();
+    for block_id in expected_ids {
+        let id = NamespacedId::parse(block_id).expect("canonical preview ID");
+        let preview = previews.get(&id).expect("strictly loaded preview entry");
+
+        let canonical = strict_catalogue
+            .ordered_entries
+            .iter()
+            .find(|entry| entry.block_id == block_id)
+            .expect("strict canonical catalogue identity");
+        assert_eq!(canonical.status, MappingStatus::Unresolved, "{block_id}");
+        assert!(canonical.definition.is_none(), "{block_id}");
+        assert!(canonical.material_handle.is_none(), "{block_id}");
+        assert!(canonical.collision_shape_id.is_none(), "{block_id}");
+        assert!(
+            strict_catalogue.registry.definition(&id).is_none(),
+            "{block_id} must remain absent from the strict registry"
+        );
+
+        let placeable = catalogue
+            .ordered_entries
+            .iter()
+            .find(|entry| entry.block_id == block_id)
+            .expect("generic placement catalogue identity");
+        assert_eq!(placeable.status, MappingStatus::Unresolved, "{block_id}");
+        assert!(
+            catalogue.registry.definition(&id).is_some(),
+            "{block_id} must remain generically placeable"
+        );
+
+        let descriptor = adapter
+            .descriptor(&id)
+            .expect("canonical source geometry descriptor");
+        assert_eq!(descriptor.mapping_status, MappingStatus::Unresolved, "{block_id}");
+        assert!(
+            descriptor.source_render_geometry_ready(),
+            "{block_id} must be render-ready without changing canonical status"
+        );
+
+        for model in preview.models.values() {
+            for element in &model.elements {
+                for face in &element.faces {
+                    assert_eq!(
+                        face.owner_material_handle,
+                        preview.owner_material.material_handle,
+                        "{block_id} resolved face owner handle"
+                    );
+                    let key = match face.owner_face_group.as_deref() {
+                        Some(group) => format!("{}::{group}", preview.owner_material.material_handle),
+                        None => preview.owner_material.material_handle.clone(),
+                    };
+                    expected_material_keys.insert(key);
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        expected_material_keys,
+        BTreeSet::from([
+            "oak_log::side".to_owned(),
+            "oak_log::top".to_owned(),
+            "oak_planks".to_owned(),
+            "sponge".to_owned(),
+        ])
+    );
+
+    let bounds = DimensionBounds::new(-64, 320).expect("valid Minecraft dimension bounds");
+    let mut chunks = (0..8)
+        .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+        .collect::<Vec<_>>();
+    for (block_id, x) in [
+        ("minecraft:oak_log", 1_i64),
+        ("minecraft:oak_planks", 4_i64),
+        ("minecraft:sponge", 7_i64),
+    ] {
+        chunks[0]
+            .set_block_state_registered(
+                BlockPosition { x, y: 32, z: 1 },
+                BlockStateKey::simple(block_id).expect("default generic placement state"),
+                &catalogue.registry,
+            )
+            .unwrap_or_else(|error| panic!("{block_id} must remain generically placeable: {error}"));
+    }
+    let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks)
+        .expect("C79 8x8 source region must be valid");
+    let shape_table = CollisionShapeTable::from_registry(&catalogue.registry)
+        .expect("C79 generic placement collision table must remain coherent");
+    let owner = VoxelWorldOwner::new_with_edit_ledger_revision(
+        "c79-three-preview-production-mesh",
+        1,
+        region.clone(),
+        catalogue.registry.clone(),
+        shape_table,
+        BTreeSet::new(),
+        BlockPosition { x: 0, y: 0, z: 0 },
+        0,
+    )
+    .expect("C79 disposable source owner must publish one coherent epoch");
+    let epoch = owner.read_epoch().expect("C79 owner epoch must be readable");
+    let revision = voxel_product_owner_revision(epoch.as_ref(), DVec3::ZERO)
+        .expect("C79 meshing must use the captured owner revision");
+
+    let owner_material_calls = std::cell::Cell::new(0usize);
+    let generic_material_calls = std::cell::Cell::new(0usize);
+    let output = build_voxel_region_products_with_source_models(
+        &region,
+        &catalogue.registry,
+        DVec3::ZERO,
+        None,
+        false,
+        &revision,
+        None,
+        &library,
+        &adapter,
+        |texture_id| {
+            owner_material_calls.set(owner_material_calls.get() + 1);
+            super::try_resolve_source_preview_owner_pbr_material_key(texture_id, &config)
+        },
+        |state, face, maps| {
+            generic_material_calls.set(generic_material_calls.get() + 1);
+            super::resolve_voxel_material_key(state, face, maps, &config)
+        },
+    )
+    .expect("C79 production mesher must use exact owner PBR mappings, not Dirt fallback");
+
+    assert_eq!(output.block_count, 3);
+    assert_eq!(output.visible_face_count, 18);
+    assert!(output.collider_shapes.is_empty());
+    assert_eq!(
+        owner_material_calls.get(),
+        4,
+        "Oak Log side/top, Oak Planks and Sponge each resolve their exact owner key once"
+    );
+    assert_eq!(
+        generic_material_calls.get(),
+        0,
+        "all three preview identities have exact owner PBR bindings"
+    );
+    let actual_material_keys = output
+        .meshes
+        .iter()
+        .map(|(_, material_key, _)| material_key.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual_material_keys, expected_material_keys);
+    assert_eq!(output.meshes.len(), expected_material_keys.len());
+
+    for key in &actual_material_keys {
+        let is_existing_owner_handle = match key.split_once("::") {
+            Some((material, face)) => config
+                .blocks
+                .blocks
+                .get(material)
+                .is_some_and(|definition| definition.textures.face_variants.contains_key(face)),
+            None => config.blocks.blocks.contains_key(key),
+        };
+        assert!(
+            is_existing_owner_handle,
+            "production mesh key '{key}' must reuse an existing configured owner material/face handle"
+        );
+    }
+}
+
 fn pinned_source_model_fixture() -> (LoadedBlockCatalogue, MinecraftBlockModelLibrary) {
     let config = runtime_config();
     let catalogue = load_canonical_catalogue(&config);

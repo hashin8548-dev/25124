@@ -208,6 +208,40 @@ test("incomplete closure produces a blocker and does not fabricate a preview",()
   assert.ok(diagnostic.blockers.some(b=>b.code==="model_closure_incomplete"));
 });
 
+
+test("preserves exact dependency, tint-index and shade=false closure blockers",()=>{
+  const inputs=makeInputs();
+  const target=inputs.closure.blocks.find(x=>x.block_id==="minecraft:sponge");
+  const sourceBlockers=[
+    {category:"missing_resource",kind:"model",resource_id:"minecraft:block/missing_dependency",resource_path:"assets/minecraft/models/block/missing_dependency.json"},
+    {category:"unsupported_construct",construct:"face.tintindex",resource_path:"assets/minecraft/models/block/sponge.json",element_index:0,face:"up"},
+    {category:"unsupported_construct",construct:"element.shade_false",resource_path:"assets/minecraft/models/block/sponge.json",element_index:1}
+  ];
+  target.closure_status="incomplete";
+  target.blockers=sourceBlockers;
+  inputs.closure.coverage.closure_status_counts={complete:910,incomplete:1};
+
+  const first=build(inputs),second=build(inputs);
+  const diagnostic=first.diagnostics.rows.find(x=>x.block_id==="minecraft:sponge");
+  const preserved=diagnostic.blockers
+    .filter(blocker=>blocker.code==="source_closure_blocker")
+    .map(blocker=>blocker.source_blocker)
+    .sort((left,right)=>JSON.stringify(left).localeCompare(JSON.stringify(right)));
+
+  assert.equal(first.manifest.entries.length,2);
+  assert.equal(diagnostic.preview_eligibility,"blocked");
+  assert.deepEqual(preserved,sourceBlockers.slice().sort((left,right)=>JSON.stringify(left).localeCompare(JSON.stringify(right))));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.message.includes("missing_dependency")));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.message.includes("face.tintindex")));
+  assert.ok(diagnostic.blockers.some(blocker=>blocker.message.includes("element.shade_false")));
+  assert.equal(first.diagnostics.rows.length,995);
+  assert.equal(first.diagnostics.rows.filter(row=>row.preview_eligibility==="preview_ready").length,2);
+  assert.ok(first.diagnostics.rows
+    .filter(row=>row.preview_eligibility==="blocked")
+    .every(row=>row.blockers.length>0),"every blocked canonical row must retain an explicit reason");
+  assert.equal(serializeJson(first.diagnostics),serializeJson(second.diagnostics));
+});
+
 test("rejects catalogue and closure status disagreement",()=>{
   const inputs=makeInputs();
   inputs.closure.blocks[1].catalogue_status="incompatible";
