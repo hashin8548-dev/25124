@@ -6,6 +6,7 @@ mod pbf;
 mod pbf_gpu;
 mod reference_abi;
 mod runtime;
+mod wake;
 mod shape;
 mod sim_params;
 mod waterfall_seed;
@@ -23,6 +24,12 @@ pub use runtime::{
     FluidRuntimeBlockProfile, FluidRuntimeProfileSet, FluidRuntimeStepReceipt,
     PreparedFluidRuntimeStep, commit_prepared_same_owner_fluid_fixed_step,
     prepare_same_owner_fluid_fixed_step, run_same_owner_fluid_fixed_step,
+};
+pub use wake::{
+    FLUID_OWNER_WAKE_SCHEMA_VERSION, FluidOwnerEventWakeFrontier, FluidOwnerIdentity,
+    FluidOwnerEventWakeIngestReceipt, FluidWakeCandidate, FluidWakePromotionReceipt,
+    MAX_FLUID_WAKE_CANDIDATES, MAX_FLUID_WAKE_EVENT_CELLS_PER_INGEST,
+    MAX_FLUID_WAKE_EVENTS_PER_INGEST,
 };
 pub use collision::{
     CollisionError, PbfBodyAabb, PbfCollisionWorld, REFERENCE_COLLISION_EPSILON_M,

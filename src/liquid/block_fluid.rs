@@ -19,7 +19,8 @@ pub const MAX_FLUID_CELLS_PER_STEP: usize = 16_384;
 pub const MAX_FLUID_DONORS_PER_STEP: usize = 4_096;
 pub const MAX_FLUID_WRITES_PER_STEP: usize = 8_192;
 pub const MAX_FLUID_PROFILE_STATES: usize = 256;
-pub const FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 2;
+pub const FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 3;
+pub const LEGACY_FLUID_PERSISTENCE_SCHEMA_VERSION: u32 = 2;
 
 /// Exact canonical voxel epoch used to derive a fluid intent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +187,10 @@ pub struct FluidPersistenceCheckpoint {
     /// was initialized but currently contains no active donors. Positions are absolute XYZ.
     #[serde(default)]
     pub active_donor_frontier: Option<Vec<FluidPersistentPosition>>,
+    /// Persisted event-driven wake intake, including stable owner identity, dedupe queue and
+    /// owner-event sequence cursor. The coordinator must save it atomically with this checkpoint.
+    #[serde(default)]
+    pub owner_event_wake_frontier: Option<super::wake::FluidOwnerEventWakeFrontier>,
     pub cells: Vec<FluidPersistentCell>,
 }
 
@@ -217,6 +222,17 @@ impl FluidPersistenceCheckpoint {
         snapshot: &FluidWorldSnapshot,
         active_donor_frontier: Option<&[BlockPosition]>,
         donor_cursor: FluidDonorCursor,
+    ) -> Result<Self, String> {
+        Self::capture_with_runtime_state_and_wakes(snapshot, active_donor_frontier, donor_cursor, None)
+    }
+
+    /// Capture settled cells, the caller's active donor frontier/cursor and the bounded owner-event
+    /// wake intake in one serializable liquid checkpoint.
+    pub fn capture_with_runtime_state_and_wakes(
+        snapshot: &FluidWorldSnapshot,
+        active_donor_frontier: Option<&[BlockPosition]>,
+        donor_cursor: FluidDonorCursor,
+        owner_event_wake_frontier: Option<&super::wake::FluidOwnerEventWakeFrontier>,
     ) -> Result<Self, String> {
         let mut ordered = BTreeMap::<PositionKey, FluidPersistentCell>::new();
         let mut seen = BTreeSet::new();
@@ -268,6 +284,7 @@ impl FluidPersistenceCheckpoint {
             tick: snapshot.tick,
             donor_cursor,
             active_donor_frontier,
+            owner_event_wake_frontier: owner_event_wake_frontier.cloned(),
             cells: ordered.into_values().collect(),
         };
         checkpoint.validate_structure()?;
@@ -275,11 +292,19 @@ impl FluidPersistenceCheckpoint {
     }
 
     pub fn validate_structure(&self) -> Result<(), String> {
-        if self.schema_version != FLUID_PERSISTENCE_SCHEMA_VERSION {
+        if self.schema_version != FLUID_PERSISTENCE_SCHEMA_VERSION
+            && self.schema_version != LEGACY_FLUID_PERSISTENCE_SCHEMA_VERSION
+        {
             return Err(format!(
-                "unsupported fluid persistence schema {}; expected {}",
-                self.schema_version, FLUID_PERSISTENCE_SCHEMA_VERSION
+                "unsupported fluid persistence schema {}; expected {} or legacy {}",
+                self.schema_version, FLUID_PERSISTENCE_SCHEMA_VERSION,
+                LEGACY_FLUID_PERSISTENCE_SCHEMA_VERSION
             ));
+        }
+        if self.schema_version == LEGACY_FLUID_PERSISTENCE_SCHEMA_VERSION
+            && self.owner_event_wake_frontier.is_some()
+        {
+            return Err("legacy fluid persistence schema cannot contain an owner-event wake frontier".to_owned());
         }
         if self.token.world_id.trim().is_empty()
             || self.token.world_id.trim() != self.token.world_id
@@ -323,6 +348,15 @@ impl FluidPersistenceCheckpoint {
                 }
             }
         }
+        if let Some(wakes) = &self.owner_event_wake_frontier {
+            wakes.validate_structure()?;
+            if wakes.owner_identity.world_id != self.token.world_id
+                || wakes.event_cursor > self.token.owner_epoch_sequence
+                || wakes.pending_event_sequence.is_some_and(|sequence| sequence > self.token.owner_epoch_sequence)
+            {
+                return Err("fluid persistence owner-event wake frontier does not match its captured world epoch".to_owned());
+            }
+        }
         Ok(())
     }
 
@@ -351,6 +385,7 @@ impl FluidPersistenceCheckpoint {
                 positions.iter().copied().map(BlockPosition::from).collect()
             }),
             donor_cursor: self.donor_cursor,
+            owner_event_wake_frontier: self.owner_event_wake_frontier.clone(),
         })
     }
 
@@ -563,6 +598,7 @@ pub struct FluidRuntimeCheckpointState {
     pub tick: u64,
     pub active_donor_frontier: Option<Vec<BlockPosition>>,
     pub donor_cursor: FluidDonorCursor,
+    pub owner_event_wake_frontier: Option<super::wake::FluidOwnerEventWakeFrontier>,
 }
 
 #[derive(Clone, Debug)]
@@ -1681,7 +1717,7 @@ mod tests {
         let checkpoint = FluidPersistenceCheckpoint::capture_with_runtime_state(
             &world, Some(&frontier), cursor,
         ).unwrap();
-        assert_eq!(checkpoint.schema_version, 2);
+        assert_eq!(checkpoint.schema_version, 3);
         assert_eq!(checkpoint.tick, world.tick);
         assert_eq!(
             checkpoint.active_donor_frontier,
@@ -2684,6 +2720,199 @@ mod tests {
         // The complete set admits air as replaceable; replacing it with a partial profile set
         // cannot be used by the driver because the exact dry state and receiver mapping are absent.
         let _ = (&mut fixture, incomplete);
+    }
+
+
+    #[test]
+    fn owner_event_wake_intake_promotes_only_event_backed_finite_donors() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+
+        let donor = pos(4, 8, 4);
+        let receiver = pos(4, 7, 4);
+        let mut fixture = runtime_fixture(
+            vec![(donor, SettledFluidCell { kind: FluidKind::Water, level: 3, source: false })],
+            Vec::new(),
+        );
+        let initial_epoch = fixture.owner.read_epoch().unwrap();
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&initial_epoch).unwrap();
+
+        // The pre-existing sidecar cell is not automatically a donor seed.
+        let no_events = wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+        assert_eq!(no_events.completed_events, 0);
+        let no_seed = wakes.promote_active_donor_wakes(
+            &fixture.owner, &fixture.fluid_ledger, &fixture.profiles,
+        ).unwrap();
+        assert!(no_seed.active_donor_positions.is_empty());
+
+        let mut donor_cursor = FluidDonorCursor::default();
+        run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut donor_cursor,
+            1,
+            runtime_rules(8),
+        ).unwrap();
+
+        let ingested = wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+        assert!(ingested.completed_events > 0);
+        assert!(ingested.queued_candidates >= 2);
+        let queue_after_first = wakes.pending_wakes.clone();
+
+        // Replaying the same owner epoch is idempotent: the sequence cursor prevents duplicates.
+        let replay = wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+        assert_eq!(replay.completed_events, 0);
+        assert_eq!(wakes.pending_wakes, queue_after_first);
+
+        let promoted = wakes.promote_active_donor_wakes(
+            &fixture.owner, &fixture.fluid_ledger, &fixture.profiles,
+        ).unwrap();
+        assert_eq!(promoted.active_donor_positions, vec![receiver, donor]);
+        assert!(wakes.pending_wakes.is_empty());
+    }
+
+    #[test]
+    fn owner_event_wake_rejection_preserves_cursor_and_pending_queue() {
+        use super::super::wake::{FluidOwnerEventWakeFrontier, FluidWakeCandidate};
+
+        let donor = pos(4, 8, 4);
+        let mut fixture = runtime_fixture(
+            vec![(donor, SettledFluidCell { kind: FluidKind::Water, level: 3, source: false })],
+            Vec::new(),
+        );
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&fixture.owner.read_epoch().unwrap()).unwrap();
+        let mut cursor = FluidDonorCursor::default();
+        run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            2,
+            runtime_rules(8),
+        ).unwrap();
+
+        // A foreign stable identity rejects without consuming the owner-event cursor.
+        let before = wakes.clone();
+        wakes.owner_identity.source_chunk_origin[0] += 8;
+        let rejected = wakes.ingest_owner_events(&fixture.owner, 8);
+        assert!(rejected.is_err());
+        assert_eq!(wakes.event_cursor, before.event_cursor);
+        assert_eq!(wakes.pending_wakes, before.pending_wakes);
+        wakes.owner_identity = before.owner_identity.clone();
+
+        // Fill the bounded dedupe queue with unrelated, valid owner-local keys. The next event
+        // cannot be admitted partially, and its sequence cursor must remain unchanged.
+        let epoch = fixture.owner.read_epoch().unwrap();
+        wakes.event_cursor = epoch.owner_epoch_sequence();
+        let provenance_sequence = wakes.event_cursor;
+        wakes.pending_wakes = (0..128_i64).flat_map(|x| {
+            (0..128_i64).map(move |z| FluidWakeCandidate {
+                position: pos(x, 100, z).into(),
+                first_event_sequence: provenance_sequence,
+                last_event_sequence: provenance_sequence,
+            })
+        }).collect();
+        // A second finite transfer publishes a fresh owner event whose wake positions are outside
+        // the synthetic high-Y dedupe keys.
+        run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            3,
+            runtime_rules(8),
+        ).unwrap();
+        let before_overflow = wakes.clone();
+        let overflow = wakes.ingest_owner_events(&fixture.owner, 8);
+        assert!(overflow.unwrap_err().contains("overflowed"));
+        assert_eq!(wakes.event_cursor, before_overflow.event_cursor);
+        assert_eq!(wakes.pending_wakes, before_overflow.pending_wakes);
+        assert_eq!(wakes.pending_wakes.len(), super::super::wake::MAX_FLUID_WAKE_CANDIDATES);
+    }
+
+    #[test]
+    fn owner_event_wake_checkpoint_round_trips_and_rejects_wrong_owner_epoch() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+
+        let donor = pos(4, 8, 4);
+        let mut fixture = runtime_fixture(
+            vec![(donor, SettledFluidCell { kind: FluidKind::Water, level: 3, source: false })],
+            Vec::new(),
+        );
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&fixture.owner.read_epoch().unwrap()).unwrap();
+        let mut cursor = FluidDonorCursor::default();
+        run_same_owner_fluid_fixed_step(
+            &fixture.owner,
+            &mut fixture.edit_ledger,
+            &mut fixture.fluid_ledger,
+            &fixture.profiles,
+            &[donor],
+            &mut cursor,
+            4,
+            runtime_rules(8),
+        ).unwrap();
+        wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+
+        let epoch = fixture.owner.read_epoch().unwrap();
+        let token = FluidWorldEpochToken {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            owner_epoch_sequence: epoch.owner_epoch_sequence(),
+            shape_table_revision: epoch.shape_table_revision(),
+            event_feed_sequence: epoch.event_feed_sequence(),
+            edit_ledger_revision: epoch.edit_ledger_revision(),
+            fluid_ledger_revision: epoch.fluid_ledger_revision(),
+        };
+        let mut cells = Vec::new();
+        for position in [donor, pos(4, 7, 4)] {
+            if let Some(record) = fixture.fluid_ledger.get(epoch.world_id(), position) {
+                let block_state = epoch.region().get_block_state(position).unwrap().unwrap();
+                let canonical = epoch.registry().canonicalize(&block_state).unwrap();
+                cells.push(FluidCellSnapshot {
+                    position,
+                    block_state: canonical.clone(),
+                    fluid: Some(SettledFluidCell {
+                        kind: record.value.kind,
+                        level: record.value.level,
+                        source: record.value.source,
+                    }),
+                    surface: fixture.profiles.get(&canonical).unwrap().clone(),
+                });
+            }
+        }
+        cells.sort_unstable_by_key(|cell| (cell.position.x, cell.position.y, cell.position.z));
+        let world = FluidWorldSnapshot {
+            token,
+            tick: 4,
+            donor_positions: vec![donor],
+            cells,
+        };
+        let checkpoint = FluidPersistenceCheckpoint::capture_with_runtime_state_and_wakes(
+            &world,
+            Some(&[donor]),
+            cursor,
+            Some(&wakes),
+        ).unwrap();
+        assert_eq!(checkpoint.schema_version, 3);
+        checkpoint.validate_structure().unwrap();
+        let bytes = serde_json::to_vec(&checkpoint).unwrap();
+        let restored: FluidPersistenceCheckpoint = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored, checkpoint);
+        restored.owner_event_wake_frontier.as_ref().unwrap()
+            .validate_for_epoch(&epoch).unwrap();
+
+        let mut wrong_owner = restored;
+        wrong_owner.owner_event_wake_frontier.as_mut().unwrap()
+            .owner_identity.terrain_coord[0] += 1;
+        assert!(wrong_owner.validate_structure().is_ok());
+        assert!(wrong_owner.owner_event_wake_frontier.as_ref().unwrap()
+            .validate_for_epoch(&epoch).is_err());
     }
 
 }
