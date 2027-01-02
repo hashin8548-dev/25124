@@ -302,6 +302,7 @@ fn save_world_on_f5(
             if let Some(previous) = snapshot.fluid_runtime_checkpoints.iter_mut().find(|saved| {
                 saved.owner_identity.world_id == checkpoint.owner_identity.world_id
                     && saved.owner_identity.terrain_coord == checkpoint.owner_identity.terrain_coord
+                    && saved.owner_identity.source_chunk_origin == checkpoint.owner_identity.source_chunk_origin
             }) {
                 *previous = checkpoint;
             } else {
@@ -309,7 +310,11 @@ fn save_world_on_f5(
             }
         }
         snapshot.fluid_runtime_checkpoints.sort_unstable_by_key(|checkpoint| {
-            (checkpoint.owner_identity.world_id.clone(), checkpoint.owner_identity.terrain_coord)
+            (
+                checkpoint.owner_identity.world_id.clone(),
+                checkpoint.owner_identity.terrain_coord,
+                checkpoint.owner_identity.source_chunk_origin,
+            )
         });
     }
 
