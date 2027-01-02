@@ -2049,7 +2049,7 @@ mod tests {
         let region = VoxelChunkRegion::new(
             [0, 0],
             [0, 0],
-            chunks.into_values().collect(),
+            chunks.into_values().collect::<Vec<VoxelChunk>>(),
         ).unwrap();
         let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
         let fluid_revision = initial.len() as u64;
