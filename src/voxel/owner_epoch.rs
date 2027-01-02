@@ -24,6 +24,8 @@ pub enum VoxelOwnerEpochChangeKind {
     /// The per-world edit ledger advanced in another region; this owner replayed its bounded
     /// owned/cardinal overlay and synchronized its cursor without rewriting unchanged chunks.
     EditLedgerSynchronized,
+    /// The per-world settled-fluid sidecar advanced and this owner validated its loaded state pins.
+    FluidLedgerSynchronized,
     Rebased,
 }
 
@@ -42,6 +44,8 @@ pub struct VoxelOwnerEpochEvent {
     /// Present for block-edit commits and owner cursor catch-up; identifies the matching
     /// session-overlay revision represented by this immutable epoch.
     pub edit_ledger_revision: Option<u64>,
+    /// Present when an owner synchronizes or commits the world-level settled-fluid sidecar.
+    pub fluid_ledger_revision: Option<u64>,
     pub edited_position: Option<BlockPosition>,
     pub previous_state: Option<BlockStateKey>,
     pub edited_state: Option<BlockStateKey>,
@@ -1113,6 +1117,7 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(committed_ledger_revision),
+            fluid_ledger_revision: None,
             edited_position: Some(destination),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -1229,6 +1234,35 @@ impl VoxelWorldOwner {
                 next_owner_epoch_sequence,
             )?;
             Ok((VoxelOwnerEpochChangeKind::EditLedgerSynchronized, None, None))
+        })
+    }
+
+    /// Advances this owner's cursor after the world-scoped fluid sidecar changes.
+    ///
+    /// The sidecar's absolute positions are checked against this immutable owner epoch before
+    /// publication. Records in other regions or currently unloaded chunks remain durable but
+    /// are validated when those source chunks are loaded into an owner. A bad state pin prevents
+    /// the cursor from advancing, so fluid simulation must keep deferring for this owner.
+    pub fn publish_fluid_ledger_revision(
+        &self,
+        ledger: &VoxelFluidLedger,
+    ) -> Result<Arc<VoxelWorldEpoch>, String> {
+        self.commit(|next| {
+            let revision = ledger.revision_for_world(&next.world_id);
+            if revision < next.fluid_ledger_revision {
+                return Err(format!(
+                    "voxel owner fluid-ledger revision regressed from {} to {}",
+                    next.fluid_ledger_revision, revision
+                ));
+            }
+            if revision == next.fluid_ledger_revision {
+                return Err(format!(
+                    "voxel owner already represents fluid-ledger revision {revision}"
+                ));
+            }
+            validate_fluid_ledger_for_epoch(next, ledger)?;
+            next.fluid_ledger_revision = revision;
+            Ok((VoxelOwnerEpochChangeKind::FluidLedgerSynchronized, None, None))
         })
     }
 
@@ -1615,6 +1649,7 @@ impl VoxelWorldOwner {
                 .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
+            fluid_ledger_revision: Some(fluid_ledger_revision),
             edited_position: single_write.map(|write| write.position),
             previous_state: single_write.map(|write| write.previous_state.clone()),
             edited_state: single_write.map(|write| write.state.clone()),
@@ -2026,6 +2061,7 @@ impl VoxelWorldOwner {
                 .and_then(|coord| changed_chunk_revisions.get(&coord).copied()),
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: Some(edit_ledger_revision),
+            fluid_ledger_revision: None,
             edited_position: single_write.map(|write| write.position),
             previous_state: single_write.map(|write| write.previous_block_state.clone()),
             edited_state: single_write.map(|write| write.block_state.clone()),
@@ -2153,6 +2189,7 @@ impl VoxelWorldOwner {
             chunk_revision: Some(chunk_revision),
             event_feed_sequence: chunk_event_sequence,
             edit_ledger_revision: Some(ledger_revision),
+            fluid_ledger_revision: None,
             edited_position: Some(position),
             previous_state: Some(previous_state.clone()),
             edited_state: Some(state.clone()),
@@ -2226,6 +2263,8 @@ impl VoxelWorldOwner {
             event_feed_sequence: next.event_feed_sequence,
             edit_ledger_revision: matches!(kind, VoxelOwnerEpochChangeKind::EditLedgerSynchronized)
                 .then_some(next.edit_ledger_revision),
+            fluid_ledger_revision: matches!(kind, VoxelOwnerEpochChangeKind::FluidLedgerSynchronized)
+                .then_some(next.fluid_ledger_revision),
             edited_position: None,
             previous_state: None,
             edited_state: None,
@@ -2275,7 +2314,9 @@ fn validate_fluid_ledger_for_epoch(
     for (position, record) in ledger.entries_for_world(&epoch.world_id) {
         let address = block_chunk_address(position.x, position.z);
         let coord = [address.chunk_x, address.chunk_z];
-        if !epoch.region.contains_source_chunk(coord) {
+        if !epoch.region.contains_source_chunk(coord) || !epoch.is_chunk_loaded(coord) {
+            // A sidecar record survives streaming unload. Its canonical block-state pin is
+            // revalidated after that source chunk becomes available again.
             continue;
         }
         record.validate()?;
