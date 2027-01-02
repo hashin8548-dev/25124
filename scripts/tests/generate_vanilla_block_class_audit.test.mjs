@@ -463,6 +463,8 @@ function buildFactoryMethodFixture({
   if (registryShapeConfig.wrongFactoryValue) {
     initializer.push(0x57, 0xb2, (wrongBlockField >>> 8) & 0xff, wrongBlockField & 0xff);
   }
+  if (registryShapeConfig.unsupportedRegistryOpcode) initializer.push(0x00);
+  if (registryShapeConfig.orphanedStackValue) initializer.push(0x01);
   if (secondFactory || registryShapeConfig.secondFactory) appendFactoryCall();
   if (!registryShapeConfig.omitRegistrar) {
     initializer.push(0xb8, (registrar >>> 8) & 0xff, registrar & 0xff);
@@ -802,6 +804,18 @@ test("registry registrar arguments must retain exact ID-literal and construction
     [{ wrongFactoryValue: true }, /registrar Block argument does not originate from the approved factory call/],
   ];
   for (const [registryShape, pattern] of cases) {
+    const fixture = buildFactoryMethodFixture({ registryShape });
+    assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+      fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+    ), pattern, JSON.stringify(registryShape));
+  }
+});
+
+test("registry registrar provenance rejects unallowlisted opcodes and unconsumed stack values", () => {
+  for (const [registryShape, pattern] of [
+    [{ unsupportedRegistryOpcode: true }, /unsupported straight-line registry opcode 0x00/],
+    [{ orphanedStackValue: true }, /unexpected operand-stack values remain below registrar arguments/],
+  ]) {
     const fixture = buildFactoryMethodFixture({ registryShape });
     assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
       fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
