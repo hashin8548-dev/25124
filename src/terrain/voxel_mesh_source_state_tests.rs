@@ -2438,52 +2438,44 @@ fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_
     )
     .expect("C79 disposable source owner must publish one coherent epoch");
     let epoch = owner.read_epoch().expect("C79 owner epoch must be readable");
-    let revision = voxel_product_owner_revision(epoch.as_ref(), DVec3::ZERO)
-        .expect("C79 meshing must use the captured owner revision");
-
-    let owner_material_calls = std::cell::Cell::<usize>::new(0);
-    let generic_material_calls = std::cell::Cell::<usize>::new(0);
-    let output = build_voxel_region_products_with_source_models(
+    let source_models = super::SourceModelBuildAssets {
+        library: std::sync::Arc::new(library),
+        adapter: std::sync::Arc::new(adapter),
+    };
+    // Exercise the exact production terrain builder: it wires the strict owner-PBR resolver,
+    // the existing generic Dirt fallback, and the separate canonical collider builders.
+    let output = super::build_voxel_region_output(
         &region,
         &catalogue.registry,
+        &config,
+        epoch.as_ref(),
         DVec3::ZERO,
+        Some([0, 0]),
         None,
-        false,
-        &revision,
-        None,
-        &library,
-        &adapter,
-        |texture_id: &NamespacedId| {
-            owner_material_calls.set(owner_material_calls.get() + 1);
-            super::try_resolve_source_preview_owner_pbr_material_key(texture_id, &config)
-        },
-        |state: &BlockStateKey, face: crate::voxel::BlockFace, maps: &crate::voxel::FaceTextureMaps| {
-            generic_material_calls.set(generic_material_calls.get() + 1);
-            super::resolve_voxel_material_key(state, face, maps, &config)
-        },
+        Some(&source_models),
     )
-    .expect("C79 production mesher must use exact owner PBR mappings, not Dirt fallback");
+    .expect("C79 production terrain builder must resolve exact owner PBR mappings without Dirt fallback");
 
     assert_eq!(output.block_count, 3);
     assert_eq!(output.visible_face_count, 18);
-    assert!(output.collider_shapes.is_empty());
-    assert_eq!(
-        owner_material_calls.get(),
-        4,
-        "Oak Log side/top, Oak Planks and Sponge each resolve their exact owner key once"
-    );
-    assert_eq!(
-        generic_material_calls.get(),
-        0,
-        "all three preview identities have exact owner PBR bindings"
-    );
-    let actual_material_keys: BTreeSet<String> = output
-        .meshes
+    let source_chunk = output
+        .chunks
+        .get(&[0, 0])
+        .expect("the loaded production source chunk must return render products");
+    assert_eq!(source_chunk.block_count, 3);
+    assert_eq!(source_chunk.visible_face_count, 18);
+
+    let actual_material_keys: BTreeSet<String> = source_chunk
+        .render_meshes
         .iter()
-        .map(|(_, material_key, _)| material_key.clone())
+        .map(|(material_key, _)| material_key.clone())
         .collect();
     assert_eq!(actual_material_keys, expected_material_keys);
-    assert_eq!(output.meshes.len(), expected_material_keys.len());
+    assert_eq!(source_chunk.render_meshes.len(), expected_material_keys.len());
+    assert!(
+        !actual_material_keys.contains("dirt"),
+        "the real production resolver must not fall back to Dirt for exact owner mappings"
+    );
 
     for key in &actual_material_keys {
         let is_existing_owner_handle = match key.split_once("::") {
