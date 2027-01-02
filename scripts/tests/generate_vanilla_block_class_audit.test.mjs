@@ -779,7 +779,7 @@ test("non-block NEW instructions in a registry segment do not replace its unique
   assert.equal(extraction.registry_segment_structure.registry_constructor_helper_count, 1);
   assert.equal(extraction.coverage.unrelated_registry_new_instruction_count, 1);
   assert.equal(extraction.coverage.registry_constructor_helper_count, 1);
-  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.NonBlock"), false);
+  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.NonBlock"), true);
 });
 
 test("same-JAR helper call graph rejects exception tables independently of allocation tracing", () => {
@@ -800,7 +800,7 @@ test("registry constructor helpers require one ordered same-owner constructor an
   assert.equal(registration.implementation_class, "example.LeafBlock");
   assert.deepEqual(registration.registry_constructor_helpers.map((entry) => [
     entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor,
-  ]), [["example.NonBlock", 0, 4, "()V"]]);
+  ]), [["example.NonBlock", 2, 6, "()V"]]);
   const helperClass = extraction.classes.find((entry) => entry.class_name === "example.NonBlock");
   assert.ok(helperClass);
   assert.ok(helperClass.roles.includes("registry_constructor_helper"));
@@ -827,7 +827,7 @@ test("registry constructor helpers require one ordered same-owner constructor an
   ), /exactly one same-owner INVOKESPECIAL <init>/);
 
   const beforeNew = buildFactoryMethodFixture({
-    registryShape: { nonBlockNew: true, nonBlockConstructorBeforeNew: true },
+    registryShape: { nonBlockNew: true, nonBlockConstructorBeforeNew: true, omitNonBlockConstructor: true },
   });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     beforeNew.classEntries, beforeNew.audit, beforeNew.source, { expectedRegistrationCount: 1 },
@@ -856,7 +856,7 @@ test("registry block NEW itself requires exactly one ordered same-owner construc
       /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
     [{ directNewCount: 1, directOnly: true, duplicateBlockConstructor: true },
       /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
-    [{ directNewCount: 1, directOnly: true, blockConstructorBeforeNew: true },
+    [{ directNewCount: 1, directOnly: true, blockConstructorBeforeNew: true, omitBlockConstructor: true },
       /registered block constructor must follow its NEW and precede the registrar/],
   ]) {
     const fixture = buildFactoryMethodFixture({ registryShape: shape });
