@@ -263,6 +263,14 @@ jobs:
         run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior::tests::sponge_absorption
       - name: Test Sponge owner-ledger transactions
         run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::immediate_sponge
+
+      - name: Test gated Sponge lifecycle event scheduling and deduplication
+        run: |
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::owner_placement_event_enqueues_and_commits_sponge_absorption
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::owner_neighbor_event_enqueues_and_commits_sponge_absorption
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::unresolved_sponge_behavior_descriptor_keeps_placement_dormant
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::sponge_neighbor_snapshot_rejects_stale_event_and_keeps_transaction_pending
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::scheduler_coalesces_replayed_sponge_lifecycle_requests
       - name: Test settled block-space fluid reducer
         run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox liquid::block_fluid::tests
       - name: Test fluid sidecar persistence and owner epoch synchronization
