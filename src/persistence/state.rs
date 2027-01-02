@@ -614,9 +614,10 @@ impl WorldStateFile {
             let key = (
                 checkpoint.owner_identity.world_id.clone(),
                 checkpoint.owner_identity.terrain_coord,
+                checkpoint.owner_identity.source_chunk_origin,
             );
             if previous_key.is_some_and(|prior| prior >= key) {
-                return Err("fluid runtime checkpoints must be unique and sorted by stable world/terrain owner".to_owned());
+                return Err("fluid runtime checkpoints must be unique and sorted by full stable world/terrain/source-origin identity".to_owned());
             }
             previous_key = Some(key);
             checkpoint.validate_structure(&self.world_id, &settled_positions)?;
@@ -634,10 +635,15 @@ impl WorldStateFile {
         self.validate_fluid_runtime_checkpoints()?;
         previous.validate_fluid_runtime_checkpoints()?;
         for old in &previous.fluid_runtime_checkpoints {
-            let key = (&old.owner_identity.world_id, old.owner_identity.terrain_coord);
+            let key = (
+                &old.owner_identity.world_id,
+                old.owner_identity.terrain_coord,
+                old.owner_identity.source_chunk_origin,
+            );
             let Some(next) = self.fluid_runtime_checkpoints.iter().find(|candidate| {
                 candidate.owner_identity.world_id == *key.0
                     && candidate.owner_identity.terrain_coord == key.1
+                    && candidate.owner_identity.source_chunk_origin == key.2
             }) else {
                 return Err(format!(
                     "fluid runtime checkpoint for owner {:?} was dropped from the replacement save",
@@ -2212,6 +2218,36 @@ mod tests {
     }
 
     #[test]
+    fn fluid_runtime_checkpoint_keeps_changed_owner_identity_as_a_separate_validated_entry() {
+        let mut previous = sample_state();
+        add_checkpoint_sidecar(&mut previous);
+        let mut next = previous.clone();
+
+        let mut new_owner = sample_runtime_checkpoint();
+        new_owner.owner_identity.source_chunk_origin = [8, 0];
+        new_owner.owner_event_wake_frontier.owner_identity = new_owner.owner_identity.clone();
+        new_owner.tick = 0;
+        new_owner.donor_cursor = FluidDonorCursor::default();
+        new_owner.active_donor_frontier = None;
+        new_owner.owner_event_wake_frontier.event_cursor = 0;
+
+        // Keep the old owner record byte-for-byte. A new identity is an explicit separate
+        // validated initialization, never a rebind of the previous queue/frontier.
+        next.fluid_runtime_checkpoints.push(new_owner);
+        next.fluid_runtime_checkpoints.sort_unstable_by_key(|checkpoint| (
+            checkpoint.owner_identity.world_id.clone(),
+            checkpoint.owner_identity.terrain_coord,
+            checkpoint.owner_identity.source_chunk_origin,
+        ));
+        next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap();
+        assert_eq!(next.fluid_runtime_checkpoints.len(), 2);
+        assert_eq!(
+            next.fluid_runtime_checkpoints.iter().find(|checkpoint| checkpoint.owner_identity.source_chunk_origin == [0, 0]),
+            previous.fluid_runtime_checkpoints.first()
+        );
+    }
+
+    #[test]
     fn fluid_runtime_checkpoint_rejects_identity_rebind_and_wake_frontier_overflow() {
         let mut previous = sample_state();
         add_checkpoint_sidecar(&mut previous);
@@ -2226,7 +2262,7 @@ mod tests {
         next.settled_fluids[0].position = [128, 0, 0];
         next.fluid_runtime_checkpoints[0].token.owner_epoch_sequence = 1;
         next.fluid_runtime_checkpoints[0].owner_event_wake_frontier.event_cursor = 1;
-        assert!(next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap_err().contains("identity or dimension changed"));
+        assert!(next.validate_fluid_runtime_checkpoint_updates_from(&previous).unwrap_err().contains("was dropped from the replacement save"));
 
         let mut overflow = sample_state();
         add_checkpoint_sidecar(&mut overflow);
