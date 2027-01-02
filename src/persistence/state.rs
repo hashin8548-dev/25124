@@ -10,12 +10,14 @@ use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::{
-    BlockStateKey, VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
+    BlockPosition, BlockStateKey, VoxelFluidLedger, VoxelFluidRecord,
+    VOXEL_ITEM_CATALOGUE_TARGET_VERSION, VoxelInventory, VoxelItemRegistry,
 };
 
 pub const CURRENT_WORLD_STATE_FORMAT_VERSION: u32 = 9;
 pub const CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION: u32 = 1;
 pub const CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION: u32 = 1;
 
 fn default_voxel_edit_overlay_schema_version() -> u32 {
     CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
@@ -23,6 +25,10 @@ fn default_voxel_edit_overlay_schema_version() -> u32 {
 
 fn default_voxel_inventory_schema_version() -> u32 {
     CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
+}
+
+fn default_voxel_fluid_ledger_schema_version() -> u32 {
+    CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION
 }
 
 #[derive(Resource, Clone, Debug, Deserialize, Serialize)]
@@ -71,6 +77,15 @@ pub struct WorldStateFile {
     /// Canonical namespaced player inventory. Absent in earlier saves and therefore empty.
     #[serde(default)]
     pub voxel_inventory: VoxelInventory,
+    /// Independent schema for settled voxel-fluid sidecar records.
+    #[serde(default = "default_voxel_fluid_ledger_schema_version")]
+    pub voxel_fluid_ledger_schema_version: u32,
+    /// Monotonic world-level sidecar cursor; may exceed the live record count after removals.
+    #[serde(default)]
+    pub voxel_fluid_ledger_revision: u64,
+    /// Absolute XYZ records pinned to canonical block states, independent of streaming residency.
+    #[serde(default)]
+    pub settled_fluids: Vec<PersistedVoxelFluidCell>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -95,6 +110,14 @@ pub struct PersistedVoxelBlockEdit {
     pub position: [i64; 3],
     /// Latest canonical semantic block state. Palette indices are never persisted.
     pub state: BlockStateKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedVoxelFluidCell {
+    /// Absolute block coordinate [X, Y, Z]; Y is range-checked against the runtime i32 domain.
+    pub position: [i64; 3],
+    pub record: VoxelFluidRecord,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -148,7 +171,29 @@ impl WorldStateFile {
             voxel_edits: Vec::new(),
             voxel_inventory_schema_version: CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
             voxel_inventory: VoxelInventory::default(),
+            voxel_fluid_ledger_schema_version: CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
+            voxel_fluid_ledger_revision: 0,
+            settled_fluids: Vec::new(),
         }
+    }
+
+    /// Restores this world's persisted settled-fluid sidecar into the world-scoped runtime ledger.
+    /// Terrain must apply canonical block edits and validate state pins before fluid commits.
+    pub fn restore_voxel_fluid_ledger(&self, ledger: &mut VoxelFluidLedger) -> Result<(), String> {
+        let mut entries = Vec::with_capacity(self.settled_fluids.len());
+        for cell in &self.settled_fluids {
+            entries.push((
+                BlockPosition {
+                    x: cell.position[0],
+                    y: i32::try_from(cell.position[1]).map_err(|_| {
+                        format!("persisted voxel fluid Y coordinate {} is outside the runtime i32 range", cell.position[1])
+                    })?,
+                    z: cell.position[2],
+                },
+                cell.record.clone(),
+            ));
+        }
+        ledger.restore_world_if_absent(&self.world_id, self.voxel_fluid_ledger_revision, entries)
     }
 
     #[cfg(test)]
@@ -374,6 +419,35 @@ fn load_valid_state(path: &Path, expected_world_id: &str) -> Result<Option<World
         path.display(),
         CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION
     );
+    ensure!(
+        state.voxel_fluid_ledger_schema_version == CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
+        "unsupported voxel fluid ledger schema version {} in '{}' (supported: {})",
+        state.voxel_fluid_ledger_schema_version,
+        path.display(),
+        CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION
+    );
+    ensure!(
+        state.voxel_fluid_ledger_revision >= state.settled_fluids.len() as u64,
+        "voxel fluid ledger revision {} is below its {} live records",
+        state.voxel_fluid_ledger_revision,
+        state.settled_fluids.len()
+    );
+    let mut fluid_positions = BTreeSet::new();
+    for (index, cell) in state.settled_fluids.iter().enumerate() {
+        ensure!(
+            i32::try_from(cell.position[1]).is_ok(),
+            "save contains an out-of-range voxel fluid Y coordinate at record {index}"
+        );
+        ensure!(
+            fluid_positions.insert(cell.position),
+            "save contains duplicate voxel fluid coordinate {:?}",
+            cell.position
+        );
+        cell.record.validate().map_err(|error| {
+            anyhow!("save contains an invalid voxel fluid record at record {index}: {error}")
+        })?;
+    }
+
     ensure!(
         state.world_id == expected_world_id,
         "save belongs to world '{}', but the active world is '{}'",
@@ -795,14 +869,15 @@ fn sync_directory(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION,
-        CURRENT_WORLD_STATE_FORMAT_VERSION, PersistedBlockCell, PersistedBodyState,
-        PersistedTerrainExcavation, PersistedVoxelBlockEdit, ReplaceStage, WorldStateFile,
+        CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION,
+        CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION, CURRENT_WORLD_STATE_FORMAT_VERSION,
+        PersistedBlockCell, PersistedBodyState, PersistedTerrainExcavation,
+        PersistedVoxelBlockEdit, PersistedVoxelFluidCell, ReplaceStage, WorldStateFile,
         atomic_replace_with_hook, backup_path, previous_path, previous_temp_path, temp_path,
     };
     use crate::voxel::{
-        BlockPosition, BlockStateKey, NamespacedId, VoxelEditLedger, VoxelInventory,
-        VoxelItemRegistry,
+        BlockPosition, BlockStateKey, FluidKind, NamespacedId, VoxelEditLedger,
+        VoxelFluidLedger, VoxelFluidRecord, VoxelFluidValue, VoxelInventory, VoxelItemRegistry,
     };
     use anyhow::anyhow;
     use std::path::{Path, PathBuf};
@@ -1564,6 +1639,67 @@ mod tests {
                 .to_string()
                 .contains("unsupported voxel inventory schema version")
         );
+    }
+
+    #[test]
+    fn settled_fluid_sidecar_round_trips_absolute_records_and_world_revision() {
+        let path = unique_save_path("settled-fluid-sidecar");
+        let mut state = sample_state();
+        state.voxel_fluid_ledger_revision = 9;
+        state.settled_fluids = vec![
+            PersistedVoxelFluidCell {
+                position: [-128, -64, 127],
+                record: VoxelFluidRecord {
+                    block_state: BlockStateKey::simple("minecraft:water").unwrap(),
+                    value: VoxelFluidValue { kind: FluidKind::Water, level: 5, source: false },
+                },
+            },
+            PersistedVoxelFluidCell {
+                position: [256, 72, -512],
+                record: VoxelFluidRecord {
+                    block_state: BlockStateKey::simple("minecraft:lava").unwrap(),
+                    value: VoxelFluidValue { kind: FluidKind::Lava, level: 2, source: true },
+                },
+            },
+        ];
+        state.write_atomic(&path).unwrap();
+        let loaded = WorldStateFile::load_or_default(&path, "test-world").unwrap();
+        assert_eq!(loaded.voxel_fluid_ledger_schema_version, CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION);
+        assert_eq!(loaded.voxel_fluid_ledger_revision, 9);
+        assert_eq!(loaded.settled_fluids, state.settled_fluids);
+        let mut ledger = VoxelFluidLedger::default();
+        loaded.restore_voxel_fluid_ledger(&mut ledger).unwrap();
+        assert_eq!(ledger.revision_for_world("test-world"), 9);
+        assert_eq!(ledger.record_count("test-world"), 2);
+        assert_eq!(ledger.entries_for_world("test-world")[0].0, BlockPosition { x: -128, y: -64, z: 127 });
+        cleanup_save_files(&path);
+    }
+
+    #[test]
+    fn settled_fluid_sidecar_rejects_duplicate_positions_and_invalid_revisions() {
+        let path = unique_save_path("settled-fluid-sidecar-invalid");
+        let record = VoxelFluidRecord {
+            block_state: BlockStateKey::simple("minecraft:water").unwrap(),
+            value: VoxelFluidValue { kind: FluidKind::Water, level: 3, source: false },
+        };
+        let mut duplicate = sample_state();
+        duplicate.settled_fluids = vec![
+            PersistedVoxelFluidCell { position: [1, 2, 3], record: record.clone() },
+            PersistedVoxelFluidCell { position: [1, 2, 3], record: record.clone() },
+        ];
+        duplicate.voxel_fluid_ledger_revision = 2;
+        duplicate.write_atomic(&path).unwrap();
+        assert!(WorldStateFile::load_or_default(&path, "test-world")
+            .unwrap_err().to_string().contains("duplicate voxel fluid coordinate"));
+        let mut invalid = sample_state();
+        invalid.settled_fluids.push(PersistedVoxelFluidCell {
+            position: [0, 0, 0], record,
+        });
+        invalid.voxel_fluid_ledger_revision = 0;
+        invalid.write_atomic(&path).unwrap();
+        assert!(WorldStateFile::load_or_default(&path, "test-world")
+            .unwrap_err().to_string().contains("below its 1 live records"));
+        cleanup_save_files(&path);
     }
 
     #[test]
