@@ -2521,6 +2521,7 @@ fn handle_world_selection(
     mut config: ResMut<RuntimeConfig>,
     mut world_state: ResMut<WorldStateFile>,
     mut voxel_edit_ledger: ResMut<crate::voxel::VoxelEditLedger>,
+    mut voxel_fluid_ledger: ResMut<crate::voxel::VoxelFluidLedger>,
     mut save_target: ResMut<WorldSaveTarget>,
     mut journal: ResMut<DestructionJournal>,
     mut gravity: ResMut<Gravity>,
@@ -2591,6 +2592,15 @@ fn handle_world_selection(
             selected.world.id
         );
         feedback.message = "Could not restore the selected world's voxel edits.".to_owned();
+        feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
+    if let Err(error) = selected_state.restore_voxel_fluid_ledger(&mut voxel_fluid_ledger) {
+        error!(
+            "Could not restore settled voxel fluids for '{}': {error}",
+            selected.world.id
+        );
+        feedback.message = "Could not restore the selected world's settled fluid state.".to_owned();
         feedback.tone = MenuFeedbackTone::Notice;
         return;
     }
@@ -2791,6 +2801,12 @@ fn handle_create_world(
     ) {
         error!("Could not initialize voxel edits for generated world: {error}");
         feedback.message = "Could not initialize the new world's voxel edits.".to_owned();
+        feedback.tone = MenuFeedbackTone::Notice;
+        return;
+    }
+    if let Err(error) = selected_state.restore_voxel_fluid_ledger(&mut voxel_fluid_ledger) {
+        error!("Could not initialize settled voxel fluids for generated world: {error}");
+        feedback.message = "Could not initialize the new world's settled fluid state.".to_owned();
         feedback.tone = MenuFeedbackTone::Notice;
         return;
     }
