@@ -2403,7 +2403,7 @@ mod tests {
                 .filter(|entry| {
                     NamespacedId::parse(&entry.block_id)
                         .ok()
-                        .is_some_and(|id| super::behavior::is_pinned_pillar_identity(&id))
+                        .is_some_and(|id| super::super::behavior::is_pinned_pillar_identity(&id))
                 })
                 .count(),
             46,
@@ -4121,7 +4121,7 @@ mod tests {
                 entry.block_id
             );
             if !matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly) {
-                if super::behavior::is_pinned_pillar_identity(&id) {
+                if super::super::behavior::is_pinned_pillar_identity(&id) {
                     assert_eq!(entry.status, MappingStatus::Unresolved);
                     assert_eq!(definition.properties.len(), 1);
                     let axis = definition.properties.get("axis").expect("pinned axis property");
