@@ -4753,8 +4753,8 @@ mod tests {
         );
         assert_eq!(
             after.world_revision(),
-            before.world_revision() + 1,
-            "same-owner placement must advance the world revision exactly once"
+            before.world_revision(),
+            "a block edit advances the owner epoch and edit ledger, not the world revision"
         );
         assert_eq!(after.edit_ledger_revision(), 1);
         assert_eq!(

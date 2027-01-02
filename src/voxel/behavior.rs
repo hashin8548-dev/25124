@@ -2937,6 +2937,12 @@ mod tests {
         let selected = BlockStateKey::simple("test:red_glazed_terracotta").unwrap();
         let mut registry = BlockStateRegistry::new();
         registry.register_placeable_unclassified(definition).unwrap();
+        let canonical = registry.canonicalize(&selected).unwrap();
+        assert_eq!(
+            canonical.property("facing"),
+            Some("north"),
+            "non-cohort identity retains its own canonical default state"
+        );
         assert_eq!(
             resolve_glazed_terracotta_placement_state(
                 &selected,
@@ -2944,7 +2950,7 @@ mod tests {
                 &registry
             )
             .unwrap(),
-            selected
+            canonical
         );
     }
 
