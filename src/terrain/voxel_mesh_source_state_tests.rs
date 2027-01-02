@@ -2441,8 +2441,8 @@ fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_
     let revision = voxel_product_owner_revision(epoch.as_ref(), DVec3::ZERO)
         .expect("C79 meshing must use the captured owner revision");
 
-    let owner_material_calls = std::cell::Cell::new(0usize);
-    let generic_material_calls = std::cell::Cell::new(0usize);
+    let owner_material_calls = std::cell::Cell::<usize>::new(0);
+    let generic_material_calls = std::cell::Cell::<usize>::new(0);
     let output = build_voxel_region_products_with_source_models(
         &region,
         &catalogue.registry,
@@ -2453,11 +2453,11 @@ fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_
         None,
         &library,
         &adapter,
-        |texture_id| {
+        |texture_id: &NamespacedId| {
             owner_material_calls.set(owner_material_calls.get() + 1);
             super::try_resolve_source_preview_owner_pbr_material_key(texture_id, &config)
         },
-        |state, face, maps| {
+        |state: &BlockStateKey, face: crate::voxel::BlockFace, maps: &crate::voxel::FaceTextureMaps| {
             generic_material_calls.set(generic_material_calls.get() + 1);
             super::resolve_voxel_material_key(state, face, maps, &config)
         },
@@ -2477,11 +2477,11 @@ fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_
         0,
         "all three preview identities have exact owner PBR bindings"
     );
-    let actual_material_keys = output
+    let actual_material_keys: BTreeSet<String> = output
         .meshes
         .iter()
         .map(|(_, material_key, _)| material_key.clone())
-        .collect::<BTreeSet<_>>();
+        .collect();
     assert_eq!(actual_material_keys, expected_material_keys);
     assert_eq!(output.meshes.len(), expected_material_keys.len());
 
