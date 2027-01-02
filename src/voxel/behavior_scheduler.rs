@@ -13,8 +13,9 @@ use std::{
 use bevy::prelude::Resource;
 
 use super::{
-    BlockBehaviorInput, BlockBehaviorRegistry, BlockBehaviorTrigger, BlockBehaviorWrite,
-    BlockPosition, BlockStateKey, DimensionBounds, SOURCE_CHUNKS_PER_TERRAIN_REGION,
+    BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorRegistry, BlockBehaviorTrigger,
+    BlockBehaviorWrite, BlockPosition, BlockStateKey, DimensionBounds,
+    SOURCE_CHUNKS_PER_TERRAIN_REGION,
     VoxelBehaviorCommitResult, VoxelEditLedger, VoxelOwnerEpochEvent, VoxelWorldEpoch,
     VoxelWorldOwner, block_chunk_address, evaluate_block_behavior,
 };
@@ -76,6 +77,8 @@ pub struct BlockBehaviorScheduleRequest {
     pub position: BlockPosition,
     pub expected_state: BlockStateKey,
     pub trigger: BlockBehaviorTrigger,
+    /// Previous canonical state for a queued Sponge placement callback.
+    pub previous_state: Option<BlockStateKey>,
 }
 
 /// A state-pinned behavior event. The sequence is monotonic within one scheduler instance and is
@@ -88,12 +91,73 @@ pub struct BlockBehaviorScheduledEvent {
     pub position: BlockPosition,
     pub expected_state: BlockStateKey,
     pub trigger: BlockBehaviorTrigger,
+    pub previous_state: Option<BlockStateKey>,
 }
 
 impl BlockBehaviorScheduledEvent {
     pub fn key(&self) -> (u64, u64) {
         (self.due_tick, self.sequence)
     }
+
+    fn identity(&self) -> BlockBehaviorScheduleIdentity {
+        behavior_schedule_identity(
+            &self.owner_scope,
+            self.due_tick,
+            self.position,
+            &self.expected_state,
+            self.trigger,
+            self.previous_state.as_ref(),
+        )
+    }
+}
+
+/// Stable identity for pending callback deduplication. Placement/neighbor work ignores the
+/// causal tick so owner-history replay cannot enqueue the same state-pinned callback twice.
+/// Scheduled/random ticks retain their due tick and therefore remain distinct instances.
+type BlockBehaviorScheduleIdentity = (
+    BlockBehaviorOwnerScope,
+    u64,
+    (i64, i32, i64),
+    BlockStateKey,
+    u8,
+    Option<BlockStateKey>,
+);
+
+fn behavior_trigger_order(trigger: BlockBehaviorTrigger) -> u8 {
+    match trigger {
+        BlockBehaviorTrigger::Placement => 0,
+        BlockBehaviorTrigger::Interaction => 1,
+        BlockBehaviorTrigger::NeighborUpdate => 2,
+        BlockBehaviorTrigger::ScheduledTick => 3,
+        BlockBehaviorTrigger::RandomTick => 4,
+        BlockBehaviorTrigger::FluidUpdate => 5,
+    }
+}
+
+fn behavior_schedule_identity(
+    owner_scope: &BlockBehaviorOwnerScope,
+    due_tick: u64,
+    position: BlockPosition,
+    expected_state: &BlockStateKey,
+    trigger: BlockBehaviorTrigger,
+    previous_state: Option<&BlockStateKey>,
+) -> BlockBehaviorScheduleIdentity {
+    let identity_tick = if matches!(
+        trigger,
+        BlockBehaviorTrigger::Placement | BlockBehaviorTrigger::NeighborUpdate
+    ) {
+        0
+    } else {
+        due_tick
+    };
+    (
+        owner_scope.clone(),
+        identity_tick,
+        (position.x, position.y, position.z),
+        expected_state.clone(),
+        behavior_trigger_order(trigger),
+        previous_state.cloned(),
+    )
 }
 
 /// Result of resolving one candidate neighbor against the current immutable owner snapshots.
@@ -123,6 +187,25 @@ pub struct BlockBehaviorNeighborhoodSnapshotSet {
 }
 
 impl BlockBehaviorNeighborhoodSnapshotSet {
+    /// Rejects use of a neighborhood after its source owner published a replacement epoch.
+    /// Numeric world revisions are insufficient because owners can republish within one revision.
+    pub fn validate_current_source_epoch(
+        &self,
+        current_epoch: &VoxelWorldEpoch,
+    ) -> Result<(), String> {
+        let source_origin = self.source_scope.source_chunk_origin();
+        let Some(snapshot_epoch) = self.owner_epochs.get(&source_origin) else {
+            return Err("behavior snapshot set does not contain its source owner".to_owned());
+        };
+        if !std::ptr::eq(snapshot_epoch.as_ref(), current_epoch) {
+            return Err(
+                "behavior neighborhood source epoch was superseded before event execution"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Creates a bounded snapshot set from one source owner and its four cardinal neighbors.
     ///
     /// Missing neighbors are intentionally omitted and resolve as Unavailable. Diagonal
@@ -295,6 +378,106 @@ pub fn derive_neighbor_update_requests_from_snapshots(
     derive_neighbor_update_requests(source_scope, events, current_tick, behaviors, |position| {
         snapshots.sample_neighborhood(position)
     })
+}
+
+
+/// Derives Sponge placement callbacks only when the canonical block descriptor and behavior
+/// registry both expose the exact registerable SpongeWaterAbsorption handler. Generic placement
+/// fallbacks and blocked/unresolved behavior definitions deliberately produce no lifecycle event.
+pub fn derive_sponge_placement_requests_from_snapshots(
+    source_scope: &BlockBehaviorOwnerScope,
+    events: &[VoxelOwnerEpochEvent],
+    current_tick: u64,
+    behaviors: &BlockBehaviorRegistry,
+    source_epoch: &Arc<VoxelWorldEpoch>,
+    snapshots: &BlockBehaviorNeighborhoodSnapshotSet,
+) -> Result<Vec<BlockBehaviorScheduleRequest>, String> {
+    snapshots.validate_source_epoch(source_scope, source_epoch)?;
+    let sponge_id = super::NamespacedId::parse("minecraft:sponge")?;
+    let mut placements = BTreeMap::<(i64, i32, i64), (BlockStateKey, BlockStateKey)>::new();
+
+    for event in events {
+        if event.world_id != source_scope.world_id() {
+            return Err("Sponge placement history contains a different world ID".to_owned());
+        }
+        for edited in &event.edited_cells {
+            let address = block_chunk_address(edited.position.x, edited.position.z);
+            let source_chunk = [address.chunk_x, address.chunk_z];
+            let source_origin = [
+                address.chunk_x.div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+                address.chunk_z.div_euclid(SOURCE_CHUNKS_PER_TERRAIN_REGION)
+                    * SOURCE_CHUNKS_PER_TERRAIN_REGION,
+            ];
+            if source_chunk != edited.source_chunk_coord
+                || source_origin != source_scope.source_chunk_origin()
+            {
+                return Err(format!(
+                    "Sponge placement edit at {:?} is not owned by source scope {:?}",
+                    edited.position,
+                    source_scope.source_chunk_origin()
+                ));
+            }
+
+            let edited_state = source_epoch.registry().canonicalize(&edited.state)?;
+            if edited_state.block_id != sponge_id {
+                continue;
+            }
+            let live_state = source_epoch
+                .region()
+                .get_block_state(edited.position)
+                .map_err(|error| format!(
+                    "could not validate Sponge placement at {:?}: {error}",
+                    edited.position
+                ))?
+                .unwrap_or_else(BlockStateKey::air);
+            if source_epoch.registry().canonicalize(&live_state)? != edited_state {
+                continue;
+            }
+
+            let runtime_definition = source_epoch
+                .registry()
+                .definition(&sponge_id)
+                .ok_or_else(|| "minecraft:sponge has no canonical runtime definition".to_owned())?;
+            if runtime_definition.capabilities.behavior != BlockBehaviorHandler::SpongeWaterAbsorption {
+                continue;
+            }
+            let Some(behavior_definition) = behaviors.registerable_definition(&sponge_id) else {
+                // The production Unresolved/Blocked row remains dormant despite generic placement.
+                continue;
+            };
+            if behavior_definition.handler != runtime_definition.capabilities.behavior
+                || !behavior_definition.handler.supports_trigger(BlockBehaviorTrigger::Placement)
+            {
+                continue;
+            }
+
+            let previous_state = source_epoch.registry().canonicalize(&edited.previous_state)?;
+            if previous_state.block_id == sponge_id {
+                continue;
+            }
+            placements.insert(
+                (edited.position.x, edited.position.y, edited.position.z),
+                (edited_state, previous_state),
+            );
+        }
+    }
+
+    if placements.len() > MAX_BLOCK_BEHAVIOR_NEIGHBOR_CANDIDATES_PER_INGESTION {
+        return Err(format!(
+            "Sponge placement history exceeds its {MAX_BLOCK_BEHAVIOR_NEIGHBOR_CANDIDATES_PER_INGESTION}-event limit"
+        ));
+    }
+    Ok(placements.into_iter().map(|((x, y, z), (expected_state, previous_state))| {
+        BlockBehaviorScheduleRequest {
+            owner_scope: source_scope.clone(),
+            due_tick: current_tick,
+            position: BlockPosition { x, y, z },
+            expected_state,
+            trigger: BlockBehaviorTrigger::Placement,
+            previous_state: Some(previous_state),
+        }
+    }).collect())
 }
 
 /// Per-owner cursor over immutable owner-epoch history.
@@ -542,6 +725,7 @@ where
             position,
             expected_state: state,
             trigger: BlockBehaviorTrigger::NeighborUpdate,
+            previous_state: None,
         });
     }
     Ok(requests)
@@ -628,13 +812,15 @@ fn validate_owner_event_history(
 pub struct BlockBehaviorScheduler {
     next_sequence: u64,
     pending: BTreeMap<(u64, u64), BlockBehaviorScheduledEvent>,
+    pending_by_identity: BTreeMap<BlockBehaviorScheduleIdentity, (u64, u64)>,
 }
 
 impl BlockBehaviorScheduler {
     /// Enqueue a tick at an absolute simulation tick.
     ///
-    /// Only neighbor, scheduled, and externally selected random ticks are queueable. Placement is
-    /// an immediate lifecycle event; fluid and block-entity behavior remain unsupported here.
+    /// This convenience API is for neighbor, scheduled, and externally selected random ticks.
+    /// Sponge placement callbacks are derived from owner edit history and use schedule_batch with
+    /// their canonical previous state. Fluid and block-entity behavior remain unsupported here.
     pub fn schedule_at(
         &mut self,
         owner_scope: BlockBehaviorOwnerScope,
@@ -649,6 +835,7 @@ impl BlockBehaviorScheduler {
             position,
             expected_state,
             trigger,
+            previous_state: None,
         };
         self.schedule_batch(std::slice::from_ref(&request))?
             .into_iter()
@@ -656,9 +843,9 @@ impl BlockBehaviorScheduler {
             .ok_or_else(|| "single behavior schedule returned no sequence".to_owned())
     }
 
-    /// Atomically enqueue requests spanning one or more owner scopes. Every trigger and state is
-    /// validated, capacity is reserved, and the complete sequence range is checked before the
-    /// pending map or sequence counter is mutated.
+    /// Atomically enqueue requests. Placement and neighbor callbacks are deduplicated by state
+    /// pin; timed ticks retain their due-tick identity. Placement is limited to Sponge and carries
+    /// the exact previous canonical state required by its source-defined same-block guard.
     pub fn schedule_batch(
         &mut self,
         requests: &[BlockBehaviorScheduleRequest],
@@ -666,10 +853,81 @@ impl BlockBehaviorScheduler {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        let resulting_count = self
-            .pending
-            .len()
-            .checked_add(requests.len())
+
+        let mut sequence = self.next_sequence;
+        let mut new_events = Vec::<(BlockBehaviorScheduleIdentity, BlockBehaviorScheduledEvent)>::new();
+        let mut new_sequences = BTreeMap::<BlockBehaviorScheduleIdentity, u64>::new();
+        let mut result_sequences = Vec::with_capacity(requests.len());
+
+        for request in requests {
+            let expected_state = request.expected_state.canonicalized()?;
+            let previous_state = request.previous_state.as_ref()
+                .map(BlockStateKey::canonicalized)
+                .transpose()?;
+
+            match request.trigger {
+                BlockBehaviorTrigger::Placement => {
+                    if expected_state.block_id != super::NamespacedId::parse("minecraft:sponge")?
+                        || previous_state.is_none()
+                    {
+                        return Err(
+                            "queued placement is restricted to Sponge with its previous canonical state"
+                                .to_owned(),
+                        );
+                    }
+                }
+                BlockBehaviorTrigger::NeighborUpdate
+                | BlockBehaviorTrigger::ScheduledTick
+                | BlockBehaviorTrigger::RandomTick => {
+                    if previous_state.is_some() {
+                        return Err(
+                            "only a Sponge placement event may carry a previous state".to_owned(),
+                        );
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "behavior trigger {:?} is not supported by the tick scheduler",
+                        request.trigger
+                    ));
+                }
+            }
+
+            let identity = behavior_schedule_identity(
+                &request.owner_scope,
+                request.due_tick,
+                request.position,
+                &expected_state,
+                request.trigger,
+                previous_state.as_ref(),
+            );
+            if let Some((_, existing_sequence)) = self.pending_by_identity.get(&identity) {
+                result_sequences.push(*existing_sequence);
+                continue;
+            }
+            if let Some(existing_sequence) = new_sequences.get(&identity) {
+                result_sequences.push(*existing_sequence);
+                continue;
+            }
+
+            sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| "block behavior event sequence overflowed".to_owned())?;
+            let event = BlockBehaviorScheduledEvent {
+                owner_scope: request.owner_scope.clone(),
+                sequence,
+                due_tick: request.due_tick,
+                position: request.position,
+                expected_state,
+                trigger: request.trigger,
+                previous_state,
+            };
+            new_sequences.insert(identity.clone(), sequence);
+            new_events.push((identity, event));
+            result_sequences.push(sequence);
+        }
+
+        let resulting_count = self.pending.len().checked_add(new_events.len())
             .ok_or_else(|| "pending block behavior event count overflowed".to_owned())?;
         if resulting_count > MAX_PENDING_BLOCK_BEHAVIOR_EVENTS {
             return Err(format!(
@@ -677,53 +935,14 @@ impl BlockBehaviorScheduler {
             ));
         }
 
-        let mut prepared = Vec::with_capacity(requests.len());
-        for request in requests {
-            if !matches!(
-                request.trigger,
-                BlockBehaviorTrigger::NeighborUpdate
-                    | BlockBehaviorTrigger::ScheduledTick
-                    | BlockBehaviorTrigger::RandomTick
-            ) {
-                return Err(format!(
-                    "behavior trigger {:?} is not supported by the tick scheduler",
-                    request.trigger
-                ));
-            }
-            prepared.push((
-                request.owner_scope.clone(),
-                request.due_tick,
-                request.position,
-                request.expected_state.canonicalized()?,
-                request.trigger,
-            ));
-        }
-
-        let sequence_count = u64::try_from(prepared.len())
-            .map_err(|_| "behavior event batch is too large to sequence".to_owned())?;
-        let final_sequence = self
-            .next_sequence
-            .checked_add(sequence_count)
-            .ok_or_else(|| "block behavior event sequence overflowed".to_owned())?;
-        let first_sequence = self.next_sequence + 1;
-        let sequences = (first_sequence..=final_sequence).collect::<Vec<_>>();
-
-        for (sequence, (owner_scope, due_tick, position, expected_state, trigger)) in
-            sequences.iter().copied().zip(prepared)
-        {
-            let event = BlockBehaviorScheduledEvent {
-                owner_scope,
-                sequence,
-                due_tick,
-                position,
-                expected_state,
-                trigger,
-            };
-            let previous = self.pending.insert(event.key(), event);
+        for (identity, event) in new_events {
+            let key = event.key();
+            let previous = self.pending.insert(key, event);
             debug_assert!(previous.is_none(), "new behavior sequence must be unique");
+            self.pending_by_identity.insert(identity, key);
         }
-        self.next_sequence = final_sequence;
-        Ok(sequences)
+        self.next_sequence = sequence;
+        Ok(result_sequences)
     }
 
     /// Schedule a source-defined delayed tick. A zero delay is rejected; the due tick uses
@@ -1011,7 +1230,15 @@ impl BlockBehaviorScheduler {
                 ));
             }
 
-            let input = build_input(event, &epoch)?;
+            let mut input = build_input(event, &epoch)?;
+            if let Some(previous_state) = event.previous_state.as_ref() {
+                let previous_state = epoch.registry().canonicalize(previous_state)
+                    .map_err(|error| format!(
+                        "behavior event {} carries an invalid previous state: {error}",
+                        event.sequence
+                    ))?;
+                input.set_previous_state(previous_state);
+            }
             if input.position != event.position
                 || input.state != actual
                 || input.trigger != event.trigger
@@ -1051,9 +1278,15 @@ impl BlockBehaviorScheduler {
     /// Cancel pending work when an owner is unloaded, replaced, or known to have lost the event
     /// history needed to resume safely. Other world/region queues remain untouched.
     pub fn cancel_owner_scope(&mut self, owner_scope: &BlockBehaviorOwnerScope) -> usize {
+        let removed = self.pending.values()
+            .filter(|event| &event.owner_scope == owner_scope)
+            .map(BlockBehaviorScheduledEvent::identity)
+            .collect::<Vec<_>>();
         let previous_count = self.pending.len();
-        self.pending
-            .retain(|_, event| &event.owner_scope != owner_scope);
+        self.pending.retain(|_, event| &event.owner_scope != owner_scope);
+        for identity in &removed {
+            self.pending_by_identity.remove(identity);
+        }
         previous_count - self.pending.len()
     }
 
@@ -1062,9 +1295,17 @@ impl BlockBehaviorScheduler {
     /// The runtime's region map has one entry per origin, so a lifecycle transition invalidates
     /// every world scope at that origin, including cross-owner requests from other regions.
     pub fn cancel_owner_region(&mut self, source_chunk_origin: [i64; 2]) -> usize {
+        let removed = self.pending.values()
+            .filter(|event| event.owner_scope.source_chunk_origin() == source_chunk_origin)
+            .map(BlockBehaviorScheduledEvent::identity)
+            .collect::<Vec<_>>();
         let previous_count = self.pending.len();
-        self.pending
-            .retain(|_, event| event.owner_scope.source_chunk_origin() != source_chunk_origin);
+        self.pending.retain(|_, event| {
+            event.owner_scope.source_chunk_origin() != source_chunk_origin
+        });
+        for identity in &removed {
+            self.pending_by_identity.remove(identity);
+        }
         previous_count - self.pending.len()
     }
 
@@ -1132,6 +1373,7 @@ impl BlockBehaviorScheduler {
     fn remove_validated(&mut self, events: &[BlockBehaviorScheduledEvent]) {
         for event in events {
             self.pending.remove(&event.key());
+            self.pending_by_identity.remove(&event.identity());
         }
     }
 }
@@ -1154,6 +1396,37 @@ mod tests {
 
     fn owner_scope(world_id: &str, source_chunk_origin: [i64; 2]) -> BlockBehaviorOwnerScope {
         BlockBehaviorOwnerScope::new(world_id, source_chunk_origin).unwrap()
+    }
+
+    fn owner_block_hit(
+        epoch: &VoxelWorldEpoch,
+        position: BlockPosition,
+        face: super::super::BlockFace,
+    ) -> super::super::BlockRayHit {
+        let address = block_chunk_address(position.x, position.z);
+        let source_chunk_coord = [address.chunk_x, address.chunk_z];
+        let chunk = epoch.region().source_chunk(source_chunk_coord)
+            .expect("hit source chunk must belong to its owner");
+        let state = epoch.region().get_block_state(position).unwrap()
+            .expect("hit source block must be present in the owner snapshot");
+        super::super::BlockRayHit {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            owner_epoch_sequence: epoch.owner_epoch_sequence(),
+            source_chunk_coord,
+            chunk_revision: chunk.chunk_revision(),
+            position,
+            state,
+            face: Some(face),
+            distance: 1.0,
+            point: [
+                position.x as f64 + 0.5,
+                f64::from(position.y) + 0.5,
+                position.z as f64 + 0.5,
+            ],
+            breakable: true,
+            placeable: true,
+        }
     }
 
     fn owner_event(sequence: u64) -> VoxelOwnerEpochEvent {
@@ -1191,6 +1464,7 @@ mod tests {
             position,
             expected_state: state("minecraft:stone"),
             trigger,
+            previous_state: None,
         }
     }
 
@@ -1372,7 +1646,7 @@ mod tests {
         let mut sponge = BlockStateDefinition::full_cube("minecraft:sponge").unwrap();
         sponge.capabilities.behavior = BlockBehaviorHandler::SpongeWaterAbsorption;
         registry.register(sponge).unwrap();
-        for id in ["minecraft:wet_sponge", "minecraft:water"] {
+        for id in ["minecraft:wet_sponge", "minecraft:water", "minecraft:stone"] {
             registry.register(BlockStateDefinition::full_cube(id).unwrap()).unwrap();
         }
 
@@ -1382,6 +1656,20 @@ mod tests {
                 (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap())
             })
             .collect::<Vec<_>>();
+        let support_position = BlockPosition {
+            x: sponge_position.x,
+            y: sponge_position.y,
+            z: sponge_position.z.checked_sub(1).expect("test support Z is representable"),
+        };
+        let support_address = block_chunk_address(support_position.x, support_position.z);
+        let support_chunk = chunks.iter_mut()
+            .find(|chunk| chunk.chunk_coord == [support_address.chunk_x, support_address.chunk_z])
+            .expect("Sponge support fixture must belong to the test owner");
+        support_chunk.set_block_state_registered(
+            support_position,
+            state("minecraft:stone"),
+            &registry,
+        ).unwrap();
         let address = block_chunk_address(sponge_position.x, sponge_position.z);
         let coord = [address.chunk_x, address.chunk_z];
         chunks
@@ -1425,6 +1713,109 @@ mod tests {
         .unwrap()
     }
 
+    fn sponge_event_test_owner(
+        world_id: &str,
+        sponge_position: BlockPosition,
+        include_sponge: bool,
+        water_position: Option<BlockPosition>,
+    ) -> VoxelWorldOwner {
+        use super::super::{
+            BlockStateDefinition, BlockStateRegistry, CollisionShapeTable, DimensionBounds,
+            VoxelChunk, VoxelChunkRegion,
+        };
+
+        let mut registry = BlockStateRegistry::new();
+        let mut sponge = BlockStateDefinition::full_cube("minecraft:sponge").unwrap();
+        sponge.capabilities.behavior = BlockBehaviorHandler::SpongeWaterAbsorption;
+        registry.register(sponge).unwrap();
+        for id in ["minecraft:wet_sponge", "minecraft:water", "minecraft:stone"] {
+            registry.register(BlockStateDefinition::full_cube(id).unwrap()).unwrap();
+        }
+
+        let bounds = DimensionBounds::new(-64, 320).unwrap();
+        let mut chunks = (0..8)
+            .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+            .collect::<Vec<_>>();
+        let support_position = BlockPosition {
+            x: sponge_position.x,
+            y: sponge_position.y,
+            z: sponge_position.z.checked_sub(1).expect("test support Z is representable"),
+        };
+        let support_address = block_chunk_address(support_position.x, support_position.z);
+        let support_chunk = chunks.iter_mut()
+            .find(|chunk| chunk.chunk_coord == [support_address.chunk_x, support_address.chunk_z])
+            .expect("Sponge support fixture must belong to the test owner");
+        support_chunk.set_block_state_registered(
+            support_position,
+            state("minecraft:stone"),
+            &registry,
+        ).unwrap();
+        if include_sponge {
+            let address = block_chunk_address(sponge_position.x, sponge_position.z);
+            let chunk = chunks.iter_mut()
+                .find(|chunk| chunk.chunk_coord == [address.chunk_x, address.chunk_z])
+                .expect("Sponge fixture must belong to its test owner");
+            chunk.set_block_state_registered(
+                sponge_position,
+                state("minecraft:sponge"),
+                &registry,
+            ).unwrap();
+        }
+        if let Some(water_position) = water_position {
+            let address = block_chunk_address(water_position.x, water_position.z);
+            let chunk = chunks.iter_mut()
+                .find(|chunk| chunk.chunk_coord == [address.chunk_x, address.chunk_z])
+                .expect("water fixture must belong to its test owner");
+            chunk.set_block_state_registered(
+                water_position,
+                state("minecraft:water"),
+                &registry,
+            ).unwrap();
+        }
+
+        let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let shape_table = CollisionShapeTable::from_registry(&registry).unwrap();
+        VoxelWorldOwner::new(
+            world_id,
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            position(0, bounds.min_y, 0),
+        ).unwrap()
+    }
+
+    fn sponge_behavior_registry() -> BlockBehaviorRegistry {
+        let mut registry = BlockBehaviorRegistry::default();
+        registry.register(
+            NamespacedId::parse("minecraft:sponge").unwrap(),
+            BlockBehaviorDefinition {
+                disposition: BehaviorDisposition::Implemented,
+                handler: BlockBehaviorHandler::SpongeWaterAbsorption,
+                blockers: Vec::new(),
+            },
+        ).unwrap();
+        registry
+    }
+
+    fn blocked_sponge_behavior_registry() -> BlockBehaviorRegistry {
+        let mut registry = BlockBehaviorRegistry::default();
+        let dependency =
+            "Sponge source neighborhood and lifecycle side effects remain blocked".to_owned();
+        registry.register(
+            NamespacedId::parse("minecraft:sponge").unwrap(),
+            BlockBehaviorDefinition {
+                disposition: BehaviorDisposition::Blocked,
+                handler: BlockBehaviorHandler::Blocked {
+                    dependencies: vec![dependency.clone()],
+                },
+                blockers: vec![dependency],
+            },
+        ).unwrap();
+        registry
+    }
+
     fn add_immediate_sponge_samples(
         input: &mut BlockBehaviorInput,
         sponge_position: BlockPosition,
@@ -1463,6 +1854,20 @@ mod tests {
                         false,
                     )
                     .unwrap();
+            } else if sample.x == sponge_position.x
+                && sample.y == sponge_position.y
+                && sample.z == sponge_position.z - 1
+            {
+                input
+                    .push_sponge_loaded_neighbor_sample(
+                        sample,
+                        state("minecraft:stone"),
+                        false,
+                        None,
+                        false,
+                        false,
+                    )
+                    .unwrap();
             } else {
                 input
                     .push_sponge_loaded_neighbor_sample(
@@ -1476,6 +1881,320 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn owner_placement_event_enqueues_and_commits_sponge_absorption() {
+        let sponge_position = position(8, 4, 8);
+        let water_position = position(9, 4, 8);
+        let owner = sponge_event_test_owner(
+            "sponge-owner-event-placement",
+            sponge_position,
+            false,
+            Some(water_position),
+        );
+        let mut ledger = VoxelEditLedger::default();
+        let initial = owner.read_epoch().unwrap();
+        let support_position = position(8, 4, 7);
+        let placement_hit = owner_block_hit(
+            &initial,
+            support_position,
+            super::super::BlockFace::South,
+        );
+        let placement = owner.place_target_with_ledger(
+            &placement_hit,
+            state("minecraft:sponge"),
+            &mut ledger,
+            |candidate, _| candidate == sponge_position,
+        ).unwrap();
+
+        let scope = owner_scope("sponge-owner-event-placement", [0, 0]);
+        let epoch = Arc::clone(&placement.epoch);
+        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
+            scope.clone(),
+            Arc::clone(&epoch),
+            std::iter::empty(),
+        ).unwrap();
+        let behaviors = sponge_behavior_registry();
+        let mut cursor = BlockBehaviorOwnerEventCursor::default();
+        let mut scheduler = BlockBehaviorScheduler::default();
+        assert_eq!(
+            cursor.ingest_owner_epoch(
+                &mut scheduler,
+                &scope,
+                &epoch,
+                epoch.owner_epoch_sequence(),
+                |events, tick| derive_sponge_placement_requests_from_snapshots(
+                    &scope, events, tick, &behaviors, &epoch, &snapshots,
+                ),
+            ).unwrap(),
+            1
+        );
+        assert_eq!(scheduler.pending_count_for_owner(&scope), 1);
+        assert_eq!(
+            cursor.ingest_owner_epoch(
+                &mut scheduler,
+                &scope,
+                &epoch,
+                epoch.owner_epoch_sequence(),
+                |events, tick| derive_sponge_placement_requests_from_snapshots(
+                    &scope, events, tick, &behaviors, &epoch, &snapshots,
+                ),
+            ).unwrap(),
+            0
+        );
+
+        let due = scheduler.due_batch(&scope, epoch.owner_epoch_sequence(), 4).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].trigger, BlockBehaviorTrigger::Placement);
+        assert_eq!(due[0].previous_state, Some(state("minecraft:air")));
+        let committed = scheduler.evaluate_due_batch(
+            &scope,
+            epoch.owner_epoch_sequence(),
+            4,
+            &owner,
+            &mut ledger,
+            |event, _| {
+                let mut input = BlockBehaviorInput::new(
+                    event.trigger,
+                    event.position,
+                    event.expected_state.clone(),
+                );
+                // This unit fixture supplies the explicit typed sample contract. Production
+                // classification remains gated until BucketPickup/water-plant adapters exist.
+                add_immediate_sponge_samples(&mut input, sponge_position, water_position);
+                Ok(input)
+            },
+        ).unwrap().expect("queued Sponge placement must commit its absorption write-set");
+        assert_eq!(committed.writes.len(), 2);
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(
+            after.region().get_block_state(sponge_position).unwrap(),
+            Some(state("minecraft:wet_sponge"))
+        );
+        assert_eq!(
+            after.region().get_block_state(water_position).unwrap(),
+            Some(state("minecraft:air"))
+        );
+        assert_eq!(after.owner_epoch_sequence(), epoch.owner_epoch_sequence() + 1);
+        assert_eq!(scheduler.pending_count_for_owner(&scope), 0);
+        assert!(ledger.revision_for_world("sponge-owner-event-placement") >= 2);
+    }
+
+    #[test]
+    fn owner_neighbor_event_enqueues_and_commits_sponge_absorption() {
+        let sponge_position = position(8, 4, 8);
+        let water_position = position(9, 4, 8);
+        let owner = sponge_event_test_owner(
+            "sponge-owner-event-neighbor",
+            sponge_position,
+            true,
+            None,
+        );
+        let mut ledger = VoxelEditLedger::default();
+        let initial = owner.read_epoch().unwrap();
+        let water_hit = owner_block_hit(
+            &initial,
+            sponge_position,
+            super::super::BlockFace::East,
+        );
+        let water_edit = owner.place_target_with_ledger(
+            &water_hit,
+            state("minecraft:water"),
+            &mut ledger,
+            |candidate, _| candidate == water_position,
+        ).unwrap();
+
+        let scope = owner_scope("sponge-owner-event-neighbor", [0, 0]);
+        let epoch = Arc::clone(&water_edit.epoch);
+        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
+            scope.clone(),
+            Arc::clone(&epoch),
+            std::iter::empty(),
+        ).unwrap();
+        let behaviors = sponge_behavior_registry();
+        let events = epoch.events_after(0).unwrap();
+        let requests = derive_neighbor_update_requests_from_snapshots(
+            &scope,
+            &events,
+            epoch.owner_epoch_sequence(),
+            &behaviors,
+            &epoch,
+            &snapshots,
+        ).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].position, sponge_position);
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler.schedule_batch(&requests).unwrap();
+        let due = scheduler.due_batch(&scope, epoch.owner_epoch_sequence(), 4).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].trigger, BlockBehaviorTrigger::NeighborUpdate);
+
+        let committed = scheduler.evaluate_due_batch(
+            &scope,
+            epoch.owner_epoch_sequence(),
+            4,
+            &owner,
+            &mut ledger,
+            |event, _| {
+                let mut input = BlockBehaviorInput::new(
+                    event.trigger,
+                    event.position,
+                    event.expected_state.clone(),
+                );
+                add_immediate_sponge_samples(&mut input, sponge_position, water_position);
+                Ok(input)
+            },
+        ).unwrap().expect("queued Sponge neighbor update must commit");
+        assert_eq!(committed.writes.len(), 2);
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(
+            after.region().get_block_state(sponge_position).unwrap(),
+            Some(state("minecraft:wet_sponge"))
+        );
+        assert_eq!(
+            after.region().get_block_state(water_position).unwrap(),
+            Some(state("minecraft:air"))
+        );
+        assert_eq!(scheduler.pending_count_for_owner(&scope), 0);
+    }
+
+    #[test]
+    fn unresolved_sponge_behavior_descriptor_keeps_placement_dormant() {
+        let sponge_position = position(8, 4, 8);
+        let owner = sponge_event_test_owner(
+            "sponge-unresolved-dormant",
+            sponge_position,
+            false,
+            None,
+        );
+        let mut ledger = VoxelEditLedger::default();
+        let initial = owner.read_epoch().unwrap();
+        let placement_hit = owner_block_hit(
+            &initial,
+            position(8, 4, 7),
+            super::super::BlockFace::South,
+        );
+        let placement = owner.place_target_with_ledger(
+            &placement_hit,
+            state("minecraft:sponge"),
+            &mut ledger,
+            |candidate, _| candidate == sponge_position,
+        ).unwrap();
+        let scope = owner_scope("sponge-unresolved-dormant", [0, 0]);
+        let epoch = Arc::clone(&placement.epoch);
+        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
+            scope.clone(),
+            Arc::clone(&epoch),
+            std::iter::empty(),
+        ).unwrap();
+        let blocked = blocked_sponge_behavior_registry();
+        let requests = derive_sponge_placement_requests_from_snapshots(
+            &scope,
+            &epoch.events_after(0).unwrap(),
+            epoch.owner_epoch_sequence(),
+            &blocked,
+            &epoch,
+            &snapshots,
+        ).unwrap();
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn sponge_neighbor_snapshot_rejects_stale_event_and_keeps_transaction_pending() {
+        let sponge_position = position(8, 4, 8);
+        let water_position = position(9, 4, 8);
+        let owner = sponge_event_test_owner(
+            "sponge-stale-neighborhood",
+            sponge_position,
+            true,
+            Some(water_position),
+        );
+        let scope = owner_scope("sponge-stale-neighborhood", [0, 0]);
+        let captured = owner.read_epoch().unwrap();
+        let snapshots = BlockBehaviorNeighborhoodSnapshotSet::new(
+            scope.clone(),
+            Arc::clone(&captured),
+            std::iter::empty(),
+        ).unwrap();
+        let mut scheduler = BlockBehaviorScheduler::default();
+        scheduler.schedule_at(
+            scope.clone(),
+            captured.owner_epoch_sequence(),
+            sponge_position,
+            state("minecraft:sponge"),
+            BlockBehaviorTrigger::NeighborUpdate,
+        ).unwrap();
+
+        let mut ledger = VoxelEditLedger::default();
+        owner.commit_behavior_writes(
+            "sponge-stale-neighborhood",
+            captured.world_revision(),
+            captured.owner_epoch_sequence(),
+            &[BlockBehaviorWrite {
+                position: water_position,
+                expected_state: state("minecraft:water"),
+                next_state: state("minecraft:air"),
+                trigger: BlockBehaviorTrigger::NeighborUpdate,
+            }],
+            &mut ledger,
+        ).unwrap();
+        let current = owner.read_epoch().unwrap();
+        assert!(snapshots.validate_current_source_epoch(&current).is_err());
+        assert!(snapshots.validate_current_source_epoch(&captured).is_ok());
+
+        let error = scheduler.evaluate_due_batch(
+            &scope,
+            current.owner_epoch_sequence(),
+            4,
+            &owner,
+            &mut ledger,
+            |event, fresh_epoch| {
+                snapshots.validate_current_source_epoch(fresh_epoch)?;
+                Ok(BlockBehaviorInput::new(
+                    event.trigger,
+                    event.position,
+                    event.expected_state.clone(),
+                ))
+            },
+        ).unwrap_err();
+        assert!(error.contains("superseded"), "{error}");
+        assert_eq!(scheduler.pending_count_for_owner(&scope), 1);
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(after.owner_epoch_sequence(), current.owner_epoch_sequence());
+        assert_eq!(after.edit_ledger_revision(), current.edit_ledger_revision());
+    }
+
+    #[test]
+    fn scheduler_coalesces_replayed_sponge_lifecycle_requests() {
+        let scope = owner_scope("sponge-scheduler-dedup", [0, 0]);
+        let first = BlockBehaviorScheduleRequest {
+            owner_scope: scope.clone(),
+            due_tick: 7,
+            position: position(3, 4, 3),
+            expected_state: state("minecraft:sponge"),
+            trigger: BlockBehaviorTrigger::Placement,
+            previous_state: Some(state("minecraft:air")),
+        };
+        let mut replay = first.clone();
+        replay.due_tick = 8;
+        let neighbor = BlockBehaviorScheduleRequest {
+            owner_scope: scope.clone(),
+            due_tick: 7,
+            position: position(4, 4, 3),
+            expected_state: state("minecraft:sponge"),
+            trigger: BlockBehaviorTrigger::NeighborUpdate,
+            previous_state: None,
+        };
+        let mut neighbor_replay = neighbor.clone();
+        neighbor_replay.due_tick = 8;
+        let mut scheduler = BlockBehaviorScheduler::default();
+        assert_eq!(
+            scheduler.schedule_batch(&[first, replay, neighbor, neighbor_replay]).unwrap(),
+            vec![1, 1, 2, 2]
+        );
+        assert_eq!(scheduler.pending_count_for_owner(&scope), 2);
+        assert_eq!(scheduler.due_batch(&scope, 7, 4).unwrap().len(), 2);
     }
 
     #[test]
@@ -2333,6 +3052,7 @@ mod tests {
                 position: position(0, 2, 0),
                 expected_state: state("minecraft:sand"),
                 trigger: BlockBehaviorTrigger::ScheduledTick,
+                previous_state: None,
             },
             BlockBehaviorScheduleRequest {
                 owner_scope: east.clone(),
@@ -2340,6 +3060,7 @@ mod tests {
                 position: position(128, 2, 0),
                 expected_state: state("minecraft:sand"),
                 trigger: BlockBehaviorTrigger::Placement,
+                previous_state: None,
             },
         ];
         assert!(scheduler.schedule_batch(&requests).is_err());

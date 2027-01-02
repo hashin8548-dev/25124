@@ -39,7 +39,8 @@ use crate::{
         VoxelChunkEventFeed, VoxelChunkReadStore, VoxelEditLedger, VoxelFluidLedger,
         VoxelWorldOwner,
         block_chunk_address, derive_neighbor_update_requests_from_snapshots,
-        minecraft_model_material_key, raycast_blocks,
+        derive_sponge_placement_requests_from_snapshots, minecraft_model_material_key,
+        raycast_blocks,
     },
     world::{WorldOrigin, WorldSpawnCoordinator},
 };
@@ -1785,14 +1786,32 @@ fn process_voxel_block_behaviors(
             &source_epoch,
             causal_tick,
             |events, current_tick| {
-                derive_neighbor_update_requests_from_snapshots(
+                let mut requests = derive_neighbor_update_requests_from_snapshots(
                     &scope,
                     events,
                     current_tick,
                     behavior_registry,
                     &source_epoch,
                     &neighborhood,
-                )
+                )?;
+                // A Sponge neighbor callback can write multiple water cells. Keep it scoped to
+                // the same owner whose immutable epoch is committed by evaluate_due_batch.
+                let sponge_id = NamespacedId::parse("minecraft:sponge")?;
+                requests.retain(|request| {
+                    request.expected_state.block_id != sponge_id
+                        || &request.owner_scope == &scope
+                });
+                // Placement is separately admitted only when the canonical owner descriptor
+                // and behavior registry both expose the exact registerable Sponge reducer.
+                requests.extend(derive_sponge_placement_requests_from_snapshots(
+                    &scope,
+                    events,
+                    current_tick,
+                    behavior_registry,
+                    &source_epoch,
+                    &neighborhood,
+                )?);
+                Ok(requests)
             },
         );
         if let Err(error) = derived {
@@ -1984,7 +2003,12 @@ fn execute_neighbor_block_behavior_event(
     if due.len() != 1 {
         return Err("neighbor behavior executor requires exactly one due event".to_owned());
     }
-    if due[0].owner_scope != *scope || due[0].trigger != BlockBehaviorTrigger::NeighborUpdate {
+    if due[0].owner_scope != *scope
+        || !matches!(
+            due[0].trigger,
+            BlockBehaviorTrigger::Placement | BlockBehaviorTrigger::NeighborUpdate
+        )
+    {
         return Err(
             "neighbor behavior event has the wrong owner scope or lifecycle trigger".to_owned(),
         );
@@ -2037,6 +2061,47 @@ fn execute_neighbor_block_behavior_event(
                     "{} runtime capability handler differs from the source behavior registry",
                     state.block_id
                 ));
+            }
+
+            if matches!(
+                &runtime_definition.capabilities.behavior,
+                BlockBehaviorHandler::SpongeWaterAbsorption
+            ) {
+                let sponge_behavior = behavior_registry
+                    .registerable_definition(&state.block_id)
+                    .ok_or_else(|| format!(
+                        "{} has no registerable Sponge lifecycle descriptor",
+                        state.block_id
+                    ))?;
+                if sponge_behavior.handler != runtime_definition.capabilities.behavior
+                    || !sponge_behavior.handler.supports_trigger(event.trigger)
+                {
+                    return Err(format!(
+                        "{} Sponge lifecycle descriptor does not match the canonical owner handler for {:?}",
+                        state.block_id, event.trigger
+                    ));
+                }
+                if event.trigger == BlockBehaviorTrigger::Placement
+                    && event.previous_state.is_none()
+                {
+                    return Err(
+                        "Sponge placement callback is missing its canonical previous state"
+                            .to_owned(),
+                    );
+                }
+
+                // evaluate_due_batch re-reads the owner. Reject a mixed-epoch neighborhood
+                // before the reducer can inspect any samples.
+                neighborhood.validate_current_source_epoch(epoch)?;
+
+                // No production adapter currently proves Water FluidState plus the
+                // BucketPickup callback/replacement, LiquidBlock dispatch, or water-plant
+                // dropResources side effects. The Sponge entry therefore stays Unresolved and
+                // this branch fails closed if a future registry attempts to activate it.
+                return Err(
+                    "Sponge production absorption is deferred: source-proven BucketPickup, LiquidBlock, and water-plant dropResources adapters are not available"
+                        .to_owned(),
+                );
             }
 
             let support_rule = plant_support_rule(&runtime_definition.capabilities.behavior)?;
