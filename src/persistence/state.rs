@@ -2284,7 +2284,7 @@ mod tests {
             owner_event_wake_frontier: wake,
             ..checkpoint
         }];
-        assert!(overflow.validate_fluid_runtime_checkpoints().unwrap_err().contains("exceeds its candidate capacity"));
+        assert!(overflow.validate_fluid_runtime_checkpoints().unwrap_err().contains("fluid owner wake queue has"));
     }
 
     #[test]
