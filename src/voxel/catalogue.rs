@@ -497,6 +497,68 @@ fn load_pinned_block_tags(
 }
 
 
+/// Builds a narrowly scoped placement-only PillarBlock fallback from the decoded canonical
+/// Minecraft state schema. Any missing or non-exact source schema deliberately falls back to
+/// the generic Unclassified placeability path.
+fn pinned_pillar_axis_placement_fallback(
+    entry: &CatalogueEntry,
+) -> Result<Option<BlockStateDefinition>, String> {
+    if entry.status != MappingStatus::Unresolved {
+        return Ok(None);
+    }
+    let block_id = NamespacedId::parse(&entry.block_id)?;
+    if !super::behavior::is_pinned_pillar_identity(&block_id) {
+        return Ok(None);
+    }
+    let Some(canonical) = entry.canonical_state.as_ref() else {
+        return Ok(None);
+    };
+    if canonical.defaults_status != "decoded"
+        || canonical.properties.len() != 1
+        || canonical.default_properties.len() != 1
+        || canonical.default_properties.get("axis").map(String::as_str) != Some("y")
+        || canonical.state_id_range[1].checked_sub(canonical.state_id_range[0]) != Some(2)
+        || canonical.state_id_range[0].checked_add(1) != Some(canonical.default_state_id)
+    {
+        return Ok(None);
+    }
+    let Some(axis) = canonical.properties.get("axis") else {
+        return Ok(None);
+    };
+    let expected_values = vec!["x".to_owned(), "y".to_owned(), "z".to_owned()];
+    if axis.property_type != "enum"
+        || axis.allowed_values != expected_values
+        || axis.default_value.as_deref() != Some("y")
+        || axis.state_id_value_order != expected_values
+        || axis.property_index != 0
+    {
+        return Ok(None);
+    }
+
+    let expected_axes = BTreeSet::from([
+        "x".to_owned(),
+        "y".to_owned(),
+        "z".to_owned(),
+    ]);
+    let mut fallback = BlockStateDefinition::full_cube(&entry.block_id)?;
+    fallback.properties.insert(
+        "axis".to_owned(),
+        StatePropertyDefinition::enumeration(
+            expected_axes.iter().cloned(),
+            Some("y".to_owned()),
+        )?,
+    );
+    fallback.capabilities.behavior = BlockBehaviorHandler::AxisOrientedPlacement {
+        axis_property: "axis".to_owned(),
+        allowed_axes: expected_axes,
+    };
+    fallback.capabilities.model.default_texture = Some(FaceTextureMaps {
+        albedo: Some("builtin://unresolved-voxel-block".to_owned()),
+        ..FaceTextureMaps::default()
+    });
+    Ok(Some(fallback))
+}
+
 pub fn load_block_catalogue(
     source: &str,
     context: CatalogueLoadContext<'_>,
@@ -745,6 +807,11 @@ fn load_block_catalogue_with_placement(
                 });
             if let Some(definition) = source_definition {
                 registry.register(definition.clone())?;
+            } else if let Some(fallback) = pinned_pillar_axis_placement_fallback(&entry)? {
+                // This registry entry gains only the source-proven placement-state transform.
+                // The original behavior disposition was already registered above and remains
+                // untouched, so ticks and lifecycle events are not admitted by this fallback.
+                registry.register_placeable_pillar_axis_fallback(fallback)?;
             } else {
                 let mut fallback = BlockStateDefinition::full_cube(&entry.block_id)?;
                 fallback.capabilities.behavior = BlockBehaviorHandler::Unclassified;
@@ -2328,6 +2395,19 @@ mod tests {
         assert!(
             definition.capabilities.state_shape_variants.is_empty(),
             "class-family metadata must not invent collision/selection/occlusion/support variants"
+        );
+        assert_eq!(
+            loaded
+                .ordered_entries
+                .iter()
+                .filter(|entry| {
+                    NamespacedId::parse(&entry.block_id)
+                        .ok()
+                        .is_some_and(|id| super::behavior::is_pinned_pillar_identity(&id))
+                })
+                .count(),
+            46,
+            "the exact source-pinned PillarBlock cohort receives placement-only axis state"
         );
         let granite = NamespacedId::parse("minecraft:granite").unwrap();
         assert!(
@@ -4041,14 +4121,47 @@ mod tests {
                 entry.block_id
             );
             if !matches!(entry.status, MappingStatus::Available | MappingStatus::LocalOnly) {
-                assert!(
-                    matches!(
+                if super::behavior::is_pinned_pillar_identity(&id) {
+                    assert_eq!(entry.status, MappingStatus::Unresolved);
+                    assert_eq!(definition.properties.len(), 1);
+                    let axis = definition.properties.get("axis").expect("pinned axis property");
+                    assert_eq!(
+                        axis.allowed_values,
+                        BTreeSet::from(["x".to_owned(), "y".to_owned(), "z".to_owned()])
+                    );
+                    assert_eq!(axis.default_value.as_deref(), Some("y"));
+                    assert!(matches!(
                         &definition.capabilities.behavior,
-                        BlockBehaviorHandler::Unclassified
-                    ),
-                    "{} must remain behavior-unclassified until source admission",
-                    entry.block_id
-                );
+                        BlockBehaviorHandler::AxisOrientedPlacement {
+                            axis_property,
+                            allowed_axes,
+                        } if axis_property == "axis"
+                            && allowed_axes == &BTreeSet::from([
+                                "x".to_owned(),
+                                "y".to_owned(),
+                                "z".to_owned(),
+                            ])
+                    ));
+                    let source_behavior = loaded
+                        .behavior_registry
+                        .definition(&id)
+                        .expect("original source behavior disposition remains registered");
+                    assert_eq!(
+                        Some(source_behavior),
+                        entry.behavior_definition.as_ref(),
+                        "{} source behavior disposition must not be replaced by placement support",
+                        entry.block_id
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            &definition.capabilities.behavior,
+                            BlockBehaviorHandler::Unclassified
+                        ),
+                        "{} must remain behavior-unclassified until source admission",
+                        entry.block_id
+                    );
+                }
                 assert_eq!(
                     definition.capabilities.model.geometry,
                     ModelGeometry::FullCube,
@@ -4163,6 +4276,100 @@ mod tests {
             &flower_support,
             "placement_and_support"
         ));
+    }
+
+    #[test]
+    fn pinned_pillar_axis_placement_uses_loaded_catalogue_and_owner_edit_transaction() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (materials, assets) = project_context();
+        let source = fs::read_to_string(root.join("data/voxel_block_catalogue.json")).unwrap();
+        let loaded = load_placeable_block_catalogue(
+            &source,
+            CatalogueLoadContext {
+                project_root: root.clone(),
+                data_root: root.join("data"),
+                project_materials: &materials,
+                assets_root: &assets,
+            },
+        )
+        .unwrap();
+
+        let registry = loaded.registry.clone();
+        let shape_table = loaded.shape_table;
+        let bounds = crate::voxel::DimensionBounds::new(-64, 320).unwrap();
+        let chunks = (0..8)
+            .flat_map(|z| {
+                (0..8).map(move |x| crate::voxel::VoxelChunk::new([x, z], bounds).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let mut region =
+            crate::voxel::VoxelChunkRegion::new([0, 0], [0, 0], chunks).unwrap();
+        let target_position = crate::voxel::BlockPosition { x: 8, y: 0, z: 8 };
+        let stone_state = crate::voxel::BlockStateKey::simple("minecraft:stone").unwrap();
+        let mut source_chunk = region.source_chunk([0, 0]).unwrap().clone();
+        source_chunk
+            .set_block_state_registered(target_position, stone_state.clone(), &registry)
+            .unwrap();
+        region = region.with_replaced_source_chunk(source_chunk).unwrap();
+
+        let world_id = "catalogue-backed-pillar-placement";
+        let owner = crate::voxel::VoxelWorldOwner::new(
+            world_id,
+            1,
+            region,
+            registry,
+            shape_table,
+            BTreeSet::new(),
+            crate::voxel::BlockPosition { x: 0, y: 0, z: 0 },
+        )
+        .unwrap();
+        let epoch = owner.read_epoch().unwrap();
+        let source_chunk = epoch.region().source_chunk([0, 0]).unwrap();
+        let hit = crate::voxel::BlockRayHit {
+            world_id: epoch.world_id().to_owned(),
+            world_revision: epoch.world_revision(),
+            owner_epoch_sequence: epoch.owner_epoch_sequence(),
+            source_chunk_coord: [0, 0],
+            chunk_revision: source_chunk.chunk_revision(),
+            position: target_position,
+            state: stone_state,
+            face: Some(crate::voxel::BlockFace::West),
+            distance: 1.0,
+            point: [8.0, 0.5, 8.5],
+            breakable: true,
+            placeable: true,
+        };
+
+        let selected = crate::voxel::BlockStateKey::simple("minecraft:oak_log").unwrap();
+        let face_resolved = crate::voxel::resolve_block_placement_state(
+            &selected,
+            hit.face.unwrap(),
+            epoch.registry(),
+        )
+        .unwrap();
+        assert_eq!(face_resolved.property("axis"), Some("x"));
+
+        let mut ledger = crate::voxel::VoxelEditLedger::default();
+        let committed = crate::voxel::VoxelWorldOwner::place_target_across_owners_with_ledger(
+            &owner,
+            &owner,
+            &hit,
+            face_resolved,
+            &mut ledger,
+            |_, _| true,
+        )
+        .unwrap();
+        let destination = hit.placement_position().unwrap();
+        assert_eq!(committed.position, destination);
+        assert_eq!(committed.state.property("axis"), Some("x"));
+        assert_eq!(committed.edit_ledger_revision, 1);
+        let after = owner.read_epoch().unwrap();
+        assert_eq!(
+            after.region().get_block_state(destination).unwrap().unwrap().property("axis"),
+            Some("x")
+        );
+        assert_eq!(after.edit_ledger_revision(), 1);
+        assert_eq!(ledger.revision_for_world(world_id), 1);
     }
 
     #[test]

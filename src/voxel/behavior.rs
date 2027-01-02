@@ -1217,7 +1217,7 @@ const PINNED_PILLAR_BLOCK_PATHS: &[&str] = &[
     "warped_stem",
 ];
 
-fn is_pinned_pillar_identity(block_id: &NamespacedId) -> bool {
+pub(crate) fn is_pinned_pillar_identity(block_id: &NamespacedId) -> bool {
     block_id.namespace() == "minecraft" && PINNED_PILLAR_BLOCK_PATHS.contains(&block_id.path())
 }
 

@@ -1179,6 +1179,62 @@ impl BlockStateRegistry {
         self.insert_unique_definition(definition)
     }
 
+    /// Registers a source-pinned PillarBlock placement state without admitting any lifecycle behavior.
+    ///
+    /// This narrow path is available only to the audited Minecraft 1.19.2 PillarBlock identity set.
+    /// The separate BlockBehaviorRegistry remains authoritative for ticks and lifecycle callbacks.
+    pub(crate) fn register_placeable_pillar_axis_fallback(
+        &mut self,
+        definition: BlockStateDefinition,
+    ) -> Result<(), String> {
+        definition.validate()?;
+        if !super::behavior::is_pinned_pillar_identity(&definition.block_id) {
+            return Err(format!(
+                "{} is not in the pinned PillarBlock placement cohort",
+                definition.block_id
+            ));
+        }
+        if !definition.capabilities.interactions.placeable {
+            return Err(format!(
+                "{} PillarBlock fallback must remain placeable",
+                definition.block_id
+            ));
+        }
+        if definition.properties.len() != 1 {
+            return Err(format!(
+                "{} PillarBlock fallback must contain only the canonical axis property",
+                definition.block_id
+            ));
+        }
+        let expected_axes = BTreeSet::from([
+            "x".to_owned(),
+            "y".to_owned(),
+            "z".to_owned(),
+        ]);
+        let axis = definition.properties.get("axis").ok_or_else(|| {
+            format!("{} PillarBlock fallback is missing axis", definition.block_id)
+        })?;
+        if axis.allowed_values != expected_axes || axis.default_value.as_deref() != Some("y") {
+            return Err(format!(
+                "{} PillarBlock fallback requires axis x/y/z with default y",
+                definition.block_id
+            ));
+        }
+        match &definition.capabilities.behavior {
+            BlockBehaviorHandler::AxisOrientedPlacement {
+                axis_property,
+                allowed_axes,
+            } if axis_property == "axis" && allowed_axes == &expected_axes => {}
+            _ => {
+                return Err(format!(
+                    "{} PillarBlock fallback must contain exactly the placement-only axis reducer",
+                    definition.block_id
+                ));
+            }
+        }
+        self.insert_unique_definition(definition)
+    }
+
     fn insert_unique_definition(
         &mut self,
         definition: BlockStateDefinition,
