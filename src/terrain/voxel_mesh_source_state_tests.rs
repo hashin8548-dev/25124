@@ -2691,17 +2691,19 @@ fn minecraft_model_metadata_only_acacia_fence_reaches_production_source_mesher()
     );
 
     let bounds = DimensionBounds::new(-64, 320).expect("valid Minecraft dimension bounds");
-    let mut chunk = VoxelChunk::new([0, 0], bounds).expect("source chunk");
+    let mut chunks = (0..8)
+        .flat_map(|z| (0..8).map(move |x| VoxelChunk::new([x, z], bounds).unwrap()))
+        .collect::<Vec<_>>();
     let position = BlockPosition { x: 4, y: 64, z: 4 };
-    chunk
+    chunks[0]
         .set_block_state_registered(
             position,
             BlockStateKey::simple("minecraft:acacia_fence").unwrap(),
             &catalogue.registry,
         )
         .expect("unresolved identities remain generically placeable");
-    let region = VoxelChunkRegion::new([0, 0], [0, 0], vec![chunk])
-        .expect("single source-chunk region");
+    let region = VoxelChunkRegion::new([0, 0], [0, 0], chunks)
+        .expect("8x8 source-chunk region must be valid");
     let shape_table = CollisionShapeTable::from_registry(&catalogue.registry)
         .expect("the generic placement registry has a valid shape table");
     let owner = VoxelWorldOwner::new_with_edit_ledger_revision(
