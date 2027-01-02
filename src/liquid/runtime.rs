@@ -606,24 +606,44 @@ pub fn commit_prepared_same_owner_fluid_fixed_step(
     if *cursor != prepared.input_cursor {
         return Err("stale fluid runtime donor cursor changed after planning".to_owned());
     }
-    let current_epoch = owner.read_epoch()?;
-    let current_token = token_for_epoch(&current_epoch);
-    prepared.plan.validate_current_epoch(&current_token)?;
-    if edit_ledger.revision_for_world(&current_token.world_id)
-        != current_token.edit_ledger_revision
-    {
-        return Err("fluid runtime edit ledger changed after planning".to_owned());
-    }
-    if fluid_ledger.revision_for_world(&current_token.world_id)
-        != current_token.fluid_ledger_revision
-    {
-        return Err("fluid runtime sidecar changed after planning".to_owned());
-    }
 
     let owner_commit = if prepared.writes.is_empty() {
+        // A no-op has no owner write transaction to perform the final freshness check. Hold the
+        // owner read lock through cursor advancement so a concurrent epoch publication cannot
+        // slip between validation and consuming this fairness window.
+        owner.with_current_epoch(|epoch| {
+            let current_token = token_for_epoch(epoch);
+            prepared.plan.validate_current_epoch(&current_token)?;
+            if edit_ledger.revision_for_world(&current_token.world_id)
+                != current_token.edit_ledger_revision
+            {
+                return Err("fluid runtime edit ledger changed after planning".to_owned());
+            }
+            if fluid_ledger.revision_for_world(&current_token.world_id)
+                != current_token.fluid_ledger_revision
+            {
+                return Err("fluid runtime sidecar changed after planning".to_owned());
+            }
+            *cursor = prepared.plan.next_donor_cursor;
+            Ok(())
+        })??;
         None
     } else {
-        Some(owner.commit_fluid_step_with_ledgers(
+        let current_epoch = owner.read_epoch()?;
+        let current_token = token_for_epoch(&current_epoch);
+        prepared.plan.validate_current_epoch(&current_token)?;
+        if edit_ledger.revision_for_world(&current_token.world_id)
+            != current_token.edit_ledger_revision
+        {
+            return Err("fluid runtime edit ledger changed after planning".to_owned());
+        }
+        if fluid_ledger.revision_for_world(&current_token.world_id)
+            != current_token.fluid_ledger_revision
+        {
+            return Err("fluid runtime sidecar changed after planning".to_owned());
+        }
+
+        let receipt = owner.commit_fluid_step_with_ledgers(
             &current_token.world_id,
             current_token.world_revision,
             current_token.owner_epoch_sequence,
@@ -634,9 +654,11 @@ pub fn commit_prepared_same_owner_fluid_fixed_step(
             &prepared.writes,
             edit_ledger,
             fluid_ledger,
-        )?)
+        )?;
+        *cursor = prepared.plan.next_donor_cursor;
+        Some(receipt)
     };
-    *cursor = prepared.plan.next_donor_cursor;
+
     Ok(FluidRuntimeStepReceipt {
         tick: prepared.plan.tick,
         accounting: prepared.plan.accounting,
