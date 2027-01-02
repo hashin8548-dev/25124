@@ -481,6 +481,16 @@ test("same-JAR non-platform helper bodies and their exact call sites are retaine
     entry.class_name === "com.mojang.serialization.Keyable"), false);
 });
 
+test("same-JAR helper call-edge budget fails closed instead of silently truncating evidence", () => {
+  const fixture = buildFactoryMethodFixture({ sameJarHelper: true });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries,
+    fixture.audit,
+    fixture.source,
+    { expectedRegistrationCount: 1, maxFactoryCallEdges: 2 },
+  ), /same-JAR helper call-edge budget exceeded/);
+});
+
 test("same-JAR non-platform helper call cycles fail closed", () => {
   const fixture = buildFactoryMethodFixture({ sameJarHelperCycle: true });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(

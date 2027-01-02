@@ -811,6 +811,7 @@ function traceReturnedBlockAllocations(rootCall, getRawClass, classByName, exten
 function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options = {}) {
   const maxDepth = options.maxFactoryDepth ?? 12;
   const maxMethods = options.maxFactoryMethods ?? 96;
+  const maxCallEdges = options.maxFactoryCallEdges ?? 512;
   const active = new Set();
   const visited = new Set();
   const helperMethods = new Map();
@@ -839,8 +840,18 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
     return {
       helper_methods: [...helperMethods.values()].sort((left, right) => lexical(left.method_key, right.method_key)),
       call_edges: [...callEdges],
-      limits: { max_depth: maxDepth, max_methods: maxMethods, visited_methods: methodVisitCount },
+      limits: {
+        max_depth: maxDepth, max_methods: maxMethods, max_call_edges: maxCallEdges,
+        visited_methods: methodVisitCount, visited_call_edges: callEdges.length,
+      },
     };
+  }
+
+  function pushCallEdge(edge) {
+    if (callEdges.length >= maxCallEdges) {
+      throw new Error("same-JAR helper call-edge budget exceeded (" + maxCallEdges + ")");
+    }
+    callEdges.push(edge);
   }
 
   function walk(call, depth, chain) {
@@ -897,7 +908,7 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
             isExternalPlatformClass(invocation.owner) ? "platform_reference" :
               !classByName.has(invocation.owner) ? "external_owner_not_in_client_jar" : "same_jar_method",
         };
-        callEdges.push(edge);
+        pushCallEdge(edge);
         if (edge.resolution === "same_jar_method") {
           const target = findDefinition(invocation.owner, invocation.name, invocation.descriptor);
           if (!target) {
@@ -926,7 +937,7 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
     target_descriptor: rootCall.descriptor,
     resolution: "registry_factory_call",
   };
-  callEdges.push(rootEdge);
+  pushCallEdge(rootEdge);
   try {
     walk(rootCall, 1, [rootEdge]);
     return snapshot();
@@ -1051,7 +1062,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       } : null,
       helper_method_keys: helperMethodKeys,
       call_edges: callEdges.slice(0, 48),
-      same_jar_helper_call_edges: sameJarCallEdges.slice(0, 96),
+      same_jar_helper_call_edges: sameJarCallEdges,
       same_jar_helper_method_keys: [...traceMethods.keys()].sort(lexical),
       terminal_allocations: tracedAllocations,
       helper_classes: helperClasses,
