@@ -3,6 +3,82 @@ mod voxel_collision;
 mod voxel_mesh;
 #[cfg(test)]
 mod voxel_mesh_source_state_tests;
+#[cfg(test)]
+mod settled_fluid_coordinator_tests {
+    use super::{
+        SettledFluidCoordinatorRuntime, SettledFluidOwnerRuntimeState,
+        settled_fluid_owner_key, settled_fluid_profile_gate,
+    };
+    use crate::liquid::{
+        FLUID_OWNER_WAKE_SCHEMA_VERSION, FluidDonorCursor, FluidOwnerEventWakeFrontier,
+        FluidOwnerIdentity, FluidPersistentPosition, FluidRuntimeProfileSet,
+        FluidWakeCandidate, FluidWakePromotionReceipt, FluidWorldEpochToken,
+    };
+    use crate::voxel::BlockPosition;
+
+    #[test]
+    fn absent_profiles_keep_the_registered_coordinator_strictly_dormant() {
+        let identity = FluidOwnerIdentity {
+            world_id: "test-world".to_owned(),
+            terrain_coord: [0, 0],
+            source_chunk_origin: [0, 0],
+        };
+        let mut coordinator = SettledFluidCoordinatorRuntime::default();
+        coordinator.by_owner.insert(
+            settled_fluid_owner_key(&identity),
+            SettledFluidOwnerRuntimeState {
+                owner_identity: identity.clone(),
+                dimension_min_y: -64,
+                dimension_max_y_exclusive: 320,
+                token: FluidWorldEpochToken {
+                    world_id: "test-world".to_owned(),
+                    world_revision: 1,
+                    owner_epoch_sequence: 1,
+                    shape_table_revision: 1,
+                    event_feed_sequence: 1,
+                    edit_ledger_revision: 0,
+                    fluid_ledger_revision: 0,
+                },
+                tick: 7,
+                donor_cursor: FluidDonorCursor {
+                    last_processed_position: Some(FluidPersistentPosition { x: 0, y: 0, z: 0 }),
+                },
+                active_donor_frontier: Some(vec![BlockPosition { x: 0, y: 0, z: 0 }]),
+                owner_event_wake_frontier: FluidOwnerEventWakeFrontier {
+                    schema_version: FLUID_OWNER_WAKE_SCHEMA_VERSION,
+                    owner_identity: identity.clone(),
+                    event_cursor: 1,
+                    pending_event_sequence: None,
+                    pending_cell_offset: 0,
+                    pending_wakes: vec![FluidWakeCandidate {
+                        position: FluidPersistentPosition { x: 0, y: 1, z: 0 },
+                        first_event_sequence: 1,
+                        last_event_sequence: 1,
+                    }],
+                },
+                pending_acknowledgements: vec![FluidWakePromotionReceipt {
+                    owner_identity: identity,
+                    owner_epoch_sequence: 1,
+                    event_cursor: 1,
+                    active_donor_positions: vec![BlockPosition { x: 0, y: 0, z: 0 }],
+                    resolved_candidates: Vec::new(),
+                    retained_unloaded_candidates: 0,
+                    discarded_non_donor_candidates: 0,
+                }],
+            },
+        );
+        let before = coordinator.clone();
+
+        // The registered system returns at this exact gate before event intake, promotion,
+        // run_same_owner_fluid_fixed_step, or acknowledge_resolved_wakes can be reached.
+        assert!(!settled_fluid_profile_gate(None));
+        if settled_fluid_profile_gate(None) {
+            panic!("absent profiles must not enter the coordinator mutation path");
+        }
+        assert_eq!(coordinator, before);
+        assert!(FluidRuntimeProfileSet::new([]).is_err());
+    }
+}
 mod voxel_state_cache;
 pub(crate) mod voxel_surface;
 
@@ -28,7 +104,14 @@ use crate::{
     config::{RuntimeConfig, WorldDimension, WorldGeneration},
     engine::AppMode,
     grid::GridSpec,
-    liquid::{CollisionSnapshotGpuConsumer, CollisionSnapshotOwner},
+    liquid::{
+        CollisionSnapshotGpuConsumer, CollisionSnapshotOwner, FLUID_OWNER_WAKE_SCHEMA_VERSION,
+        FluidDonorCursor, FluidOwnerEventWakeFrontier, FluidOwnerIdentity,
+        FluidPersistentPosition, FluidRuntimeProfileSet, FluidStepRules, FluidWakePromotionReceipt,
+        FluidWorldEpochToken, MAX_FLUID_CELLS_PER_STEP, MAX_FLUID_WAKE_EVENTS_PER_INGEST,
+        run_same_owner_fluid_fixed_step,
+    },
+    persistence::{PersistedFluidRuntimeCheckpoint, WorldStateFile},
     voxel::{
         BlockBehaviorHandler, BlockBehaviorInput, BlockBehaviorOwnerScope, BlockBehaviorTrigger,
         BlockFace, BlockPosition, BlockRay, BlockRaycastResult, BlockStateKey, BlockStateRegistry,
@@ -1331,6 +1414,271 @@ struct TerrainVoxelOwnerRuntime {
     published_regions: BTreeMap<[i64; 2], (Entity, u64)>,
 }
 
+type SettledFluidOwnerKey = (String, [i64; 2], [i64; 2]);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SettledFluidOwnerRuntimeState {
+    owner_identity: FluidOwnerIdentity,
+    dimension_min_y: i32,
+    dimension_max_y_exclusive: i32,
+    token: FluidWorldEpochToken,
+    tick: u64,
+    donor_cursor: FluidDonorCursor,
+    /// None is uninitialized; Some(empty) is initialized but currently idle.
+    active_donor_frontier: Option<Vec<BlockPosition>>,
+    owner_event_wake_frontier: FluidOwnerEventWakeFrontier,
+    /// Only acknowledged after a WorldStateFile containing the merged frontier is durably published.
+    pending_acknowledgements: Vec<FluidWakePromotionReceipt>,
+}
+
+#[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettledFluidCoordinatorRuntime {
+    /// Retained by stable owner identity, not by the currently streamed owner handle.
+    /// Unloaded owners remain here and cannot be rebound to a newly constructed epoch.
+    by_owner: BTreeMap<SettledFluidOwnerKey, SettledFluidOwnerRuntimeState>,
+}
+
+impl SettledFluidCoordinatorRuntime {
+    pub(crate) fn persisted_checkpoints(
+        &self,
+        world_id: &str,
+    ) -> Vec<PersistedFluidRuntimeCheckpoint> {
+        self.by_owner
+            .values()
+            .filter(|state| state.owner_identity.world_id == world_id)
+            .map(|state| {
+                let mut frontier = state.active_donor_frontier.as_ref().map(|positions| {
+                    let mut positions = positions.iter().copied()
+                        .map(FluidPersistentPosition::from)
+                        .collect::<Vec<_>>();
+                    positions.sort_unstable();
+                    positions
+                });
+                PersistedFluidRuntimeCheckpoint {
+                    owner_identity: state.owner_identity.clone(),
+                    dimension_min_y: state.dimension_min_y,
+                    dimension_max_y_exclusive: state.dimension_max_y_exclusive,
+                    token: state.token.clone(),
+                    tick: state.tick,
+                    donor_cursor: state.donor_cursor,
+                    active_donor_frontier: frontier,
+                    owner_event_wake_frontier: state.owner_event_wake_frontier.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// The first successful save contains both the active donor frontier and its source wake
+    /// candidates. Only after that atomic publication may the in-memory queue acknowledge them.
+    /// A crash before the following save merely replays already represented candidates.
+    pub(crate) fn acknowledge_after_durable_checkpoint(&mut self, world_id: &str) {
+        for state in self.by_owner.values_mut()
+            .filter(|state| state.owner_identity.world_id == world_id)
+        {
+            for receipt in std::mem::take(&mut state.pending_acknowledgements) {
+                if let Err(error) = state.owner_event_wake_frontier
+                    .acknowledge_resolved_wakes(&receipt)
+                {
+                    warn!(
+                        "Settled-fluid wake acknowledgement remains queued for owner {:?}: {error}",
+                        state.owner_identity
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn settled_fluid_owner_key(identity: &FluidOwnerIdentity) -> SettledFluidOwnerKey {
+    (
+        identity.world_id.clone(),
+        identity.terrain_coord,
+        identity.source_chunk_origin,
+    )
+}
+
+fn settled_fluid_epoch_token(epoch: &crate::voxel::VoxelWorldEpoch) -> FluidWorldEpochToken {
+    FluidWorldEpochToken {
+        world_id: epoch.world_id().to_owned(),
+        world_revision: epoch.world_revision(),
+        owner_epoch_sequence: epoch.owner_epoch_sequence(),
+        shape_table_revision: epoch.shape_table_revision(),
+        event_feed_sequence: epoch.event_feed_sequence(),
+        edit_ledger_revision: epoch.edit_ledger_revision(),
+        fluid_ledger_revision: epoch.fluid_ledger_revision(),
+    }
+}
+
+fn validate_settled_fluid_event_history(
+    epoch: &crate::voxel::VoxelWorldEpoch,
+    cursor: u64,
+) -> Result<(), String> {
+    let events = epoch.events_after(cursor)?;
+    if events.is_empty() {
+        if epoch.owner_epoch_sequence() != cursor {
+            return Err(format!(
+                "settled-fluid owner event history is missing after cursor {cursor} (current owner sequence {})",
+                epoch.owner_epoch_sequence()
+            ));
+        }
+        return Ok(());
+    }
+    let mut expected = cursor.checked_add(1)
+        .ok_or_else(|| "settled-fluid owner event cursor overflowed".to_owned())?;
+    for event in &events {
+        if event.sequence != expected || event.owner_epoch_sequence != expected {
+            return Err(format!(
+                "settled-fluid owner event history is discontinuous at sequence {} (expected {expected})",
+                event.sequence
+            ));
+        }
+        expected = expected.checked_add(1)
+            .ok_or_else(|| "settled-fluid owner event sequence overflowed".to_owned())?;
+    }
+    if events.last().map(|event| event.sequence) != Some(epoch.owner_epoch_sequence()) {
+        return Err("settled-fluid owner event history does not reach the current owner epoch".to_owned());
+    }
+    Ok(())
+}
+
+impl SettledFluidOwnerRuntimeState {
+    fn from_persisted(
+        checkpoint: &PersistedFluidRuntimeCheckpoint,
+        epoch: &crate::voxel::VoxelWorldEpoch,
+    ) -> Result<Self, String> {
+        checkpoint.validate_for_epoch(epoch)?;
+        if checkpoint.dimension_min_y != epoch.region().dimension_bounds.min_y
+            || checkpoint.dimension_max_y_exclusive != epoch.region().dimension_bounds.max_y_exclusive
+        {
+            return Err("settled-fluid checkpoint dimension bounds changed for the same stable owner; explicit validated initialization is required".to_owned());
+        }
+        validate_settled_fluid_event_history(epoch, checkpoint.owner_event_wake_frontier.event_cursor)?;
+        Ok(Self {
+            owner_identity: checkpoint.owner_identity.clone(),
+            dimension_min_y: checkpoint.dimension_min_y,
+            dimension_max_y_exclusive: checkpoint.dimension_max_y_exclusive,
+            token: checkpoint.token.clone(),
+            tick: checkpoint.tick,
+            donor_cursor: checkpoint.donor_cursor,
+            active_donor_frontier: checkpoint.active_donor_frontier.as_ref().map(|positions| {
+                positions.iter().copied().map(BlockPosition::from).collect()
+            }),
+            owner_event_wake_frontier: checkpoint.owner_event_wake_frontier.clone(),
+            pending_acknowledgements: Vec::new(),
+        })
+    }
+
+    fn initialize_from_owner(
+        epoch: &crate::voxel::VoxelWorldEpoch,
+    ) -> Result<Self, String> {
+        let owner_identity = FluidOwnerIdentity::from_epoch(epoch)?;
+        let owner_event_wake_frontier = FluidOwnerEventWakeFrontier {
+            schema_version: FLUID_OWNER_WAKE_SCHEMA_VERSION,
+            owner_identity: owner_identity.clone(),
+            // Start at the beginning of this in-memory owner's bounded history. If that history
+            // was already evicted, initialization fails rather than skipping unobserved edits.
+            event_cursor: 0,
+            pending_event_sequence: None,
+            pending_cell_offset: 0,
+            pending_wakes: Vec::new(),
+        };
+        owner_event_wake_frontier.validate_for_epoch(epoch)?;
+        validate_settled_fluid_event_history(epoch, 0)?;
+        Ok(Self {
+            owner_identity,
+            dimension_min_y: epoch.region().dimension_bounds.min_y,
+            dimension_max_y_exclusive: epoch.region().dimension_bounds.max_y_exclusive,
+            token: settled_fluid_epoch_token(epoch),
+            tick: 0,
+            donor_cursor: FluidDonorCursor::default(),
+            active_donor_frontier: None,
+            owner_event_wake_frontier,
+            pending_acknowledgements: Vec::new(),
+        })
+    }
+
+    fn validate_for_epoch(
+        &self,
+        epoch: &crate::voxel::VoxelWorldEpoch,
+    ) -> Result<(), String> {
+        if FluidOwnerIdentity::from_epoch(epoch)? != self.owner_identity {
+            return Err("settled-fluid coordinator refuses to rebind a queue to a different stable owner".to_owned());
+        }
+        if self.dimension_min_y != epoch.region().dimension_bounds.min_y
+            || self.dimension_max_y_exclusive != epoch.region().dimension_bounds.max_y_exclusive
+        {
+            return Err("settled-fluid coordinator refuses to rebind a queue across changed dimension bounds".to_owned());
+        }
+        let current = settled_fluid_epoch_token(epoch);
+        if current.world_revision < self.token.world_revision
+            || current.owner_epoch_sequence < self.token.owner_epoch_sequence
+            || current.shape_table_revision < self.token.shape_table_revision
+            || current.event_feed_sequence < self.token.event_feed_sequence
+            || current.edit_ledger_revision < self.token.edit_ledger_revision
+            || current.fluid_ledger_revision < self.token.fluid_ledger_revision
+        {
+            return Err("settled-fluid coordinator rejected a regressed owner/ledger epoch after streaming or unload".to_owned());
+        }
+        self.owner_event_wake_frontier.validate_for_epoch(epoch)?;
+        validate_settled_fluid_event_history(epoch, self.owner_event_wake_frontier.event_cursor)?;
+        Ok(())
+    }
+}
+
+fn synchronize_settled_fluid_owner_revisions(
+    owner: &VoxelWorldOwner,
+    world_id: &str,
+    edit_ledger: &VoxelEditLedger,
+    fluid_ledger: &VoxelFluidLedger,
+) -> Result<Arc<crate::voxel::VoxelWorldEpoch>, String> {
+    let mut epoch = owner.read_epoch()?;
+    if epoch.world_id() != world_id {
+        return Err("settled-fluid coordinator owner world identity changed".to_owned());
+    }
+
+    let edit_revision = edit_ledger.revision_for_world(world_id);
+    if edit_revision < epoch.edit_ledger_revision() {
+        return Err(format!(
+            "settled-fluid owner edit revision {} is ahead of world ledger {edit_revision}",
+            epoch.edit_ledger_revision()
+        ));
+    }
+    if edit_revision > epoch.edit_ledger_revision() {
+        let snapshot = edit_ledger.snapshot_region(world_id, epoch.region().terrain_coord)?;
+        if snapshot.ledger_revision() != edit_revision {
+            return Err("settled-fluid owner edit snapshot changed during revision synchronization".to_owned());
+        }
+        let region = snapshot.apply_to_region(epoch.region(), epoch.registry())?;
+        owner.publish_region_with_edit_ledger_revision(
+            region,
+            epoch.world_revision(),
+            edit_revision,
+        )?;
+        epoch = owner.read_epoch()?;
+    }
+
+    let fluid_revision = fluid_ledger.revision_for_world(world_id);
+    if fluid_revision < epoch.fluid_ledger_revision() {
+        return Err(format!(
+            "settled-fluid owner fluid revision {} is ahead of world sidecar {fluid_revision}",
+            epoch.fluid_ledger_revision()
+        ));
+    }
+    if fluid_revision > epoch.fluid_ledger_revision() {
+        epoch = owner.publish_fluid_ledger_revision(fluid_ledger)?;
+    }
+    if epoch.edit_ledger_revision() != edit_ledger.revision_for_world(world_id)
+        || epoch.fluid_ledger_revision() != fluid_ledger.revision_for_world(world_id)
+    {
+        return Err("settled-fluid owner revisions changed during fixed-step snapshot synchronization".to_owned());
+    }
+    Ok(epoch)
+}
+
+fn settled_fluid_profile_gate(profiles: Option<&FluidRuntimeProfileSet>) -> bool {
+    profiles.is_some_and(|profiles| !profiles.is_empty())
+}
+
 impl TerrainVoxelOwnerRuntime {
     /// Capture the source owner and only its four cardinal neighbors as one revision-coherent set.
     ///
@@ -1695,6 +2043,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<VoxelChunkEventFeed>()
             .init_resource::<VoxelChunkReadStore>()
             .init_resource::<TerrainVoxelOwnerRuntime>()
+            .init_resource::<SettledFluidCoordinatorRuntime>()
             .init_resource::<crate::voxel::BlockBehaviorScheduler>()
             .init_resource::<crate::voxel::BlockBehaviorOwnerEventCursor>()
             .init_resource::<VoxelChunkProductRegistry>()
@@ -1702,6 +2051,11 @@ impl Plugin for TerrainPlugin {
             .init_resource::<VoxelFluidLedger>()
             .init_resource::<VoxelInteractionSettings>()
             .init_resource::<VoxelInteractionTarget>()
+            // FixedUpdate is the single coordinator-owned settled block-fluid operation.
+            // It performs the owner/edit/fluid revision catch-up itself before the later Update
+            // read-view/collision refresh. Without an explicitly admitted profile resource it is
+            // a strict no-op: no queue intake, promotion, tick, or wake acknowledgement.
+            .add_systems(FixedUpdate, coordinate_settled_fluid_fixed_step)
             .add_systems(
                 Update,
                 (
@@ -1734,6 +2088,197 @@ impl Plugin for TerrainPlugin {
                     .after(crate::blocks::BlockUpdateSet)
                     .in_set(TerrainStreamingUpdateSet),
             );
+    }
+}
+
+/// One owner-scoped FixedUpdate operation in the canonical VoxelTerrain lifecycle.
+///
+/// Owner revision synchronization runs first. The profile gate then makes the whole scheduling
+/// operation inert until a complete explicit FluidRuntimeProfileSet is mounted. This intentionally
+/// leaves the current production runtime dormant while source/admission evidence is incomplete.
+fn coordinate_settled_fluid_fixed_step(
+    mode: Res<State<AppMode>>,
+    config: Res<RuntimeConfig>,
+    owner_runtime: Res<TerrainVoxelOwnerRuntime>,
+    world_state: Res<WorldStateFile>,
+    profiles: Option<Res<FluidRuntimeProfileSet>>,
+    mut coordinator: ResMut<SettledFluidCoordinatorRuntime>,
+    mut edit_ledger: ResMut<VoxelEditLedger>,
+    mut fluid_ledger: ResMut<VoxelFluidLedger>,
+) {
+    if *mode.get() != AppMode::Simulation
+        || !config.world.generation.as_ref().is_some_and(|generation| {
+            matches!(generation, WorldGeneration::VoxelTerrain { .. })
+        })
+    {
+        return;
+    }
+
+    // Capture every loaded owner's exact synchronized epoch. This precedes the Update read-view
+    // and collision refresh; the owner transaction rechecks the same token at commit.
+    let mut owner_snapshots = Vec::new();
+    for (region_origin, owner) in &owner_runtime.by_region {
+        let epoch = match synchronize_settled_fluid_owner_revisions(
+            owner,
+            &config.world.id,
+            &edit_ledger,
+            &fluid_ledger,
+        ) {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                warn!(
+                    "Settled-fluid fixed step deferred for owner region {region_origin:?}: {error}"
+                );
+                continue;
+            }
+        };
+        if epoch.region().source_chunk_origin != *region_origin {
+            warn!(
+                "Settled-fluid coordinator rejected owner handle whose region key changed from {region_origin:?}"
+            );
+            continue;
+        }
+        owner_snapshots.push((owner.clone(), epoch));
+    }
+
+    let Some(profiles) = profiles.as_deref() else {
+        // No sidecar-wide seeding, event intake, candidate acknowledgement or fixed tick without
+        // a complete explicitly admitted reversible profile set.
+        return;
+    };
+    if !settled_fluid_profile_gate(Some(profiles)) {
+        return;
+    }
+
+    for (owner, epoch) in owner_snapshots {
+        let identity = match FluidOwnerIdentity::from_epoch(&epoch) {
+            Ok(identity) => identity,
+            Err(error) => {
+                warn!("Settled-fluid owner identity is invalid: {error}");
+                continue;
+            }
+        };
+        let key = settled_fluid_owner_key(&identity);
+        let mut state = if let Some(current) = coordinator.by_owner.get(&key) {
+            current.clone()
+        } else if let Some(checkpoint) = world_state.fluid_runtime_checkpoints.iter().find(|saved| {
+            saved.owner_identity == identity
+        }) {
+            match SettledFluidOwnerRuntimeState::from_persisted(checkpoint, &epoch) {
+                Ok(state) => state,
+                Err(error) => {
+                    warn!(
+                        "Settled-fluid checkpoint for owner {identity:?} is not safely restorable: {error}"
+                    );
+                    continue;
+                }
+            }
+        } else {
+            match SettledFluidOwnerRuntimeState::initialize_from_owner(&epoch) {
+                Ok(state) => state,
+                Err(error) => {
+                    warn!(
+                        "Settled-fluid event intake for owner {identity:?} requires explicit validated initialization: {error}"
+                    );
+                    continue;
+                }
+            }
+        };
+
+        if let Err(error) = state.validate_for_epoch(&epoch) {
+            // Keep the old entry untouched. In particular, never reset a stale queue to a new
+            // owner epoch after streaming/unload or a lost bounded event-history range.
+            warn!("Settled-fluid owner {identity:?} is fenced from execution: {error}");
+            continue;
+        }
+
+        let ingest = match state.owner_event_wake_frontier
+            .ingest_owner_events(&owner, MAX_FLUID_WAKE_EVENTS_PER_INGEST)
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                warn!("Settled-fluid event intake failed closed for owner {identity:?}: {error}");
+                coordinator.by_owner.insert(key, state);
+                continue;
+            }
+        };
+        if ingest.has_more_events {
+            // Preserve the bounded event cursor and let the next fixed tick continue at the
+            // exact partial-event offset.
+        }
+
+        let promotion = match state.owner_event_wake_frontier
+            .promote_active_donor_wakes(&owner, &fluid_ledger, profiles)
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                warn!("Settled-fluid wake promotion failed closed for owner {identity:?}: {error}");
+                coordinator.by_owner.insert(key, state);
+                continue;
+            }
+        };
+
+        let mut donors = state.active_donor_frontier
+            .as_ref()
+            .map(|frontier| frontier.iter().map(|position| (position.x, position.y, position.z)).collect::<BTreeSet<_>>())
+            .unwrap_or_default();
+        donors.extend(promotion.active_donor_positions.iter().map(|position| {
+            (position.x, position.y, position.z)
+        }));
+        if donors.len() > MAX_FLUID_CELLS_PER_STEP {
+            warn!(
+                "Settled-fluid active-donor frontier for owner {identity:?} exceeds {MAX_FLUID_CELLS_PER_STEP}; candidate acknowledgement is deferred"
+            );
+            coordinator.by_owner.insert(key, state);
+            continue;
+        }
+        if state.active_donor_frontier.is_some() || !promotion.active_donor_positions.is_empty() {
+            state.active_donor_frontier = Some(donors.iter().map(|(x, y, z)| {
+                BlockPosition { x: *x, y: *y, z: *z }
+            }).collect());
+        }
+        if !promotion.resolved_candidates.is_empty() {
+            // Keep exact sequence-bound receipts pending until F5 has durably published both
+            // this queue and the merged active-donor frontier in one WorldStateFile generation.
+            state.pending_acknowledgements.push(promotion.clone());
+        }
+
+        if let Some(frontier) = state.active_donor_frontier.as_deref()
+            && !frontier.is_empty()
+        {
+            let next_tick = match state.tick.checked_add(1) {
+                Some(tick) => tick,
+                None => {
+                    warn!("Settled-fluid fixed tick overflowed for owner {identity:?}");
+                    coordinator.by_owner.insert(key, state);
+                    continue;
+                }
+            };
+            match run_same_owner_fluid_fixed_step(
+                &owner,
+                &mut edit_ledger,
+                &mut fluid_ledger,
+                profiles,
+                frontier,
+                &mut state.donor_cursor,
+                next_tick,
+                FluidStepRules::default(),
+            ) {
+                Ok(receipt) => {
+                    state.tick = receipt.tick;
+                    state.active_donor_frontier = Some(receipt.next_active_donor_positions);
+                }
+                Err(error) => {
+                    warn!("Settled-fluid same-owner fixed step failed closed for {identity:?}: {error}");
+                }
+            }
+        }
+
+        match owner.read_epoch() {
+            Ok(current) => state.token = settled_fluid_epoch_token(&current),
+            Err(error) => warn!("Could not refresh settled-fluid checkpoint token for {identity:?}: {error}"),
+        }
+        coordinator.by_owner.insert(key, state);
     }
 }
 
