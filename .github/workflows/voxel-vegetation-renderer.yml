@@ -249,6 +249,11 @@ jobs:
         run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::behavior_scheduler::tests::immediate_sponge
       - name: Test settled block-space fluid reducer
         run: cargo test --locked --profile ci --jobs 2 --bin physics_sandbox liquid::block_fluid::tests
+      - name: Test fluid sidecar persistence and owner epoch synchronization
+        run: |
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox voxel::owner_epoch::tests::owner_fluid_ledger_revision_sync
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox persistence::tests::settled_fluid_sidecar
+          cargo test --locked --profile ci --jobs 2 --bin physics_sandbox persistence::tests::f5_system_persists_only_the_active_world_voxel_edits
       - name: Test source-gated state-shape variants and catalogue loading
         run: |
           cargo test --locked --profile ci --jobs 2 --bin physics_sandbox state_shape_variants
