@@ -2760,6 +2760,75 @@ mod tests {
 
 
 
+
+    #[test]
+    fn owner_event_wake_acknowledgement_rejects_newer_event_for_same_candidate() {
+        use super::super::wake::FluidOwnerEventWakeFrontier;
+        use crate::voxel::{BlockBehaviorTrigger, BlockBehaviorWrite};
+
+        let opened_receiver = pos(4, 8, 4);
+        let donor_above = pos(4, 9, 4);
+        let mut fixture = runtime_fixture(
+            vec![(
+                donor_above,
+                SettledFluidCell { kind: FluidKind::Water, level: 3, source: false },
+            )],
+            vec![opened_receiver],
+        );
+
+        let initial = fixture.owner.read_epoch().unwrap();
+        let mut wakes = FluidOwnerEventWakeFrontier::new(&initial).unwrap();
+        fixture.owner.commit_behavior_writes(
+            initial.world_id(),
+            initial.world_revision(),
+            initial.owner_epoch_sequence(),
+            &[BlockBehaviorWrite {
+                position: opened_receiver,
+                expected_state: state("test:stone"),
+                next_state: fixture.mapping.dry_state.clone(),
+                trigger: BlockBehaviorTrigger::Interaction,
+            }],
+            &mut fixture.edit_ledger,
+        ).unwrap();
+
+        wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+        let promoted = wakes.promote_active_donor_wakes(
+            &fixture.owner, &fixture.fluid_ledger, &fixture.profiles,
+        ).unwrap();
+        assert_eq!(promoted.active_donor_positions, vec![donor_above]);
+        let old_ack = promoted.resolved_candidates.iter()
+            .find(|candidate| BlockPosition::from(candidate.position) == donor_above)
+            .copied()
+            .unwrap();
+
+        // A later owner event touches the same candidate before the coordinator acknowledges
+        // the earlier promotion. The old receipt must not erase the newer wake provenance.
+        let current = fixture.owner.read_epoch().unwrap();
+        fixture.owner.commit_behavior_writes(
+            current.world_id(),
+            current.world_revision(),
+            current.owner_epoch_sequence(),
+            &[BlockBehaviorWrite {
+                position: opened_receiver,
+                expected_state: fixture.mapping.dry_state.clone(),
+                next_state: state("test:stone"),
+                trigger: BlockBehaviorTrigger::Interaction,
+            }],
+            &mut fixture.edit_ledger,
+        ).unwrap();
+        wakes.ingest_owner_events(&fixture.owner, 8).unwrap();
+
+        let latest = wakes.pending_wakes.iter()
+            .find(|candidate| BlockPosition::from(candidate.position) == donor_above)
+            .copied()
+            .unwrap();
+        assert!(latest.last_event_sequence > old_ack.last_event_sequence);
+        assert!(wakes.acknowledge_resolved_wakes(&promoted).is_err());
+        assert!(wakes.pending_wakes.iter().any(|candidate| {
+            BlockPosition::from(candidate.position) == donor_above
+        }));
+    }
+
     #[test]
     fn owner_event_wake_intake_promotes_donor_above_newly_opened_receiver() {
         use super::super::wake::FluidOwnerEventWakeFrontier;
