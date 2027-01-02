@@ -179,7 +179,7 @@ impl WorldStateFile {
 
     /// Restores this world's persisted settled-fluid sidecar into the world-scoped runtime ledger.
     /// Terrain must apply canonical block edits and validate state pins before fluid commits.
-    pub fn restore_voxel_fluid_ledger(&self, ledger: &mut VoxelFluidLedger) -> Result<(), String> {
+    pub fn restore_voxel_fluid_ledger(&self, ledger: &mut VoxelFluidLedger) -> std::result::Result<(), String> {
         let mut entries = Vec::with_capacity(self.settled_fluids.len());
         for cell in &self.settled_fluids {
             entries.push((
