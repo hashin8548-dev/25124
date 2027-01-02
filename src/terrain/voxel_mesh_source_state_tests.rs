@@ -2282,7 +2282,7 @@ fn minecraft_model_unresolved_source_lane_uses_dirt_only_for_unmapped_owner_text
 /// mesher must resolve all three approved render-only identities through exact owner PBR
 /// mappings, without registering a canonical block or invoking the generic Dirt fallback.
 #[test]
-fn c79_strict_three_entry_preview_loads_and_resolves_production_mesh_materials() {
+fn minecraft_model_c79_strict_three_entry_preview_loads_and_resolves_production_mesh_materials() {
     let config = runtime_config();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let strict_catalogue = load_canonical_catalogue(&config);
