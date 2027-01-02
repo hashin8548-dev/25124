@@ -417,11 +417,12 @@ function buildFactoryMethodFixture({
   if (registryShapeConfig.constructionBeforeId) appendFactoryCall();
   initializer.push(0x12, id);
   if (registryShapeConfig.nonBlockNew) {
-    if (registryShapeConfig.nonBlockConstructorBeforeNew) {
+    const constructorBeforeNew = registryShapeConfig.nonBlockConstructorBeforeNew === true;
+    if (constructorBeforeNew) {
       initializer.push(0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
     }
     appendDirectNew(nonBlockClass);
-    if (!registryShapeConfig.omitNonBlockConstructor) {
+    if (!constructorBeforeNew && !registryShapeConfig.omitNonBlockConstructor) {
       initializer.push(0x59, 0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
       if (registryShapeConfig.duplicateNonBlockConstructor) {
         initializer.push(0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
@@ -430,11 +431,12 @@ function buildFactoryMethodFixture({
   }
   if (registryShapeConfig.duplicateIdString) initializer.push(0x12, idAgain);
   if ((registryShapeConfig.directNewCount ?? (registryShapeConfig.mixedConstruction ? 1 : 0)) > 0) {
-    if (registryShapeConfig.blockConstructorBeforeNew) {
+    const constructorBeforeNew = registryShapeConfig.blockConstructorBeforeNew === true;
+    if (constructorBeforeNew) {
       initializer.push(0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
     }
     appendDirectNew(leafClass);
-    if (!registryShapeConfig.omitBlockConstructor) {
+    if (!constructorBeforeNew && !registryShapeConfig.omitBlockConstructor) {
       initializer.push(0x59, 0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
       if (registryShapeConfig.duplicateBlockConstructor) {
         initializer.push(0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
@@ -779,7 +781,17 @@ test("non-block NEW instructions in a registry segment do not replace its unique
   assert.equal(extraction.registry_segment_structure.registry_constructor_helper_count, 1);
   assert.equal(extraction.coverage.unrelated_registry_new_instruction_count, 1);
   assert.equal(extraction.coverage.registry_constructor_helper_count, 1);
-  assert.equal(extraction.classes.some((entry) => entry.class_name === "example.NonBlock"), true);
+  const constructorHelper = extraction.registrations[0].registry_constructor_helpers[0];
+  const helperClass = extraction.classes.find((entry) => entry.class_name === "example.NonBlock");
+  assert.ok(helperClass);
+  assert.equal(helperClass.class_file_sha256, constructorHelper.class_file_sha256);
+  assert.ok(helperClass.roles.includes("registry_constructor_helper"));
+  const constructorMethod = helperClass.methods.find((entry) =>
+    entry.name === "<init>" && entry.descriptor === "()V");
+  assert.ok(constructorMethod);
+  assert.equal(crypto.createHash("sha256")
+    .update(Buffer.from(constructorMethod.bytecode_base64, "base64")).digest("hex"),
+    constructorMethod.bytecode_sha256);
 });
 
 test("same-JAR helper call graph rejects exception tables independently of allocation tracing", () => {
@@ -799,8 +811,9 @@ test("registry constructor helpers require one ordered same-owner constructor an
   const registration = extraction.registrations[0];
   assert.equal(registration.implementation_class, "example.LeafBlock");
   assert.deepEqual(registration.registry_constructor_helpers.map((entry) => [
-    entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor,
-  ]), [["example.NonBlock", 2, 6, "()V"]]);
+    entry.class_name, entry.allocation_pc, entry.constructor_pc,
+    entry.constructor_owner, entry.constructor_opcode, entry.constructor_name, entry.constructor_descriptor,
+  ]), [["example.NonBlock", 2, 6, "example.NonBlock", "b7", "<init>", "()V"]]);
   const helperClass = extraction.classes.find((entry) => entry.class_name === "example.NonBlock");
   assert.ok(helperClass);
   assert.ok(helperClass.roles.includes("registry_constructor_helper"));
@@ -827,7 +840,7 @@ test("registry constructor helpers require one ordered same-owner constructor an
   ), /exactly one same-owner INVOKESPECIAL <init>/);
 
   const beforeNew = buildFactoryMethodFixture({
-    registryShape: { nonBlockNew: true, nonBlockConstructorBeforeNew: true, omitNonBlockConstructor: true },
+    registryShape: { nonBlockNew: true, nonBlockConstructorBeforeNew: true },
   });
   assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
     beforeNew.classEntries, beforeNew.audit, beforeNew.source, { expectedRegistrationCount: 1 },
@@ -851,12 +864,27 @@ test("registry constructor helpers require one ordered same-owner constructor an
 });
 
 test("registry block NEW itself requires exactly one ordered same-owner constructor", () => {
+  const validDirect = buildFactoryMethodFixture({
+    registryShape: { directNewCount: 1, directOnly: true },
+  });
+  const directExtraction = extractRegisteredVanillaBlockImplementationSource(
+    validDirect.classEntries, validDirect.audit, validDirect.source, { expectedRegistrationCount: 1 },
+  );
+  assert.deepEqual(directExtraction.registrations[0].block_constructor, {
+    class_name: "example.LeafBlock",
+    allocation_pc: 2,
+    constructor_pc: 6,
+    constructor_owner: "example.LeafBlock",
+    constructor_opcode: "b7",
+    constructor_name: "<init>",
+    constructor_descriptor: "()V",
+  });
   for (const [shape, pattern] of [
     [{ directNewCount: 1, directOnly: true, omitBlockConstructor: true },
       /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
     [{ directNewCount: 1, directOnly: true, duplicateBlockConstructor: true },
       /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
-    [{ directNewCount: 1, directOnly: true, blockConstructorBeforeNew: true, omitBlockConstructor: true },
+    [{ directNewCount: 1, directOnly: true, blockConstructorBeforeNew: true },
       /registered block constructor must follow its NEW and precede the registrar/],
   ]) {
     const fixture = buildFactoryMethodFixture({ registryShape: shape });
