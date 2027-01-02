@@ -526,6 +526,14 @@ export const EXPECTED_CJU_BLOCK_FACTORY_METHODS = Object.freeze([
   "cju.b(Lbzq;)Lcrb;",
 ]);
 const EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET = new Set(EXPECTED_CJU_BLOCK_FACTORY_METHODS);
+export const EXPECTED_REGISTRY_CONSTRUCTOR_HELPERS = Object.freeze({
+  "minecraft:oak_sapling": "cvc",
+  "minecraft:spruce_sapling": "cvd",
+  "minecraft:birch_sapling": "cuy",
+  "minecraft:jungle_sapling": "cva",
+  "minecraft:acacia_sapling": "cuw",
+  "minecraft:dark_oak_sapling": "cuz",
+});
 const FACTORY_HELPER_OPCODE_ALLOWLIST = new Set([
   0xbb, 0x59, 0x2a, 0x2b, 0x2c, 0xb2, 0xba, 0xb8, 0xb6,
   0x13, 0x0d, 0xb7, 0xb0, 0x4c, 0x4d, 0x1a,
@@ -879,6 +887,10 @@ function traceSameJarHelperCallGraph(rootCall, getRawClass, classByName, options
     if (!abstractOrNative && (!method.has_code || !method.bytecode_base64 || !method.bytecode_summary)) {
       throw new Error("same-JAR helper has no complete Code/bytecode summary: " + key);
     }
+    if (!abstractOrNative && method.exception_table_count !== 0) {
+      throw new Error("same-JAR helper exception tables are unsupported in " + key +
+        ": " + method.exception_table_count);
+    }
     visited.add(key);
     helperMethods.set(key, {
       method_key: key,
@@ -983,6 +995,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     direct_construction_count: 0,
     helper_return_count: 0,
     unrelated_new_instruction_count: 0,
+    block_constructor_count: 0,
+    registry_constructor_helper_count: 0,
     registrar_last_invocation_count: 0,
     putstatic_immediately_after_registrar_count: 0,
   };
@@ -1057,6 +1071,15 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
 
     const allNewInstructions = initializer.bytecode_summary.new_classes
       .filter((entry) => entry.pc > previousPc && entry.pc < field.pc);
+    const allocationClasses = new Map();
+    for (const allocation of allNewInstructions) {
+      if (!classByName.has(allocation.class_name)) {
+        throw new Error("missing class bytes for registry NEW allocation " + allocation.class_name +
+          " in " + blockId);
+      }
+      const rawClass = getRawClass(allocation.class_name, "registry NEW allocation");
+      allocationClasses.set(allocation.class_name, rawClass);
+    }
     const directAllocations = allNewInstructions.filter((entry) => extendsBlock(entry.class_name));
     structure.unrelated_new_instruction_count += allNewInstructions.length - directAllocations.length;
     const directClasses = [...new Set(directAllocations.map((entry) => entry.class_name))];
@@ -1075,6 +1098,67 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
     const constructionPc = hasDirect ? directAllocations[0].pc : rootFactoryCalls[0].pc;
     if (!(selectedString.pc < constructionPc && constructionPc < registrarCall.pc && registrarCall.pc < field.pc)) {
       throw new Error("registry ID/construction/registrar/PUTSTATIC order is invalid for " + blockId);
+    }
+
+    const registryConstructorHelpers = [];
+    for (const allocation of allNewInstructions.filter((entry) => !extendsBlock(entry.class_name))) {
+      const matchingConstructors = segmentInvocations.filter((entry) =>
+        entry.opcode === "b7" && entry.owner === allocation.class_name && entry.name === "<init>");
+      if (matchingConstructors.length !== 1) {
+        throw new Error("registry constructor helper NEW must have exactly one same-owner INVOKESPECIAL <init> for " +
+          blockId + " " + allocation.class_name + "@" + allocation.pc +
+          ": found " + matchingConstructors.length);
+      }
+      const constructor = matchingConstructors[0];
+      if (!(allocation.pc < constructor.pc && constructor.pc < registrarCall.pc)) {
+        throw new Error("registry constructor helper constructor must follow its NEW and precede the registrar for " +
+          blockId + " " + allocation.class_name + " NEW@" + allocation.pc + " <init>@" + constructor.pc);
+      }
+      const rawClass = allocationClasses.get(allocation.class_name);
+      registryConstructorHelpers.push({
+        class_name: allocation.class_name,
+        class_file_entry: rawClass.auditEntry.class_file_entry,
+        class_file_sha256: rawClass.class_file_sha256,
+        allocation_pc: allocation.pc,
+        constructor_pc: constructor.pc,
+        constructor_owner: constructor.owner,
+        constructor_opcode: constructor.opcode,
+        constructor_name: constructor.name,
+        constructor_descriptor: constructor.descriptor,
+      });
+    }
+    registryConstructorHelpers.sort((left,right)=>left.allocation_pc-right.allocation_pc);
+    structure.registry_constructor_helper_count += registryConstructorHelpers.length;
+
+    let blockConstructor = null;
+    if (hasDirect) {
+      const allocation = directAllocations[0];
+      const matchingConstructors = segmentInvocations.filter((entry) =>
+        entry.opcode === "b7" && entry.owner === allocation.class_name && entry.name === "<init>");
+      if (matchingConstructors.length !== 1) {
+        throw new Error("registered block NEW must have exactly one same-owner INVOKESPECIAL <init> for " +
+          blockId + " " + allocation.class_name + "@" + allocation.pc +
+          ": found " + matchingConstructors.length);
+      }
+      const constructor = matchingConstructors[0];
+      if (!(allocation.pc < constructor.pc && constructor.pc < registrarCall.pc)) {
+        throw new Error("registered block constructor must follow its NEW and precede the registrar for " +
+          blockId + " " + allocation.class_name + " NEW@" + allocation.pc + " <init>@" + constructor.pc);
+      }
+      if (registryConstructorHelpers.some((helper) => helper.constructor_pc >= constructor.pc)) {
+        throw new Error("registry constructor helper constructors must precede the registered block constructor for " +
+          blockId);
+      }
+      blockConstructor = {
+        class_name: allocation.class_name,
+        allocation_pc: allocation.pc,
+        constructor_pc: constructor.pc,
+        constructor_owner: constructor.owner,
+        constructor_opcode: constructor.opcode,
+        constructor_name: constructor.name,
+        constructor_descriptor: constructor.descriptor,
+      };
+      structure.block_constructor_count++;
     }
 
     const tracedAllocations = [];
@@ -1126,6 +1210,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       },
       helper_method_keys: helperMethodKeys, same_jar_helper_call_edges: sameJarCallEdges,
       same_jar_helper_method_keys: helperMethodKeys, terminal_allocations: tracedAllocations,
+      registry_constructor_helpers: registryConstructorHelpers,
+      block_constructor: blockConstructor,
       helper_classes: helperClasses, helper_trace_limits: traceLimits,
     };
     if (traceFailure || candidateClasses.length !== 1 || (hasHelper && tracedAllocations.length !== 1)) {
@@ -1156,6 +1242,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       implementation_class_resolution: terminalClasses.includes(implementationClass)
         ? "helper_returned_new_block_allocation" : "new_block_subclass_instruction",
       direct_new_class_candidates: directClasses, factory_return_class_candidates: terminalClasses,
+      block_constructor: blockConstructor,
+      registry_constructor_helpers: registryConstructorHelpers,
       factory_call_trace: traceSummary,
       resolution_evidence: {
         registry_class: BLOCKS_REGISTRY_CLASS, initializer: "<clinit>()V",
@@ -1163,6 +1251,8 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
         registry_write_descriptor: field.descriptor, registry_write_pc: field.pc,
         id_string_pc: selectedString.pc, segment_start_pc_exclusive: previousPc,
         root_factory_call_pcs: rootFactoryCalls.map((entry) => entry.pc), registrar_call_pc: registrarCall.pc,
+        block_constructor: blockConstructor,
+        registry_constructor_helpers: registryConstructorHelpers,
       },
     });
     previousPc = field.pc;
@@ -1179,6 +1269,25 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
       structure.putstatic_immediately_after_registrar_count !== expectedCount) {
     throw new Error("registry segment structural count invariant failed");
   }
+  if (expectedCount === EXPECTED_VANILLA_BLOCK_REGISTRATIONS) {
+    const observedConstructorHelpers = registrations
+      .filter((entry) => entry.registry_constructor_helpers.length > 0)
+      .map((entry) => ({
+        block_id: entry.block_id,
+        class_name: entry.registry_constructor_helpers.length === 1
+          ? entry.registry_constructor_helpers[0].class_name : null,
+        descriptor: entry.registry_constructor_helpers.length === 1
+          ? entry.registry_constructor_helpers[0].constructor_descriptor : null,
+      }))
+      .sort((left,right)=>lexical(left.block_id,right.block_id));
+    const expectedConstructorHelpers = Object.entries(EXPECTED_REGISTRY_CONSTRUCTOR_HELPERS)
+      .map(([block_id,class_name])=>({block_id,class_name,descriptor:"()V"}))
+      .sort((left,right)=>lexical(left.block_id,right.block_id));
+    if (JSON.stringify(observedConstructorHelpers) !== JSON.stringify(expectedConstructorHelpers)) {
+      throw new Error("pinned registry constructor-helper coverage differs from the six verified sapling segments: " +
+        JSON.stringify(observedConstructorHelpers));
+    }
+  }
   const observedFactoryMethods = [...helperEvidence.values()]
     .filter((entry) => entry.class_name === BLOCKS_REGISTRY_CLASS &&
       EXPECTED_CJU_BLOCK_FACTORY_METHOD_SET.has(entry.method_key))
@@ -1190,6 +1299,7 @@ function extractRegistryRegistrations(classAudit, classByName, expectedCount, ge
   return {
     registrations: registrations.sort((left,right)=>left.block_id<right.block_id?-1:left.block_id>right.block_id?1:0),
     factory_helper_methods: [...helperEvidence.values()].sort((left,right)=>lexical(left.method_key,right.method_key)),
+    registry_constructor_helper_count: structure.registry_constructor_helper_count,
     registry_segment_structure: structure, observed_cju_factory_methods: observedFactoryMethods,
   };
 }
@@ -1282,7 +1392,8 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     if(activeClasses.has(className)) throw new Error("cyclic superclass/interface resolution involving "+className);
     addRole(className,relation==="implementation"?"registered_block_implementation":
       relation==="registry"?"registry_and_factory_evidence":
-      relation==="factory_helper"?"factory_helper":"superclass_or_interface_closure");
+      relation==="factory_helper"?"factory_helper":
+      relation==="registry_constructor_helper"?"registry_constructor_helper":"superclass_or_interface_closure");
     if(extractedClasses.has(className)) return;
     const rawClass=getRawClass(className,relation);
     const classBytes=rawClass.bytes;
@@ -1302,7 +1413,12 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     for(const interfaceName of parsed.interfaces) includeClass(interfaceName,"interface",className);
     activeClasses.delete(className);
   }
-  for(const registration of registrations) includeClass(registration.implementation_class,"implementation",registration.block_id);
+  for(const registration of registrations) {
+    includeClass(registration.implementation_class,"implementation",registration.block_id);
+    for (const helper of registration.registry_constructor_helpers) {
+      includeClass(helper.class_name,"registry_constructor_helper",registration.block_id);
+    }
+  }
   for(const helper of factoryHelperMethods) includeClass(helper.class_name,"factory_helper",helper.method_key);
   includeClass(BLOCKS_REGISTRY_CLASS,"registry","registry_static_initializers");
 
@@ -1388,6 +1504,9 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     .sort((left,right)=>left.class_name<right.class_name?-1:left.class_name>right.class_name?1:
       left.relation<right.relation?-1:left.relation>right.relation?1:
       left.referring_class<right.referring_class?-1:left.referring_class>right.referring_class?1:0);
+  const registryConstructorHelpers=registrations.flatMap((registration)=>registration.registry_constructor_helpers
+    .map((helper)=>({...helper,block_id:registration.block_id})))
+    .sort((left,right)=>lexical(left.block_id,right.block_id)||left.allocation_pc-right.allocation_pc);
   const methodDeclarations=classes.reduce((n,entry)=>n+entry.methods.length,0);
   const methodBodies=classes.reduce((n,entry)=>n+entry.methods.filter((method)=>method.has_code).length,0);
   const methodBodyBytes=classes.reduce((n,entry)=>n+entry.methods.reduce((m,method)=>m+(method.code_length??0),0),0);
@@ -1411,6 +1530,9 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     direct_registry_construction_count:registrationResult.registry_segment_structure.direct_construction_count,
     helper_registry_construction_count:registrationResult.registry_segment_structure.helper_return_count,
     unrelated_registry_new_instruction_count:registrationResult.registry_segment_structure.unrelated_new_instruction_count,
+    block_constructor_count:registrationResult.registry_segment_structure.block_constructor_count,
+    registry_constructor_helper_count:registryConstructorHelpers.length,
+    unique_registry_constructor_helper_class_count:new Set(registryConstructorHelpers.map((entry)=>entry.class_name)).size,
     cju_factory_method_count:registrationResult.observed_cju_factory_methods.length,
     method_declaration_count:methodDeclarations,method_body_count:methodBodies,method_without_code_count:methodDeclarations-methodBodies,
     method_body_bytes:methodBodyBytes,method_instruction_count:instructionCount,
@@ -1436,6 +1558,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     source_classes:manifestClasses,
     registry_segment_structure:registrationResult.registry_segment_structure,
     observed_cju_factory_methods:registrationResult.observed_cju_factory_methods,
+    registry_constructor_helpers:registryConstructorHelpers,
     external_dependency_references:externalNonPlatformReferences,
     registrations:registrations.map((entry)=>({block_id:entry.block_id,implementation_class:entry.implementation_class,
       registry_static_field:entry.registry_static_field,registry_write_pc:entry.registry_write_pc})),
@@ -1449,7 +1572,7 @@ export function extractRegisteredVanillaBlockImplementationSource(classEntries,c
     observed_cju_factory_methods:registrationResult.observed_cju_factory_methods,
     external_platform_references:externalPlatformReferences,
     external_dependency_references:externalNonPlatformReferences,
-    factory_helper_methods:factoryHelperMethods,classes,manifest,
+    factory_helper_methods:factoryHelperMethods,registry_constructor_helpers:registryConstructorHelpers,classes,manifest,
   };
 }
 

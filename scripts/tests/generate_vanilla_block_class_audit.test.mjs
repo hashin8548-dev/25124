@@ -241,10 +241,16 @@ function buildRegistryClass(registrations) {
     for (const newClass of registration.newClasses ?? []) {
       const classIndex = builder.addClass(newClass);
       const constructorIndex = builder.addMethodRef(newClass, "<init>", "()V");
-      instructions.push(
-        0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff, 0x59,
-        0xb7, (constructorIndex >>> 8) & 0xff, constructorIndex & 0xff,
-      );
+      if (registration.blockConstructorBeforeNew) {
+        instructions.push(0xb7, (constructorIndex >>> 8) & 0xff, constructorIndex & 0xff);
+      }
+      instructions.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff, 0x59);
+      if (!registration.omitBlockConstructor) {
+        instructions.push(0xb7, (constructorIndex >>> 8) & 0xff, constructorIndex & 0xff);
+        if (registration.duplicateBlockConstructor) {
+          instructions.push(0xb7, (constructorIndex >>> 8) & 0xff, constructorIndex & 0xff);
+        }
+      }
     }
     for (const factory of registration.factoryCalls ?? (registration.factory ? [registration.factory] : [])) {
       const methodIndex = builder.addMethodRef(factory.owner, factory.name, factory.descriptor);
@@ -270,6 +276,7 @@ function buildFactoryMethodFixture({
   secondFactory = false,
   sameJarHelper = false,
   sameJarHelperCycle = false,
+  sameJarHelperExceptionTable = false,
   externalInterface = false,
   externalSuperclass = false,
   registryShape = {},
@@ -306,9 +313,17 @@ function buildFactoryMethodFixture({
   });
 
   const nonBlockBuilder = createClassFileBuilder({ className: "example/NonBlock" });
-  const nonBlock = nonBlockBuilder.build();
+  const nonBlockObjectConstructor = nonBlockBuilder.addMethodRef("java/lang/Object", "<init>", "()V");
+  const nonBlock = nonBlockBuilder.build({
+    methods: [{
+      name: "<init>", descriptor: "()V", access_flags: 0x0001, max_stack: 1, max_locals: 1,
+      code: Buffer.from([0x2a, 0xb7, (nonBlockObjectConstructor >>> 8) & 0xff,
+        nonBlockObjectConstructor & 0xff, 0xb1]),
+    }],
+  });
   const registryBuilder = createClassFileBuilder({ className: "cju" });
   const nonBlockClass = registryBuilder.addClass("example/NonBlock");
+  const nonBlockConstructor = registryBuilder.addMethodRef("example/NonBlock", "<init>", "()V");
   const rootDescriptor = "(Ldqa;)Lcjt;";
   const rootFactory = registryBuilder.addMethodRef("cju", "a", rootDescriptor);
   const registrar = registryBuilder.addMethodRef("cju", "a", "(Ljava/lang/String;Lcjt;)Lcjt;");
@@ -330,6 +345,7 @@ function buildFactoryMethodFixture({
       code: sameJarHelperCycle
         ? Buffer.from([0xb8, (helperSelfCall >>> 8) & 0xff, helperSelfCall & 0xff, 0xb1])
         : Buffer.from([0xb1]),
+      exception_table_count: sameJarHelperExceptionTable ? 1 : 0,
     }],
   }) : null;
 
@@ -397,12 +413,33 @@ function buildFactoryMethodFixture({
   const initializer = [];
   const appendFactoryCall = () => initializer.push(0xb8, (rootFactory >>> 8) & 0xff, rootFactory & 0xff);
   const appendDirectNew = (classIndex) => initializer.push(0xbb, (classIndex >>> 8) & 0xff, classIndex & 0xff);
+  const leafConstructorNoArg = registryBuilder.addMethodRef("example/LeafBlock", "<init>", "()V");
   if (registryShapeConfig.constructionBeforeId) appendFactoryCall();
   initializer.push(0x12, id);
-  if (registryShapeConfig.nonBlockNew) appendDirectNew(nonBlockClass);
+  if (registryShapeConfig.nonBlockNew) {
+    if (registryShapeConfig.nonBlockConstructorBeforeNew) {
+      initializer.push(0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
+    }
+    appendDirectNew(nonBlockClass);
+    if (!registryShapeConfig.omitNonBlockConstructor) {
+      initializer.push(0x59, 0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
+      if (registryShapeConfig.duplicateNonBlockConstructor) {
+        initializer.push(0xb7, (nonBlockConstructor >>> 8) & 0xff, nonBlockConstructor & 0xff);
+      }
+    }
+  }
   if (registryShapeConfig.duplicateIdString) initializer.push(0x12, idAgain);
   if ((registryShapeConfig.directNewCount ?? (registryShapeConfig.mixedConstruction ? 1 : 0)) > 0) {
+    if (registryShapeConfig.blockConstructorBeforeNew) {
+      initializer.push(0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
+    }
     appendDirectNew(leafClass);
+    if (!registryShapeConfig.omitBlockConstructor) {
+      initializer.push(0x59, 0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
+      if (registryShapeConfig.duplicateBlockConstructor) {
+        initializer.push(0xb7, (leafConstructorNoArg >>> 8) & 0xff, leafConstructorNoArg & 0xff);
+      }
+    }
   }
   if ((registryShapeConfig.directNewCount ?? 0) > 1) appendDirectNew(alternateClass);
   if (registryShapeConfig.directOnly !== true && !registryShapeConfig.constructionBeforeId) appendFactoryCall();
@@ -606,6 +643,8 @@ test("registry helper-returned subclass resolves through NEW, matching construct
     direct_construction_count: 0,
     helper_return_count: 1,
     unrelated_new_instruction_count: 0,
+    block_constructor_count: 0,
+    registry_constructor_helper_count: 0,
     registrar_last_invocation_count: 1,
     putstatic_immediately_after_registrar_count: 1,
   });
@@ -737,8 +776,94 @@ test("non-block NEW instructions in a registry segment do not replace its unique
   assert.equal(extraction.registry_segment_structure.helper_return_count, 1);
   assert.equal(extraction.registry_segment_structure.direct_construction_count, 0);
   assert.equal(extraction.registry_segment_structure.unrelated_new_instruction_count, 1);
+  assert.equal(extraction.registry_segment_structure.registry_constructor_helper_count, 1);
   assert.equal(extraction.coverage.unrelated_registry_new_instruction_count, 1);
+  assert.equal(extraction.coverage.registry_constructor_helper_count, 1);
   assert.equal(extraction.classes.some((entry) => entry.class_name === "example.NonBlock"), false);
+});
+
+test("same-JAR helper call graph rejects exception tables independently of allocation tracing", () => {
+  const fixture = buildFactoryMethodFixture({
+    sameJarHelper: true, sameJarHelperExceptionTable: true,
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+  ), /same-JAR helper exception tables are unsupported in example\.Builder\.prepare\(\)V/);
+});
+
+test("registry constructor helpers require one ordered same-owner constructor and exact pinned bytes", () => {
+  const accepted = buildFactoryMethodFixture({ registryShape: { nonBlockNew: true } });
+  const extraction = extractRegisteredVanillaBlockImplementationSource(
+    accepted.classEntries, accepted.audit, accepted.source, { expectedRegistrationCount: 1 },
+  );
+  const registration = extraction.registrations[0];
+  assert.equal(registration.implementation_class, "example.LeafBlock");
+  assert.deepEqual(registration.registry_constructor_helpers.map((entry) => [
+    entry.class_name, entry.allocation_pc, entry.constructor_pc, entry.constructor_descriptor,
+  ]), [["example.NonBlock", 0, 4, "()V"]]);
+  const helperClass = extraction.classes.find((entry) => entry.class_name === "example.NonBlock");
+  assert.ok(helperClass);
+  assert.ok(helperClass.roles.includes("registry_constructor_helper"));
+  assert.equal(helperClass.class_file_sha256, registration.registry_constructor_helpers[0].class_file_sha256);
+  assert.ok(helperClass.methods.some((entry) => entry.name === "<init>" && entry.descriptor === "()V" &&
+    entry.bytecode_sha256 && entry.bytecode_base64));
+  assert.equal(extraction.coverage.registry_constructor_helper_count, 1);
+  assert.equal(extraction.coverage.unique_registry_constructor_helper_class_count, 1);
+
+  const missingConstructor = buildFactoryMethodFixture({
+    registryShape: { nonBlockNew: true, omitNonBlockConstructor: true },
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    missingConstructor.classEntries, missingConstructor.audit, missingConstructor.source,
+    { expectedRegistrationCount: 1 },
+  ), /exactly one same-owner INVOKESPECIAL <init>/);
+
+  const duplicateConstructor = buildFactoryMethodFixture({
+    registryShape: { nonBlockNew: true, duplicateNonBlockConstructor: true },
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    duplicateConstructor.classEntries, duplicateConstructor.audit, duplicateConstructor.source,
+    { expectedRegistrationCount: 1 },
+  ), /exactly one same-owner INVOKESPECIAL <init>/);
+
+  const beforeNew = buildFactoryMethodFixture({
+    registryShape: { nonBlockNew: true, nonBlockConstructorBeforeNew: true },
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    beforeNew.classEntries, beforeNew.audit, beforeNew.source, { expectedRegistrationCount: 1 },
+  ), /constructor must follow its NEW and precede the registrar/);
+
+  const withoutClass = accepted.classEntries.filter((entry) => entry.name !== "example/NonBlock.class");
+  const withoutClassAudit = buildClassAudit(withoutClass, accepted.source);
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    withoutClass, withoutClassAudit, accepted.source, { expectedRegistrationCount: 1 },
+  ), /missing class bytes for registry NEW allocation example\.NonBlock/);
+
+  const tampered = accepted.classEntries.map((entry) => {
+    if (entry.name !== "example/NonBlock.class") return entry;
+    const bytes = Buffer.from(entry.bytes);
+    bytes[bytes.length - 1] ^= 0x01;
+    return { ...entry, bytes };
+  });
+  assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+    tampered, accepted.audit, accepted.source, { expectedRegistrationCount: 1 },
+  ), /class hash mismatch for example\.NonBlock/);
+});
+
+test("registry block NEW itself requires exactly one ordered same-owner constructor", () => {
+  for (const [shape, pattern] of [
+    [{ directNewCount: 1, directOnly: true, omitBlockConstructor: true },
+      /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
+    [{ directNewCount: 1, directOnly: true, duplicateBlockConstructor: true },
+      /registered block NEW must have exactly one same-owner INVOKESPECIAL <init>/],
+    [{ directNewCount: 1, directOnly: true, blockConstructorBeforeNew: true },
+      /registered block constructor must follow its NEW and precede the registrar/],
+  ]) {
+    const fixture = buildFactoryMethodFixture({ registryShape: shape });
+    assert.throws(() => extractRegisteredVanillaBlockImplementationSource(
+      fixture.classEntries, fixture.audit, fixture.source, { expectedRegistrationCount: 1 },
+    ), pattern);
+  }
 });
 
 test("external superclass and interface edges are recorded, excluded from source closure and terminate traversal", () => {
