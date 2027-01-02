@@ -2396,19 +2396,6 @@ mod tests {
             definition.capabilities.state_shape_variants.is_empty(),
             "class-family metadata must not invent collision/selection/occlusion/support variants"
         );
-        assert_eq!(
-            loaded
-                .ordered_entries
-                .iter()
-                .filter(|entry| {
-                    NamespacedId::parse(&entry.block_id)
-                        .ok()
-                        .is_some_and(|id| super::super::behavior::is_pinned_pillar_identity(&id))
-                })
-                .count(),
-            46,
-            "the exact source-pinned PillarBlock cohort receives placement-only axis state"
-        );
         let granite = NamespacedId::parse("minecraft:granite").unwrap();
         assert!(
             loaded.registry.definition(&granite).is_some_and(|definition| {
@@ -4049,6 +4036,19 @@ mod tests {
             0
         );
         assert_eq!(loaded.ordered_entries.len(), 995);
+        assert_eq!(
+            loaded
+                .ordered_entries
+                .iter()
+                .filter(|entry| {
+                    NamespacedId::parse(&entry.block_id)
+                        .ok()
+                        .is_some_and(|id| super::super::behavior::is_pinned_pillar_identity(&id))
+                })
+                .count(),
+            46,
+            "the exact source-pinned PillarBlock cohort receives placement-only axis state"
+        );
         assert_eq!(
             loaded
                 .ordered_entries
