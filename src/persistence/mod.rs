@@ -274,6 +274,8 @@ fn save_world_on_f5(
         .into_iter()
         .map(|(position, state)| PersistedVoxelBlockEdit { position, state })
         .collect();
+    snapshot.voxel_edit_ledger_revision =
+        voxel_edit_ledger.revision_for_world(&target.world_id);
     snapshot.voxel_inventory_schema_version = CURRENT_VOXEL_INVENTORY_SCHEMA_VERSION;
     snapshot.voxel_inventory = voxel_inventory.clone();
     snapshot.voxel_fluid_ledger_schema_version = CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION;
@@ -594,6 +596,17 @@ mod tests {
             .expect("active-world break should be recorded explicitly as air");
         ledger
             .record(
+                &world_id,
+                BlockPosition {
+                    x: -1,
+                    y: -17,
+                    z: 4,
+                },
+                BlockStateKey::simple("minecraft:oak_planks").unwrap(),
+            )
+            .expect("re-editing an existing cell should advance the ledger without adding an overlay entry");
+        ledger
+            .record(
                 "unrelated-world",
                 BlockPosition { x: 8, y: 12, z: 3 },
                 BlockStateKey::simple("minecraft:dirt").unwrap(),
@@ -654,6 +667,7 @@ mod tests {
             CURRENT_VOXEL_EDIT_OVERLAY_SCHEMA_VERSION
         );
         assert_eq!(saved.voxel_edits.len(), 2);
+        assert_eq!(saved.voxel_edit_ledger_revision, 3);
         assert_eq!(
             saved.voxel_fluid_ledger_schema_version,
             CURRENT_VOXEL_FLUID_LEDGER_SCHEMA_VERSION
@@ -682,7 +696,7 @@ mod tests {
         );
         assert!(saved.voxel_edits.iter().any(|edit| {
             edit.position == [-1, -17, 4]
-                && edit.state == BlockStateKey::simple("minecraft:stone").unwrap()
+                && edit.state == BlockStateKey::simple("minecraft:oak_planks").unwrap()
         }));
         assert!(saved.voxel_edits.iter().any(|edit| {
             edit.position == [-128, -64, 127] && edit.state == BlockStateKey::air()
