@@ -6,6 +6,7 @@ use crate::{
     voxel::{BlockStateRegistry, DimensionBounds, VoxelChunkRegion, VoxelRegionEditSnapshot},
 };
 
+mod bigglobe_bedrock;
 mod voxel_terrain;
 
 pub(super) const CHUNK_CELLS: i64 = 128;

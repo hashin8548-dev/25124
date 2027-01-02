@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::{CHUNK_CELLS, TerrainChunkData, TerrainParameters};
+use super::{bigglobe_bedrock, CHUNK_CELLS, TerrainChunkData, TerrainParameters};
 
 const REGION_EDGE_BLOCKS: i64 = CHUNK_CELLS;
 const SOURCE_CHUNKS_PER_REGION: i64 = REGION_EDGE_BLOCKS / SOURCE_CHUNK_EDGE;
@@ -93,6 +93,10 @@ pub(super) fn generate_chunk(
                 settings.block_id
             )
         })?;
+    // Big Globe's Overworld bedrock decorator is source-defined, but it is only active
+    // when the canonical runtime registry has admitted a static, unbreakable Bedrock state.
+    // Unresolved catalogue fallbacks are deliberately not treated as that source state.
+    let bedrock_state = bigglobe_bedrock::source_state_if_admitted(registry)?;
     let terrain_coord = [
         absolute_start_x.div_euclid(REGION_EDGE_BLOCKS),
         absolute_start_z.div_euclid(REGION_EDGE_BLOCKS),
@@ -119,8 +123,15 @@ pub(super) fn generate_chunk(
         for chunk_coord in owned_chunk_coords.iter().copied() {
             let settings = settings;
             let block_state = &block_state;
+            let bedrock_state = bedrock_state.as_ref();
             scope.spawn(async move {
-                generate_source_chunk(chunk_coord, settings, dimension, block_state)
+                generate_source_chunk(
+                    chunk_coord,
+                    settings,
+                    dimension,
+                    block_state,
+                    bedrock_state,
+                )
             });
         }
     });
@@ -143,6 +154,7 @@ pub(super) fn generate_chunk(
             dimension,
             &block_state,
             BoundaryEdge::MaxZ,
+            bedrock_state.as_ref(),
         )?);
         boundary_chunks.push(generate_boundary_source_chunk(
             [x, halo_max_z],
@@ -150,6 +162,7 @@ pub(super) fn generate_chunk(
             dimension,
             &block_state,
             BoundaryEdge::MinZ,
+            bedrock_state.as_ref(),
         )?);
         boundary_chunks.push(generate_boundary_source_chunk(
             [source_origin[0] - 1, z],
@@ -157,6 +170,7 @@ pub(super) fn generate_chunk(
             dimension,
             &block_state,
             BoundaryEdge::MaxX,
+            bedrock_state.as_ref(),
         )?);
         boundary_chunks.push(generate_boundary_source_chunk(
             [halo_max_x, z],
@@ -164,6 +178,7 @@ pub(super) fn generate_chunk(
             dimension,
             &block_state,
             BoundaryEdge::MinX,
+            bedrock_state.as_ref(),
         )?);
     }
 
@@ -238,8 +253,9 @@ fn generate_source_chunk(
     settings: &crate::config::VoxelTerrainSettings,
     dimension: DimensionBounds,
     block: &BlockStateKey,
+    bedrock: Option<&BlockStateKey>,
 ) -> Result<VoxelChunk, String> {
-    generate_source_chunk_masked(chunk_coord, settings, dimension, block, None)
+    generate_source_chunk_masked(chunk_coord, settings, dimension, block, None, bedrock)
 }
 
 fn generate_boundary_source_chunk(
@@ -248,8 +264,9 @@ fn generate_boundary_source_chunk(
     dimension: DimensionBounds,
     block: &BlockStateKey,
     edge: BoundaryEdge,
+    bedrock: Option<&BlockStateKey>,
 ) -> Result<VoxelChunk, String> {
-    generate_source_chunk_masked(chunk_coord, settings, dimension, block, Some(edge))
+    generate_source_chunk_masked(chunk_coord, settings, dimension, block, Some(edge), bedrock)
 }
 
 fn generate_source_chunk_masked(
@@ -258,6 +275,7 @@ fn generate_source_chunk_masked(
     dimension: DimensionBounds,
     block: &BlockStateKey,
     boundary_edge: Option<BoundaryEdge>,
+    bedrock: Option<&BlockStateKey>,
 ) -> Result<VoxelChunk, String> {
     let mut sections = BTreeMap::<i32, VoxelSection>::new();
     let mut noise_cache = NoiseLatticeCache::with_capacity(32);
@@ -287,6 +305,21 @@ fn generate_source_chunk_masked(
         }
     }
 
+    // A source Permuter is reset independently for each absolute world column.
+    let mut bedrock_masks = [0_u16; 16 * 16];
+    if bedrock.is_some() {
+        for local_z in z_start..z_end {
+            for local_x in x_start..x_end {
+                let x = chunk_min_x + local_x;
+                let z = chunk_min_z + local_z;
+                bedrock_masks[(local_z * 16 + local_x) as usize] =
+                    bigglobe_bedrock::source_offset_mask(settings.seed, x, z)?;
+            }
+        }
+    }
+    let bedrock_min_y = i64::from(dimension.min_y);
+    let bedrock_max_y = bedrock_min_y + 16;
+
     for section_y in dimension.section_y_range() {
         let section_base = section_y
             .checked_mul(SECTION_EDGE)
@@ -298,13 +331,17 @@ fn generate_source_chunk_masked(
             continue;
         }
 
-        // Sections below every column's deepest possible cave and overhang are uniform solid;
-        // sections above every possible overhang are implicit air. Only the active density band
-        // needs per-voxel 3D sampling.
+        // The source decorator can replace any of the first 16 in-dimension Y cells,
+        // independent of the density field. Sections intersecting that band must therefore
+        // bypass the density-only uniform-solid and implicit-air shortcuts.
+        let has_bedrock_band = bedrock.is_some()
+            && i64::from(section_base) < bedrock_max_y
+            && i64::from(section_end) > bedrock_min_y;
         let guaranteed_solid_below =
             min_top - f64::from(settings.cave_depth_m) - settings.overhang_amplitude_m - 1.0;
         let guaranteed_air_above = max_top + settings.overhang_amplitude_m + 1.0;
-        if boundary_edge.is_none()
+        if !has_bedrock_band
+            && boundary_edge.is_none()
             && section_base >= dimension.min_y
             && section_end <= dimension.max_y_exclusive
             && f64::from(section_end) <= guaranteed_solid_below
@@ -312,11 +349,16 @@ fn generate_source_chunk_masked(
             sections.insert(section_y, VoxelSection::uniform(block.clone())?);
             continue;
         }
-        if f64::from(section_base) >= guaranteed_air_above {
+        if !has_bedrock_band && f64::from(section_base) >= guaranteed_air_above {
             continue;
         }
 
-        let mut indices = vec![0_u16; SECTION_VOLUME];
+        // from_states is used only for the narrow bedrock band so its source states are
+        // canonicalized into the section's sorted palette in one pass. Other sections retain
+        // the existing compact index-generation fast path.
+        let mut bedrock_cells = has_bedrock_band
+            .then(|| vec![BlockStateKey::air(); SECTION_VOLUME]);
+        let mut indices = (!has_bedrock_band).then(|| vec![0_u16; SECTION_VOLUME]);
         let mut solid_count = 0_usize;
         for local_y in 0..16_i32 {
             let y = section_base + local_y;
@@ -328,11 +370,24 @@ fn generate_source_chunk_masked(
                     let x = chunk_min_x + local_x;
                     let z = chunk_min_z + local_z;
                     let top = column_tops[(local_z * 16 + local_x) as usize];
-                    if is_solid_cached(settings, x, y, z, top, &mut noise_cache) {
-                        let index = (local_y as usize * 16 * 16)
-                            + (local_z as usize * 16)
-                            + local_x as usize;
-                        indices[index] = 1;
+                    let index = (local_y as usize * 16 * 16)
+                        + (local_z as usize * 16)
+                        + local_x as usize;
+                    let offset_y = i64::from(y) - bedrock_min_y;
+                    let is_bedrock = (0..16).contains(&offset_y)
+                        && bedrock_masks[(local_z * 16 + local_x) as usize]
+                            & (1_u16 << offset_y as u32)
+                            != 0;
+                    if is_bedrock {
+                        bedrock_cells.as_mut().expect("bedrock band was allocated")[index] =
+                            bedrock.expect("bedrock mask requires its admitted state").clone();
+                        solid_count += 1;
+                    } else if is_solid_cached(settings, x, y, z, top, &mut noise_cache) {
+                        if let Some(cells) = bedrock_cells.as_mut() {
+                            cells[index] = block.clone();
+                        } else {
+                            indices.as_mut().expect("density index buffer exists")[index] = 1;
+                        }
                         solid_count += 1;
                     }
                 }
@@ -341,10 +396,15 @@ fn generate_source_chunk_masked(
         if solid_count == 0 {
             continue;
         }
-        let section = if boundary_edge.is_none() && solid_count == SECTION_VOLUME {
+        let section = if let Some(cells) = bedrock_cells {
+            VoxelSection::from_states(cells)?
+        } else if boundary_edge.is_none() && solid_count == SECTION_VOLUME {
             VoxelSection::uniform(block.clone())?
         } else {
-            VoxelSection::from_palette_indices(vec![BlockStateKey::air(), block.clone()], indices)?
+            VoxelSection::from_palette_indices(
+                vec![BlockStateKey::air(), block.clone()],
+                indices.expect("density index buffer exists"),
+            )?
         };
         sections.insert(section_y, section);
     }
@@ -1104,4 +1164,68 @@ mod tests {
             "an available cardinal-halo edit must be applied before derived output"
         );
     }
+    #[test]
+    fn source_bedrock_profile_matches_each_owned_column_and_its_boundary_copy() {
+        use super::{generate_source_chunk_masked, BoundaryEdge};
+        use crate::terrain::generation::bigglobe_bedrock::{
+            source_offset_mask, source_state_if_admitted,
+        };
+        use crate::voxel::{
+            BlockBehaviorHandler, BlockPosition, BlockStateDefinition, BlockStateKey,
+            BlockStateRegistry, DimensionBounds,
+        };
+
+        let mut registry = BlockStateRegistry::new();
+        registry
+            .register(BlockStateDefinition::full_cube("test:base").unwrap())
+            .unwrap();
+        let mut bedrock_definition =
+            BlockStateDefinition::full_cube("minecraft:bedrock").unwrap();
+        bedrock_definition.capabilities.behavior = BlockBehaviorHandler::Static;
+        bedrock_definition.capabilities.interactions.breakable = false;
+        registry.register(bedrock_definition).unwrap();
+
+        let bedrock = source_state_if_admitted(&registry)
+            .unwrap()
+            .expect("the source-compatible static/unbreakable state must be admitted");
+        let base = BlockStateKey::simple("test:base").unwrap();
+        let settings = settings();
+        // This interval is well below the configured cave/overhang reach, so every cell not
+        // explicitly replaced by the decorator must remain the base terrain state.
+        let dimension = DimensionBounds::new(-128, -112).unwrap();
+        let owned = generate_source_chunk_masked(
+            [0, 0], &settings, dimension, &base, None, Some(&bedrock),
+        )
+        .unwrap();
+        let east_boundary = generate_source_chunk_masked(
+            [0, 0], &settings, dimension, &base, Some(BoundaryEdge::MaxX), Some(&bedrock),
+        )
+        .unwrap();
+
+        for z in 0_i64..16 {
+            let mask = source_offset_mask(settings.seed, 15, z).unwrap();
+            for offset in 0_i32..16 {
+                let y = dimension.min_y + offset;
+                let expected = if mask & (1_u16 << offset as u32) != 0 {
+                    &bedrock
+                } else {
+                    &base
+                };
+                let position = BlockPosition { x: 15, y, z };
+                assert_eq!(
+                    owned.get_block_state(position).unwrap(),
+                    *expected,
+                    "wrong source bedrock profile at [{}, {}, {}]",
+                    position.x, position.y, position.z
+                );
+                assert_eq!(
+                    east_boundary.get_block_state(position).unwrap(),
+                    *expected,
+                    "non-owning boundary copy diverged at [{}, {}, {}]",
+                    position.x, position.y, position.z
+                );
+            }
+        }
+    }
+
 }
